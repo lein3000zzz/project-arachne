@@ -251,7 +251,7 @@ func main() {
 		Timeout:       cfg.Research.Timeout.Std(),
 		Poll:          5 * time.Second,
 		Documents:     cfg.Documents.Enabled,
-	})
+	}).WithEmbedder(embedder)
 	researchService.Recover(context.Background())
 
 	if cfg.Research.Enabled {

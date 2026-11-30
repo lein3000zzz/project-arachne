@@ -316,13 +316,25 @@ func labFailure(logger *zap.SugaredLogger, err error) (int, string) {
 // labURLs reads ?labs=<id>,<id> and returns those labs' pages, or nil when the
 // parameter is absent. The labs must be the signed-in user's.
 func labURLs(ctx context.Context, service LabService, r *http.Request) ([]string, error) {
-	raw := r.URL.Query().Get("labs")
-	if raw == "" {
-		return nil, nil
+	ids, err := labIDsOf(r)
+	if err != nil || ids == nil {
+		return nil, err
 	}
 
 	if service == nil {
 		return nil, fmt.Errorf("%w: labs are not available", labs.ErrInvalid)
+	}
+
+	user, _ := auth.UserFrom(r.Context())
+
+	return labPages(ctx, service, user.ID, ids)
+}
+
+// labIDsOf is the labs a request names in its labs parameter; nil for none.
+func labIDsOf(r *http.Request) ([]string, error) {
+	raw := r.URL.Query().Get("labs")
+	if raw == "" {
+		return nil, nil
 	}
 
 	parts := strings.Split(raw, ",")
@@ -341,9 +353,7 @@ func labURLs(ctx context.Context, service LabService, r *http.Request) ([]string
 		ids[i] = id
 	}
 
-	user, _ := auth.UserFrom(r.Context())
-
-	return labPages(ctx, service, user.ID, ids)
+	return ids, nil
 }
 
 // labPages is the pages of the owner's labs; a lab without pages gives an

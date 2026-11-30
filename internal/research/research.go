@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+	"web-crawler/internal/embedding"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/openalex"
@@ -309,6 +310,9 @@ type Service struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	running sync.WaitGroup
+
+	embedder embedding.Embedder
+	fits     fitCache
 }
 
 // NewService takes a nil search or scholar when there is none; with neither,

@@ -90,6 +90,9 @@ type Request struct {
 	LabOnly bool
 	// Set: the model writes this instead of answering a question.
 	Writing *Writing
+	// Said to the model before the question: what the caller knows of how
+	// well the sources can cover it.
+	Note string
 }
 
 // Writing asks for a longer passage than an answer - a report's section - from
@@ -236,7 +239,7 @@ func (s *Service) Write(ctx context.Context, req Request, res Result, onDelta fu
 
 	resp, err := s.chat.Stream(ctx, llm.Request{
 		System:      system,
-		Messages:    []llm.Message{{Role: llm.RoleUser, Content: prompt(res.Sources, res.read(), res.Weak, task)}},
+		Messages:    []llm.Message{{Role: llm.RoleUser, Content: prompt(res.Sources, res.read(), res.Weak, noted(req.Note, task))}},
 		MaxTokens:   maxTokens,
 		Temperature: s.cfg.Temperature,
 	}, onDelta)
@@ -469,6 +472,15 @@ func number(results []retrieval.Result, labURLs []string) []Source {
 	}
 
 	return sources
+}
+
+// noted puts the caller's note before the task.
+func noted(note, task string) string {
+	if note = strings.TrimSpace(note); note == "" {
+		return task
+	}
+
+	return "Note: " + note + "\n\n" + task
 }
 
 // A weak note tells the model plainly that the sources may miss: small models

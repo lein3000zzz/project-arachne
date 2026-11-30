@@ -99,6 +99,7 @@
       <span class="badge-dot" aria-hidden="true">&#9679;</span>
       <span class="badge-text"></span>
     </div>
+    <div class="coverage" id="coverage" aria-live="polite" hidden></div>
     <div class="web-offer" id="webOffer" hidden></div>
   </section>
 
@@ -381,6 +382,41 @@ function showAnswer(html) {
   $("answerText").innerHTML = html;
 }
 
+// ---- coverage: how much of what exists on the question the labs found ----
+const pct = (share) => Math.round(share * 100) + "%";
+
+function showCoverage(fits) {
+  const lines = [];
+  for (const f of fits) {
+    if (!f.researched) {
+      lines.push(el("li", { class: "note" }, `${f.lab_name}: not researched, so how much it covers is not known.`));
+      continue;
+    }
+    if (!f.subtopics.length) {
+      lines.push(el("li", {}, el("b", {}, f.lab_name), ": no subtopic of its research matches the question closely" +
+        (f.share != null ? `; on its topic as a whole, about ${pct(f.share)} of what exists was found.` : ".")));
+      continue;
+    }
+    for (const sub of f.subtopics) {
+      const found = sub.share != null ? `about ${pct(sub.share)} of what exists found` : "too little found to tell how much exists";
+      const research = el("button", { type: "button", class: "action small", onclick: async (e) => {
+        e.target.disabled = true;
+        try {
+          await send("POST", `/api/labs/${f.lab_id}/research`, { subtopic: sub.id });
+          e.target.replaceWith(el("a", { href: `/labs/${f.lab_id}#research` }, "researching it now"));
+        } catch (err) {
+          e.target.replaceWith(el("span", { class: "error" }, err.message));
+        }
+      } }, "Research it");
+      lines.push(el("li", { class: sub.thin ? "thin" : null },
+        el("b", {}, `“${sub.name}”`), ` in ${f.lab_name}: ${found}, ${plural(sub.in, "document")} read`,
+        sub.thin ? [el("span", { class: "tag bad" }, "thin"), " ", research] : null));
+    }
+  }
+  $("coverage").replaceChildren(el("p", { class: "control-label" }, "How much the labs hold on this"), el("ul", {}, lines));
+  $("coverage").hidden = lines.length === 0;
+}
+
 // ---- the check: each sentence that cites sources, against what it cites ----
 let checked = [];
 
@@ -527,6 +563,7 @@ function searchAndAnswer(q, web) {
   $("resultsBox").hidden = true;
   $("answerText").after($("claimInfo"));
   $("answerText").replaceChildren();
+  $("coverage").hidden = true;
   $("answerMeta").textContent = "";
   $("verifyMeta").textContent = "";
   measures.clear();
@@ -575,6 +612,8 @@ function searchAndAnswer(q, web) {
   });
 
   stream.addEventListener("results", (e) => renderResults(JSON.parse(e.data) || []));
+
+  stream.addEventListener("coverage", (e) => showCoverage(JSON.parse(e.data)));
 
   stream.addEventListener("sources", (e) => {
     const list = JSON.parse(e.data) || [];

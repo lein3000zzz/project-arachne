@@ -89,7 +89,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	// Answers are kept a while, by id, for "add to lab".
 	recent := newRecentAnswers(recentAnswersKept, recentAnswersFor)
 
-	answers := &answerHandler{logger: logger, answerer: services.Answerer, labs: services.Labs, timeout: cfg.AnswerTimeout, maxResults: cfg.MaxLimit,
+	answers := &answerHandler{logger: logger, answerer: services.Answerer, labs: services.Labs, research: services.Research, timeout: cfg.AnswerTimeout, maxResults: cfg.MaxLimit,
 		recent: recent, web: services.WebLookup, webTimeout: cfg.WebLookupTimeout}
 	mux.Handle("GET /answer", signIn.api(answers.serveJSON))
 	mux.Handle("GET /answer/stream", signIn.api(answers.serveStream))

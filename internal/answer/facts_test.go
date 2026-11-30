@@ -106,3 +106,15 @@ func TestWithoutTheLedgerAnswersReadExcerptsAsBefore(t *testing.T) {
 		t.Errorf("%+v, %v", res, err)
 	}
 }
+
+func TestTheCallersNoteGoesBeforeTheQuestion(t *testing.T) {
+	search := &fakeSearch{results: []retrieval.Result{{URL: "https://a.dev/", Title: "A", Snippet: "Chiefs compete with the state."}}}
+	chat := &fakeChat{reply: "Yes [1]."}
+	s, _ := New(search, chat, Config{Sources: 2, MaxTokens: 100})
+
+	_, _ = s.Answer(context.Background(), Request{Query: "chiefs?", Note: "The labs hold little on \"Training\"."}, Events{})
+
+	if asked := chat.got.Messages[0].Content; !strings.HasSuffix(asked, "Note: The labs hold little on \"Training\".\n\nQuestion: chiefs?") {
+		t.Errorf("asked:\n%s", asked)
+	}
+}

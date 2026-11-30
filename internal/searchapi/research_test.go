@@ -62,6 +62,14 @@ func (f *fakeResearch) MergeSubtopics(_ context.Context, owner, lab, from, into 
 	return f.err
 }
 
+func (f *fakeResearch) Coverage(_ context.Context, owner string, labIDs []string, question string) ([]research.Fit, error) {
+	f.owner, f.request = owner, question
+	share := 0.12
+
+	return []research.Fit{{LabID: labIDs[0], LabName: "ResNets", Researched: true, Subtopics: []research.SubtopicFit{
+		{ID: tid(2), Name: "Training", Share: &share, Kept: 3, In: 1, Thin: true}}}}, f.err
+}
+
 func serveResearch(service ResearchService, method, target, body string) *httptest.ResponseRecorder {
 	services := Services{Labs: &fakeLabs{}}
 	if service != nil {

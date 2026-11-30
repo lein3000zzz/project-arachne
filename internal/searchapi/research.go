@@ -17,6 +17,8 @@ type ResearchService interface {
 	ReadWork(ctx context.Context, ownerID, labID, workID string) (research.Work, error)
 	RenameSubtopic(ctx context.Context, ownerID, labID, subtopicID, name, focus string) (research.Subtopic, error)
 	MergeSubtopics(ctx context.Context, ownerID, labID, from, into string) error
+	// Coverage is how well each lab's research covers a question.
+	Coverage(ctx context.Context, ownerID string, labIDs []string, question string) ([]research.Fit, error)
 }
 
 type researchHandler struct {

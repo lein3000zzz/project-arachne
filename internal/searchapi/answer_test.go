@@ -224,3 +224,36 @@ func TestIndexPageIsServed(t *testing.T) {
 		t.Errorf("unknown path: %d", rec.Code)
 	}
 }
+
+func TestAnAnswerFromLabsSaysHowWellTheyCoverIt(t *testing.T) {
+	answerer, coverage := &fakeAnswerer{}, &fakeResearch{}
+	handler := newTestHandler(Services{Searcher: &fakeSearcher{}, Answerer: answerer, Labs: &fakeLabs{}, Research: coverage},
+		Config{DefaultLimit: 10, MaxLimit: 50, RequestTimeout: time.Second, AnswerTimeout: time.Second})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, signedIn(httptest.NewRequest(http.MethodGet, "/answer/stream?q=how+are+they+trained&labs="+tid(3), nil)))
+
+	body := rec.Body.String()
+	if !strings.Contains(body, "event: coverage") || !strings.Contains(body, `"name":"Training"`) || coverage.request != "how are they trained" {
+		t.Errorf("no coverage: %s", body)
+	}
+
+	if strings.Index(body, "event: coverage") > strings.Index(body, "event: done") {
+		t.Error("coverage came after the answer")
+	}
+
+	if !strings.Contains(answerer.got.Note, `"Training" (about 12% of what exists found, 1 of its documents read)`) {
+		t.Errorf("the model was not told the lab holds little: %q", answerer.got.Note)
+	}
+
+	// Without labs, nothing is said of coverage.
+	answerer, coverage = &fakeAnswerer{}, &fakeResearch{}
+	handler = newTestHandler(Services{Searcher: &fakeSearcher{}, Answerer: answerer, Research: coverage},
+		Config{DefaultLimit: 10, MaxLimit: 50, RequestTimeout: time.Second, AnswerTimeout: time.Second})
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, signedIn(httptest.NewRequest(http.MethodGet, "/answer/stream?q=x", nil)))
+
+	if strings.Contains(rec.Body.String(), "event: coverage") || answerer.got.Note != "" {
+		t.Errorf("coverage without labs: %s", rec.Body)
+	}
+}

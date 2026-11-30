@@ -14,6 +14,7 @@ import (
 	"web-crawler/internal/auth"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/markdown"
+	"web-crawler/internal/research"
 	"web-crawler/internal/retrieval"
 	"web-crawler/internal/weblookup"
 
@@ -24,6 +25,7 @@ type answerHandler struct {
 	logger     *zap.SugaredLogger
 	answerer   Answerer
 	labs       LabService
+	research   ResearchService
 	timeout    time.Duration
 	maxResults int
 	recent     *recentAnswers
@@ -274,6 +276,16 @@ func (h *answerHandler) stream(w http.ResponseWriter, r *http.Request, timeout t
 		return nil
 	}
 
+	// How well the labs' research covers the question, said before the
+	// answer and, where it is thin, to the model.
+	if fits := h.coverage(ctx, r, req.Query); fits != nil {
+		if err := send("coverage", fits); err != nil {
+			return
+		}
+
+		req.Note = thinNote(fits)
+	}
+
 	if before != nil {
 		if err := before(ctx, &req, send); err != nil {
 			return
@@ -365,4 +377,58 @@ func (h *answerHandler) failure(req answer.Request, err error) (int, string) {
 	h.logger.Errorw("Answer failed", "query", req.Query, "error", err)
 
 	return http.StatusInternalServerError, "answering failed"
+}
+
+// coverage is the labs' fit to the question, or nil when no lab is asked,
+// none was researched, or it cannot be told: an answer is never held up for it.
+func (h *answerHandler) coverage(ctx context.Context, r *http.Request, question string) []research.Fit {
+	ids, err := labIDsOf(r)
+	if err != nil || len(ids) == 0 || h.research == nil {
+		return nil
+	}
+
+	user, _ := auth.UserFrom(r.Context())
+
+	fits, err := h.research.Coverage(ctx, user.ID, ids, question)
+	if err != nil {
+		if !errors.Is(err, research.ErrUnavailable) {
+			h.logger.Warnw("Failed to tell how the labs cover a question", "error", err)
+		}
+
+		return nil
+	}
+
+	if !slices.ContainsFunc(fits, func(f research.Fit) bool { return f.Researched }) {
+		return nil
+	}
+
+	return fits
+}
+
+// thinNote tells the model where the labs hold little on the question, so it
+// says what is missing rather than fill it in from what it half knows.
+func thinNote(fits []research.Fit) string {
+	var thin []string
+
+	for _, f := range fits {
+		for _, s := range f.Subtopics {
+			if !s.Thin {
+				continue
+			}
+
+			found := "too little found to tell how much exists"
+			if s.Share != nil {
+				found = fmt.Sprintf("about %d%% of what exists found", int(*s.Share*100+0.5))
+			}
+
+			thin = append(thin, fmt.Sprintf("%q (%s, %d of its documents read)", s.Name, found, s.In))
+		}
+	}
+
+	if len(thin) == 0 {
+		return ""
+	}
+
+	return "The labs hold little on " + strings.Join(thin, " and ") +
+		". Where the sources do not cover the question, say what is missing instead of filling it in."
 }
