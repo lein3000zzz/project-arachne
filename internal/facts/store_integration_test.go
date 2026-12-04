@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"web-crawler/internal/copies"
 	"web-crawler/internal/database/dbtest"
@@ -334,5 +335,105 @@ func TestAPageThatCannotBeDigestedWaitsAtTheBack(t *testing.T) {
 	_ = pool.QueryRow(ctx, `SELECT count(*) FROM fact_skips`).Scan(&n)
 	if n != 0 {
 		t.Errorf("%d skips left after the page was digested", n)
+	}
+}
+
+func TestAReprintAgreesWithNothingItPrints(t *testing.T) {
+	pool := dbtest.NewPool(t)
+	store := NewPostgresStore(pool)
+	ctx := context.Background()
+
+	var owner, lab string
+	if err := pool.QueryRow(ctx, `
+		WITH u AS (INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id)
+		INSERT INTO labs (owner_id, name) SELECT id, 'theory' FROM u RETURNING owner_id, id`).Scan(&owner, &lab); err != nil {
+		t.Fatal(err)
+	}
+
+	shared := []string{
+		"Постколониальные подходы проникли в теорию международных отношений позже, чем в другие дисциплины.",
+		"Исследование постсоветской Центральной Азии основывается на старых образцах знания и чужих понятиях.",
+		"Интеллектуальный поиск развивался как отдельно, так и противостоя друг другу в разных школах.",
+	}
+	quotes := map[string][]string{
+		// The journal's PDF, and the same article in another journal's issue.
+		"https://journal.dev/": append(slices.Clone(shared), "Морозов рассматривает Россию как субальтернативную империю, зависимую от Запада."),
+		"https://issue.dev/":   append(slices.Clone(shared), "В. Морозов называет Россию «субальтернативной империей» в своей книге о ней."),
+		"https://other.dev/":   {"Россия у Морозова - империя, которая сама зависит от западного знания и его норм."},
+	}
+
+	for u, qs := range quotes {
+		if _, err := pool.Exec(ctx, `
+			WITH s AS (INSERT INTO sources (lab_id, kind, url, max_depth, max_links) VALUES ($1, 'research', $2, 1, 1) RETURNING id),
+			p AS (INSERT INTO pages (url, host, status) VALUES ($2, 'h', 200) RETURNING id)
+			INSERT INTO source_pages (source_id, page_id) SELECT s.id, p.id FROM s, p`, lab, u); err != nil {
+			t.Fatal(err)
+		}
+
+		var fs []Fact
+		for _, q := range qs {
+			fs = append(fs, Fact{Claim: q, Quote: q})
+		}
+
+		if err := store.SaveChunk(ctx, u, "i1", Digested{Ordinal: 0, TextHash: "t", Model: "m", Facts: fs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	id := func(url, quote string) string {
+		var out string
+		if err := pool.QueryRow(ctx, `SELECT id FROM facts WHERE url = $1 AND quote = $2`, url, quote).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+
+		return out
+	}
+
+	for _, q := range shared {
+		_ = store.SaveLink(ctx, id("https://journal.dev/", q), id("https://issue.dev/", q), Same, 0.99, "m")
+	}
+
+	morozov := id("https://journal.dev/", quotes["https://journal.dev/"][3])
+	_ = store.SaveLink(ctx, morozov, id("https://issue.dev/", quotes["https://issue.dev/"][3]), Same, 0.9, "m")
+	_ = store.SaveLink(ctx, morozov, id("https://other.dev/", quotes["https://other.dev/"][0]), Same, 0.8, "m")
+
+	ledger, err := store.Ledger(ctx, owner, lab)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, f := range ledger.Facts {
+		want := 1
+		if strings.Contains(f.Quote, "Морозов") {
+			want = 2
+		}
+
+		if f.Agree != want {
+			t.Errorf("%s %q agreed by %d, want %d", f.URL, f.Quote, f.Agree, want)
+		}
+	}
+
+	if ledger.Agreed != 1 {
+		t.Errorf("%d groups agreed by 2+, want the one other.dev joins", ledger.Agreed)
+	}
+
+	all := []string{"https://journal.dev/", "https://issue.dev/", "https://other.dev/"}
+
+	read, err := store.PageFacts(ctx, []string{"https://journal.dev/"}, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, f := range read {
+		if want := map[bool]int{true: 2, false: 1}[f.ID == morozov]; f.Agree != want {
+			t.Errorf("read for an answer: %q agreed by %d, want %d", f.Quote, f.Agree, want)
+		}
+	}
+
+	// Two sentences in common are a quotation, not yet a reprint.
+	_, _ = pool.Exec(ctx, `DELETE FROM fact_links WHERE a = $1 OR b = $1`, id("https://journal.dev/", shared[0]))
+
+	if read, _ := store.PageFacts(ctx, []string{"https://journal.dev/"}, all); len(read) != 4 || read[3].Agree != 3 {
+		t.Errorf("read %+v", read)
 	}
 }

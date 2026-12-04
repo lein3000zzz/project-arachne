@@ -189,3 +189,24 @@ func TestBackfillSketchesFromStoredChunks(t *testing.T) {
 		t.Errorf("saved %v; with the index down, the next start goes on", down.saved)
 	}
 }
+
+func TestASentenceInTwoPlacesHasTheSameWords(t *testing.T) {
+	s := "Постколониальные подходы проникли в теорию международных отношений позже, чем в другие дисциплины."
+
+	cases := []struct {
+		a, b string
+		same bool
+	}{
+		{s, s, true},
+		{s, "  постколониальные   подходы проникли в теорию международных отношений позже, чем в другие дисциплины", true},
+		{"2021. 14(3). С. 23-38 [DOI 10.24833/2071-8160-2021-3-78-23-38] ИССЛЕДОВАНИЕ " + s, s, true},
+		{s, "Постколониальные подходы пришли в науку о международных отношениях с опозданием, уже после других дисциплин.", false},
+		{"Камю придумал эту теорию.", "Камю придумал эту теорию.", false},
+	}
+
+	for _, c := range cases {
+		if got := SameWords(c.a, c.b); got != c.same {
+			t.Errorf("SameWords(%q, %q) = %v", c.a, c.b, got)
+		}
+	}
+}

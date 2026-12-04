@@ -173,37 +173,35 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 		return err
 	}
 
-	pages := map[int][]string{}
+	stated := map[int][]statement{}
 	var all []string
 
-	for i := range l.Facts {
-		root, url := find(i), l.Facts[i].URL
-		if !slices.Contains(pages[root], url) {
-			pages[root] = append(pages[root], url)
-		}
+	for i, f := range l.Facts {
+		root := find(i)
+		stated[root] = append(stated[root], statement{f.URL, f.Quote})
 
-		if !slices.Contains(all, url) {
-			all = append(all, url)
+		if !slices.Contains(all, f.URL) {
+			all = append(all, f.URL)
 		}
 	}
 
-	sketches, err := s.sketches(ctx, all)
+	t, err := s.textsOf(ctx, all)
 	if err != nil {
 		return err
 	}
 
-	texts := map[int]int{}
-	for root, urls := range pages {
-		texts[root] = independent(urls, sketches)
+	agree := map[int]int{}
+	for root, group := range stated {
+		agree[root] = t.independent(group)
 
-		if texts[root] > 1 {
+		if agree[root] > 1 {
 			l.Agreed++
 		}
 	}
 
 	for i := range l.Facts {
 		root := find(i)
-		l.Facts[i].Group, l.Facts[i].Agree = l.Facts[root].ID, texts[root]
+		l.Facts[i].Group, l.Facts[i].Agree = l.Facts[root].ID, agree[root]
 
 		if len(l.Facts[i].Contested) > 0 {
 			l.Contested++

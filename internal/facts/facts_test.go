@@ -2,6 +2,7 @@ package facts
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"web-crawler/internal/copies"
@@ -148,13 +149,32 @@ func TestCopiesOfOneTextCountOnce(t *testing.T) {
 		other[i] = uint32(i + 1)
 	}
 
-	sketches := map[string]copies.Sketch{"a": one, "mirror-of-a": one, "b": other}
+	pages := texts{sketches: map[string]copies.Sketch{"a": one, "mirror-of-a": one, "b": other}}
+	stated := func(urls ...string) []statement {
+		var out []statement
+		for i, u := range urls {
+			// Each page in words of its own.
+			out = append(out, statement{u, strings.Repeat(fmt.Sprintf("w%d ", i), 10)})
+		}
 
-	if n := independent([]string{"a", "mirror-of-a", "b", "no-sketch"}, sketches); n != 3 {
+		return out
+	}
+
+	if n := pages.independent(stated("a", "mirror-of-a", "b", "no-sketch")); n != 3 {
 		t.Errorf("%d independent texts, want 3: a and its mirror are one", n)
 	}
 
-	if n := independent([]string{"a"}, sketches); n != 1 {
+	if n := pages.independent(stated("a")); n != 1 {
 		t.Errorf("one page: %d", n)
+	}
+
+	quoted := "Постколониальные подходы проникли в теорию международных отношений позже, чем в другие дисциплины."
+	if n := pages.independent([]statement{{"a", quoted}, {"b", "2021. 14(3). С. 23-38 " + quoted}, {"c", "Иные слова о том же самом, сказанные своим голосом и по-своему."}}); n != 2 {
+		t.Errorf("%d independent texts, want 2: a sentence quoted on two pages is one voice", n)
+	}
+
+	pages.reprints = map[[2]string]bool{key("b", "c"): true}
+	if n := pages.independent(stated("a", "b", "c")); n != 2 {
+		t.Errorf("%d independent texts, want 2: b and its reprint c are one", n)
 	}
 }

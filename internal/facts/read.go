@@ -18,10 +18,11 @@ func (s *PostgresStore) PageFacts(ctx context.Context, urls, among []string) ([]
 			SELECT m.id AS fact, CASE WHEN l.a = m.id THEN l.b ELSE l.a END AS other, l.relation
 			FROM mine m JOIN fact_links l ON (l.a = m.id OR l.b = m.id) AND l.relation <> 'different'),
 		live AS (
-			SELECT k.fact, k.other, k.relation, o.url FROM linked k JOIN facts o ON o.id = k.other
+			SELECT k.fact, k.other, k.relation, o.url, o.quote FROM linked k JOIN facts o ON o.id = k.other
 			WHERE o.stale_at IS NULL AND o.url = ANY($2))
 		SELECT m.id, m.claim, m.about, m.quote, m.url, m.ordinal,
-			coalesce((SELECT array_agg(DISTINCT v.url) FROM live v WHERE v.fact = m.id AND v.relation = 'same' AND v.url <> m.url), '{}'),
+			coalesce((SELECT array_agg(v.url) FROM live v WHERE v.fact = m.id AND v.relation = 'same'), '{}'),
+			coalesce((SELECT array_agg(v.quote) FROM live v WHERE v.fact = m.id AND v.relation = 'same'), '{}'),
 			coalesce((SELECT array_agg(v.other::text) FROM live v WHERE v.fact = m.id AND v.relation = 'same'), '{}'),
 			coalesce((SELECT array_agg(v.other::text) FROM live v WHERE v.fact = m.id AND v.relation = 'contradict'), '{}')
 		FROM mine m ORDER BY m.url, m.ordinal, m.id`, urls, among)
@@ -29,17 +30,23 @@ func (s *PostgresStore) PageFacts(ctx context.Context, urls, among []string) ([]
 		return nil, err
 	}
 
-	var stating [][]string
+	var stating [][]statement
 
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (LabFact, error) {
 		var (
-			f    LabFact
-			also []string
+			f            LabFact
+			urls, quotes []string
 		)
 
-		err := row.Scan(&f.ID, &f.Claim, &f.About, &f.Quote, &f.URL, &f.Ordinal, &also, &f.Same, &f.Contested)
+		err := row.Scan(&f.ID, &f.Claim, &f.About, &f.Quote, &f.URL, &f.Ordinal, &urls, &quotes, &f.Same, &f.Contested)
 		f.Group = f.ID
-		stating = append(stating, append(also, f.URL))
+
+		stated := []statement{{f.URL, f.Quote}}
+		for i := range min(len(urls), len(quotes)) {
+			stated = append(stated, statement{urls[i], quotes[i]})
+		}
+
+		stating = append(stating, stated)
 
 		return f, err
 	})
@@ -48,21 +55,21 @@ func (s *PostgresStore) PageFacts(ctx context.Context, urls, among []string) ([]
 	}
 
 	var all []string
-	for _, urls := range stating {
-		for _, u := range urls {
-			if !slices.Contains(all, u) {
-				all = append(all, u)
+	for _, stated := range stating {
+		for _, st := range stated {
+			if !slices.Contains(all, st.url) {
+				all = append(all, st.url)
 			}
 		}
 	}
 
-	sketches, err := s.sketches(ctx, all)
+	t, err := s.textsOf(ctx, all)
 	if err != nil {
 		return nil, err
 	}
 
 	for i := range list {
-		list[i].Agree = independent(stating[i], sketches)
+		list[i].Agree = t.independent(stating[i])
 	}
 
 	return list, nil

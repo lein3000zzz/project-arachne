@@ -25,6 +25,10 @@ const (
 	pageResemblance = 0.7
 	// Share of the smaller excerpt set found in the other.
 	excerptOverlap = 0.8
+	// A sentence shorter than this two writers may well put the same way.
+	minQuoteWords = 8
+	// Share of the shorter sentence's word pairs found in the other.
+	quoteOverlap = 0.8
 )
 
 // Set is a text's distinct shingles.
@@ -143,6 +147,40 @@ func SketchFrom(b []byte) Sketch {
 	}
 
 	return s
+}
+
+// SameWords says whether two sentences are, for the most part, the same
+// words in the same order: one text's sentence in two places, cut a little
+// differently or with a heading run into it. Too short to say, it is false.
+func SameWords(a, b string) bool {
+	wa, wb := wordsOf(a), wordsOf(b)
+	if len(wa) > len(wb) {
+		wa, wb = wb, wa
+	}
+
+	if len(wa) < minQuoteWords {
+		return false
+	}
+
+	pairs := map[[2]string]bool{}
+	for i := 1; i < len(wb); i++ {
+		pairs[[2]string{wb[i-1], wb[i]}] = true
+	}
+
+	shared, seen := 0, map[[2]string]bool{}
+
+	for i := 1; i < len(wa); i++ {
+		p := [2]string{wa[i-1], wa[i]}
+		if !seen[p] {
+			seen[p] = true
+
+			if pairs[p] {
+				shared++
+			}
+		}
+	}
+
+	return float64(shared) >= quoteOverlap*float64(len(seen))
 }
 
 func wordsOf(text string) []string {
