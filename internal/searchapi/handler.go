@@ -73,6 +73,7 @@ type Services struct {
 	Research  ResearchService
 	Base      BaseStats
 	Facts     FactService
+	Questions QuestionLog
 }
 
 func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.Handler {
@@ -90,7 +91,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	recent := newRecentAnswers(recentAnswersKept, recentAnswersFor)
 
 	answers := &answerHandler{logger: logger, answerer: services.Answerer, labs: services.Labs, research: services.Research, timeout: cfg.AnswerTimeout, maxResults: cfg.MaxLimit,
-		recent: recent, web: services.WebLookup, webTimeout: cfg.WebLookupTimeout}
+		recent: recent, web: services.WebLookup, webTimeout: cfg.WebLookupTimeout, questions: services.Questions}
 	mux.Handle("GET /answer", signIn.api(answers.serveJSON))
 	mux.Handle("GET /answer/stream", signIn.api(answers.serveStream))
 	mux.Handle("GET /answer/web/stream", signIn.api(answers.serveWebStream))
@@ -116,6 +117,10 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	researchAPI := &researchHandler{logger: logger, service: services.Research, labs: labsAPI}
 	factsAPI := &factsHandler{service: services.Facts, labs: labsAPI}
 	mux.Handle("GET /api/labs/{id}/facts", signIn.api(factsAPI.ledger))
+
+	questionsAPI := &questionsHandler{log: services.Questions, labs: labsAPI}
+	mux.Handle("GET /api/labs/{id}/questions", signIn.api(questionsAPI.gaps))
+	mux.Handle("POST /api/labs/{id}/questions/dismiss", signIn.api(questionsAPI.dismiss))
 	mux.Handle("POST /api/labs/{id}/research", signIn.api(researchAPI.start))
 	mux.Handle("GET /api/labs/{id}/research", signIn.api(researchAPI.researchMap))
 	mux.Handle("PUT /api/labs/{id}/research/works/{work}", signIn.api(researchAPI.setVerdict))

@@ -64,6 +64,7 @@
   <section class="panel" id="overview" role="tabpanel">
     <div class="next-step" id="nextStep" aria-live="polite"></div>
     <div class="overview" id="overviewCards"></div>
+    <div class="gaps" id="gapList"></div>
     <div class="quality" id="qualityReport"></div>
     <div class="buttons quality-links" id="qualityLinks"></div>
   </section>
@@ -570,6 +571,70 @@ function renderQuality() {
   ].filter(Boolean));
 }
 
+// ---- gaps: what the lab could not answer, and where it is thin ----
+let gaps = [];
+
+async function loadGaps() {
+  try {
+    gaps = (await api(`${base}/questions`)).gaps;
+  } catch (_) {
+    gaps = [];
+  }
+}
+
+const gapWords = {
+  nothing: "nothing on it, in the lab or the shared index",
+  widened: "the lab held too little; the shared index filled in",
+  weak: "no page of the lab looked clearly relevant",
+  uncited: "the answer cited nothing: the pages did not say",
+};
+
+// Each gap is one click from filling it: research the question or the
+// subtopic, or ask again once the lab has grown.
+function renderGaps() {
+  const act = (label, onclick) => el("button", { type: "button", class: "action small", onclick }, label);
+  const research = (body) => async () => { await steer("POST", "/research", body); showTab("research"); };
+  const rows = [];
+
+  for (const g of gaps.slice(0, 8)) {
+    rows.push(el("li", {},
+      el("p", { class: "gap-what" }, "“" + g.question + "”"),
+      el("p", { class: "note" }, `${gapWords[g.gap] || g.gap} · asked ${ago(g.asked_at)}`),
+      el("div", { class: "buttons" },
+        researchMap ? act("Research this", research({ request: g.question })) : null,
+        el("a", { class: "action small", href: `/?labs=${lab.id}&q=${encodeURIComponent(g.question)}` }, "Ask again"),
+        act("Dismiss", async () => {
+          await send("POST", `${base}/questions/dismiss`, { question: g.question }).catch(() => {});
+          gaps = gaps.filter((x) => x !== g);
+          renderGaps();
+        }))));
+  }
+
+  const running = researchMap && researchMap.run && researchMap.run.status === "running";
+  if (researchMap && !running) {
+    const names = new Map(researchMap.subtopics.map((s) => [s.id, s.name]));
+    for (const s of researchMap.coverage.subtopics || []) {
+      const e = s.estimate;
+      const thin = s.in === 0 || s.kept < 3 || (e && e.share_high < 0.5);
+      if (!thin || !names.has(s.id)) continue;
+      const why = s.in === 0 ? "nothing of it in the index yet" : e ? `${atMost(e)} of what exists found` : `${plural(s.kept, "work")} kept, ${s.in} in the index`;
+      rows.push(el("li", {},
+        el("p", { class: "gap-what" }, "Thin: " + names.get(s.id)),
+        el("p", { class: "note" }, why),
+        el("div", { class: "buttons" }, act("Research it", research({ subtopic: s.id })))));
+    }
+  }
+
+  if (ledger && ledger.contested) {
+    rows.push(el("li", {},
+      el("p", { class: "gap-what" }, `${plural(ledger.contested, "fact")} contradicted by another page`),
+      el("p", { class: "note" }, "the lab disagrees with itself: answers on these show both sides"),
+      el("div", { class: "buttons" }, act("See them", () => { showTab("facts"); factList.show("contested"); }))));
+  }
+
+  $("gapList").replaceChildren(...(rows.length ? [el("h2", {}, "What the lab is missing"), el("ul", { class: "gap-list" }, rows)] : []));
+}
+
 // ---- the whole lab, polled while anything in it moves ----
 let researchMap = null, artifactList = [];
 
@@ -600,7 +665,7 @@ async function load() {
   sources.set(lab.sources);
   renderEngines(lab.engines);
 
-  const [researching, building] = await Promise.all([loadResearch(), loadArtifacts(), loadPages(), loadReferences(), loadQuality(), loadFacts()]);
+  const [researching, building] = await Promise.all([loadResearch(), loadArtifacts(), loadPages(), loadReferences(), loadQuality(), loadFacts(), loadGaps()]);
   renderOverview();
   if (researching || building || lab.sources.some((s) => s.run && active(s.run.status))) polling = setTimeout(load, 3000);
 }
@@ -727,7 +792,7 @@ function renderOverview() {
       [`from ${ledger.digested} of ${plural(ledger.pages, "page")}`],
       ledger.digested + ledger.waiting < ledger.pages ? ["digesting the rest…"] : null,
       ledger.waiting ? [`${ledger.waiting} waiting for the index`] : null,
-      ledger.agreed ? [`${ledger.agreed} agreed by 2+ pages`, () => { showTab("facts"); factList.show("agreed"); }] : null,
+      ledger.agreed ? [`${ledger.agreed} agreed by 2+ texts`, () => { showTab("facts"); factList.show("agreed"); }] : null,
       ledger.contested ? [`${ledger.contested} contested`, () => { showTab("facts"); factList.show("contested"); }] : null,
       stale ? [`${stale} no longer on their page`, () => { showTab("facts"); factList.show("stale"); }] : null,
     ]));
@@ -741,6 +806,7 @@ function renderOverview() {
   ]));
 
   $("overviewCards").replaceChildren(...cards);
+  renderGaps();
 
   const count = (k) => allPages.filter((p) => pageState(p) === k).length;
   const link = (n, what, filter) => n ? el("button", { type: "button", class: "link", onclick: goPages(filter) }, `see the ${plural(n, "page")} ${what}`) : null;

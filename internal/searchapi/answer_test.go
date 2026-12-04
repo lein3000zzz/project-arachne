@@ -12,6 +12,7 @@ import (
 	"time"
 	"web-crawler/internal/answer"
 	"web-crawler/internal/llm"
+	"web-crawler/internal/questions"
 	"web-crawler/internal/retrieval"
 )
 
@@ -288,5 +289,59 @@ func TestAQuestionsConditionsAreSetPerRequest(t *testing.T) {
 		if rec := get("/answer?q=x&" + bad); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d", bad, rec.Code)
 		}
+	}
+}
+
+type fakeQuestions struct {
+	asked            []string
+	owner, lab, gone string
+	gaps             []questions.Question
+}
+
+func (f *fakeQuestions) Asked(_ context.Context, labIDs []string, question, gap string) error {
+	f.asked = append(f.asked, strings.Join(labIDs, ",")+" "+question+" "+gap)
+	return nil
+}
+
+func (f *fakeQuestions) Gaps(_ context.Context, owner, lab string) ([]questions.Question, error) {
+	f.owner, f.lab = owner, lab
+	return f.gaps, nil
+}
+
+func (f *fakeQuestions) Dismiss(_ context.Context, owner, lab, question string) error {
+	f.owner, f.lab, f.gone = owner, lab, question
+	return nil
+}
+
+func TestWhatALabCouldNotAnswerIsKeptAsItsGap(t *testing.T) {
+	answerer, log := &fakeAnswerer{}, &fakeQuestions{gaps: []questions.Question{{Question: "who coined it?", Gap: questions.GapWeak}}}
+	handler := newTestHandler(Services{Searcher: &fakeSearcher{}, Answerer: answerer, Labs: &fakeLabs{}, Questions: log},
+		Config{DefaultLimit: 10, MaxLimit: 50, RequestTimeout: time.Second, AnswerTimeout: time.Second})
+	do := func(method, target, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, signedIn(httptest.NewRequest(method, target, strings.NewReader(body))))
+
+		return rec
+	}
+
+	do(http.MethodGet, "/answer?q=how+do+goroutines+talk&note=0&labs="+tid(3), "")
+	do(http.MethodGet, "/answer?q=no+labs+asked", "")
+
+	answerer.err = answer.ErrNoSources
+	do(http.MethodGet, "/answer/stream?q=nothing+on+it&labs="+tid(3), "")
+
+	answerer.err = errors.New("model down")
+	do(http.MethodGet, "/answer?q=failed&note=0&labs="+tid(3), "")
+
+	if want := []string{tid(3) + " how do goroutines talk ", tid(3) + " nothing on it " + questions.GapNothing}; strings.Join(log.asked, "|") != strings.Join(want, "|") {
+		t.Errorf("asked %q", log.asked)
+	}
+
+	if rec := do(http.MethodGet, "/api/labs/"+tid(3)+"/questions", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"gap":"weak"`) || log.owner != testUser.ID || log.lab != tid(3) {
+		t.Errorf("gaps: %d %s", rec.Code, rec.Body)
+	}
+
+	if rec := do(http.MethodPost, "/api/labs/"+tid(3)+"/questions/dismiss", `{"question":"who coined it?"}`); rec.Code != http.StatusOK || log.gone != "who coined it?" {
+		t.Errorf("dismiss: %d %s", rec.Code, rec.Body)
 	}
 }

@@ -314,6 +314,16 @@ func (t *mcpTools) ask(ctx context.Context, user auth.User, call *mcp.CallToolRe
 		progress("writing the answer from " + count(len(list), "source"))
 		return nil
 	}})
+
+	var labIDs []string
+	for _, raw := range in.Labs {
+		if id, ok := parseID(raw); ok {
+			labIDs = append(labIDs, id)
+		}
+	}
+
+	a.askedOf(ctx, labIDs, req, res, err)
+
 	if err != nil {
 		_, message := a.failure(req, err)
 		if in.Web {

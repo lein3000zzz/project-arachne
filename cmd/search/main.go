@@ -16,6 +16,7 @@ import (
 	"web-crawler/internal/llm"
 	"web-crawler/internal/pages"
 	"web-crawler/internal/platform"
+	"web-crawler/internal/questions"
 	"web-crawler/internal/research"
 	"web-crawler/internal/retrieval"
 	"web-crawler/internal/review"
@@ -277,6 +278,8 @@ func main() {
 	if cfg.Facts.Enabled {
 		services.Facts = facts.NewLedgerService(factStore).FindsBy(embedder)
 	}
+
+	services.Questions = questions.NewStore(db)
 
 	handler := searchapi.NewHandler(logger, services, searchapi.Config{
 		ServerModel:      serverModel,

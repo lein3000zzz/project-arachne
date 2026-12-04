@@ -15,6 +15,7 @@ import (
 	"web-crawler/internal/auth"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/markdown"
+	"web-crawler/internal/questions"
 	"web-crawler/internal/research"
 	"web-crawler/internal/retrieval"
 	"web-crawler/internal/weblookup"
@@ -32,6 +33,7 @@ type answerHandler struct {
 	recent     *recentAnswers
 	web        WebLookup
 	webTimeout time.Duration
+	questions  QuestionLog
 }
 
 type WebLookup interface {
@@ -148,6 +150,8 @@ func (h *answerHandler) serveJSON(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, err := h.answerer.Answer(ctx, req, answer.Events{})
+	h.noteAsked(ctx, r, req, res, err)
+
 	if err != nil {
 		status, message := h.failure(req, err)
 		writeJSON(w, status, errorResponse{Error: message})
@@ -201,6 +205,33 @@ func (h *answerHandler) keep(r *http.Request, req answer.Request, res answer.Res
 	user, _ := auth.UserFrom(r.Context())
 	return h.recent.add(user.ID, req.Query, res, checked)
 }
+
+// noteAsked keeps how the labs asked answered, for their gaps. An answer
+// never fails for it.
+func (h *answerHandler) noteAsked(ctx context.Context, r *http.Request, req answer.Request, res answer.Result, err error) {
+	ids, _ := labIDsOf(r)
+	h.askedOf(ctx, ids, req, res, err)
+}
+
+func (h *answerHandler) askedOf(ctx context.Context, labIDs []string, req answer.Request, res answer.Result, err error) {
+	if h.questions == nil || len(labIDs) == 0 {
+		return
+	}
+
+	gap, ok := questions.GapOf(res, err)
+	if !ok {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), questionsTimeout)
+	defer cancel()
+
+	if err := h.questions.Asked(ctx, labIDs, req.Query, gap); err != nil {
+		h.logger.Warnw("Failed to keep a question asked of labs", "error", err)
+	}
+}
+
+const questionsTimeout = 5 * time.Second
 
 // verifies: the answer is checked unless the request says verify=0 - the
 // check costs a model call per claim.
@@ -373,6 +404,8 @@ func (h *answerHandler) stream(w http.ResponseWriter, r *http.Request, timeout t
 			return send("html", map[string]string{"html": answerHTML(written.String(), sources, nil)})
 		},
 	})
+	h.noteAsked(ctx, r, req, res, err)
+
 	if err != nil {
 		_, message := h.failure(req, err)
 		_ = send("error", errorResponse{Error: message})
