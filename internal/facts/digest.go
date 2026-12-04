@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"web-crawler/internal/llm"
 	"web-crawler/internal/vectorstore"
 
 	"go.uber.org/zap"
@@ -60,6 +61,10 @@ const sweepBatch = 20
 
 // After the model failed, how long before it is asked again.
 const modelBackoff = time.Minute
+
+// After giving the model up to foreground work. The next call waits its
+// turn, so this only keeps the loop from going round at once.
+const yieldWait = time.Second
 
 func NewDigester(logger *zap.SugaredLogger, store Store, chunks Chunks, extract *Extractor, cfg DigestConfig) *Digester {
 	cfg.MaxChunks = max(cfg.MaxChunks, 1)
@@ -126,12 +131,26 @@ func (d *Digester) lead(ctx context.Context) {
 			return
 		case w := <-d.wanted:
 			_, err = d.chunksOf(ctx, Due{URL: w.url}, w.ordinals, w.texts)
+
+			// Still wanted: it only gave way.
+			if errors.Is(err, llm.ErrYielded) {
+				select {
+				case d.wanted <- w:
+				default:
+				}
+			}
 		case <-timer.C:
 			err = d.round(ctx)
 		}
 
 		wait := d.cfg.Every
-		if err != nil && ctx.Err() == nil {
+
+		switch {
+		case errors.Is(err, llm.ErrYielded):
+			// Foreground work took the model: nothing failed, and what was
+			// due still is.
+			wait = min(wait, yieldWait)
+		case err != nil && ctx.Err() == nil:
 			d.logger.Warnw("Digesting pages into facts failed; trying again later", "error", err)
 			wait = max(wait, modelBackoff)
 		}
@@ -257,6 +276,12 @@ func (d *Digester) chunksOf(ctx context.Context, page Due, ordinals []int, passa
 }
 
 func (d *Digester) digest(ctx context.Context, url, indexHash string, row vectorstore.Row) error {
+	// Time spent waiting for foreground work is neither the model's nor
+	// part of the extraction's timeout.
+	if err := llm.WaitTurn(ctx, d.extract.model); err != nil {
+		return err
+	}
+
 	started := time.Now()
 	res, err := d.extract.Extract(ctx, row.Title, row.Text)
 

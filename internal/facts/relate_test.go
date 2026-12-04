@@ -285,3 +285,21 @@ func TestACopyOfAPageDoesNotAgreeWithIt(t *testing.T) {
 		t.Errorf("a page and its copy compared: %v %v", store.links, err)
 	}
 }
+
+func TestAJudgmentThatGaveWayIsNotRecordedAndIsAskedAgain(t *testing.T) {
+	store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "chiefs compete with the state"}, {ID: "2", URL: "b", Text: "chiefs rival the state"}}}
+	model := &judge{err: llm.ErrYielded}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{Shortlist: 0.7})
+	ctx := context.Background()
+
+	_ = r.Embed(ctx)
+	if err := r.Relate(ctx); !errors.Is(err, llm.ErrYielded) || len(store.links) != 0 || store.states["lab"] != "" {
+		t.Errorf("%v, links %v, state %v: a judgment that gave way is recorded", err, store.links, store.states)
+	}
+
+	model.err = nil
+	if err := r.Relate(ctx); err != nil || store.links[key("1", "2")] != Same || store.states["lab"] != store.signature() {
+		t.Errorf("%v, links %v, state %v: the pair was not asked again", err, store.links, store.states)
+	}
+}

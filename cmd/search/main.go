@@ -102,13 +102,15 @@ func main() {
 		serverModel = searchapi.ServerModel{Provider: cfg.Chat.Provider, Model: serverChat.Model()}
 	}
 
+	gate := llm.NewGate(5 * time.Second)
+
 	own := platform.NewEndpoints(logger, cfg, sm, db)
 	if own != nil {
 		ownEndpoints = own
 	}
 
 	if serverChat != nil || own != nil {
-		chat = endpoints.NewRouter(ownEndpoints, serverChat)
+		chat = endpoints.NewRouter(ownEndpoints, gate.Foreground(serverChat))
 	}
 
 	// The ledger digests lab pages with the server's model, never a user's.
@@ -117,10 +119,12 @@ func main() {
 	var digester *facts.Digester
 
 	if cfg.Facts.Enabled && serverChat != nil {
-		digester = facts.NewDigester(logger, factStore, store, facts.NewExtractor(serverChat), facts.DigestConfig{
+		background := gate.Background(serverChat)
+
+		digester = facts.NewDigester(logger, factStore, store, facts.NewExtractor(background), facts.DigestConfig{
 			MaxChunks: cfg.Facts.MaxChunks,
 			Every:     cfg.Facts.Every.Std(),
-		}).WithRelater(facts.NewRelater(logger, factStore, embedder, serverChat, review.NewPostgresStore(db), facts.RelateConfig{
+		}).WithRelater(facts.NewRelater(logger, factStore, embedder, background, review.NewPostgresStore(db), facts.RelateConfig{
 			Shortlist:     cfg.Facts.Shortlist,
 			PairsPerSweep: cfg.Facts.PairsPerSweep,
 		}))
@@ -147,10 +151,11 @@ func main() {
 
 		if cfg.Verify.Enabled {
 			// A user's own endpoint checks their answers too; the rest get the
-			// server's checking model, which may be none.
+			// server's checking model, which may be none. A checking model of
+			// its own is served from the same place, so it goes first too.
 			var serverVerifier llm.Client
 			if serverChat != nil {
-				serverVerifier = platform.NewVerifyClient(logger, cfg, sm, serverChat)
+				serverVerifier = gate.Foreground(platform.NewVerifyClient(logger, cfg, sm, serverChat))
 			}
 
 			service.Verifies(endpoints.NewRouter(ownEndpoints, serverVerifier), answer.VerifyConfig{

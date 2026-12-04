@@ -346,6 +346,11 @@ func (r *Relater) judge(ctx context.Context, a, b string) (string, error) {
 }
 
 func (r *Relater) ask(ctx context.Context, a, b string) (string, error) {
+	// Waiting for foreground work is not the model stalling.
+	if err := llm.WaitTurn(ctx, r.model); err != nil {
+		return "", err
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, relateTimeout)
 	defer cancel()
 

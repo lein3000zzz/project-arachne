@@ -7,11 +7,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/vectorstore"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestAPagesChunksArePlannedAcrossIt(t *testing.T) {
@@ -152,4 +154,127 @@ func TestAModelThatIsDownIsAskedAgainLater(t *testing.T) {
 	if err := d.Sweep(context.Background()); err == nil || len(store.saved) != 0 {
 		t.Errorf("%v, saved %+v: a model that was down is not recorded as an answer", err, store.saved)
 	}
+}
+
+// givesWay gives the model up to foreground work its next few calls, then
+// replies.
+type givesWay struct {
+	yields int
+	replies
+}
+
+func (g *givesWay) Stream(ctx context.Context, req llm.Request, onDelta func(string) error) (llm.Response, error) {
+	if g.yields > 0 {
+		g.yields--
+		return llm.Response{}, llm.ErrYielded
+	}
+
+	return g.replies.Stream(ctx, req, onDelta)
+}
+
+// saves hands each chunk saved over, for a test to see from another goroutine.
+type saves struct {
+	*memStore
+	chunks chan Digested
+}
+
+func (s saves) SaveChunk(_ context.Context, _, _ string, d Digested) error {
+	s.chunks <- d
+	return nil
+}
+
+func TestDigestingThatGaveWayRecordsNothingAndIsTakenUpAgainSoon(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		chunks := pages{
+			"u": {{URL: "u", Ordinal: 0, Text: "Henn measures state capacity.", ContentHash: "i1", IndexedAt: now.UnixMilli()}},
+			"v": {{URL: "v", Ordinal: 5, Text: "Henn measures state capacity.", ContentHash: "i2", IndexedAt: now.UnixMilli()}},
+		}
+		model := &givesWay{yields: 1, replies: replies{byText: map[string]string{
+			"Henn measures": `{"facts":[{"claim":"Henn measures state capacity.","about":"state capacity","sentences":[1]}]}`,
+		}}}
+		store := saves{&memStore{due: []Due{{URL: "u", ReviewHash: "r1", ReviewedAt: now.Add(-time.Minute)}}, saved: map[int]Digested{}}, make(chan Digested)}
+		core, warnings := observer.New(zap.WarnLevel)
+		d := NewDigester(zap.New(core).Sugar(), store, chunks, NewExtractor(model), DigestConfig{MaxChunks: 4, Every: time.Hour})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		stopped := make(chan struct{})
+
+		go func() {
+			d.lead(ctx)
+			close(stopped)
+		}()
+
+		saved := func() (Digested, bool) {
+			synctest.Wait()
+
+			select {
+			case got := <-store.chunks:
+				return got, true
+			default:
+				return Digested{}, false
+			}
+		}
+
+		if got, ok := saved(); ok {
+			t.Errorf("%+v: a chunk that gave way is recorded", got)
+		}
+
+		time.Sleep(yieldWait)
+
+		if got, ok := saved(); !ok || len(got.Facts) != 1 || got.Error != "" {
+			t.Errorf("%+v: the chunk was not taken up again a moment later", got)
+		}
+
+		model.yields = 1
+		d.Want("v", []int{5})
+
+		if got, ok := saved(); !ok || got.Ordinal != 5 || len(got.Facts) != 1 {
+			t.Errorf("%+v: a wanted chunk that gave way was dropped", got)
+		}
+
+		cancel()
+		<-stopped
+
+		if warnings.Len() != 0 || len(store.skipped) != 0 {
+			t.Errorf("%v, skipped %v: giving way was taken for a failure", warnings.All(), store.skipped)
+		}
+	})
+}
+
+// busy holds the model until it is closed, as an answer being written does.
+type busy chan struct{}
+
+func (b busy) Stream(context.Context, llm.Request, func(string) error) (llm.Response, error) {
+	<-b
+	return llm.Response{}, nil
+}
+
+func (busy) Model() string { return "small" }
+
+func TestAChunkWaitsForAnAnswerWithoutRunningOutOfTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := llm.NewGate(0)
+		answering := make(busy)
+
+		go func() { _, _ = gate.Foreground(answering).Stream(t.Context(), llm.Request{}, nil) }()
+		synctest.Wait()
+
+		store := &memStore{due: []Due{{URL: "u", ReviewHash: "r1"}}, saved: map[int]Digested{}}
+		chunks := pages{"u": {{URL: "u", Ordinal: 0, Text: "Henn measures state capacity.", ContentHash: "i1", IndexedAt: time.Now().UnixMilli()}}}
+		model := replies{byText: map[string]string{
+			"Henn measures": `{"facts":[{"claim":"Henn measures state capacity.","about":"state capacity","sentences":[1]}]}`,
+		}}
+		d := NewDigester(zap.NewNop().Sugar(), store, chunks, NewExtractor(gate.Background(model)), DigestConfig{MaxChunks: 4})
+
+		swept := make(chan error)
+		go func() { swept <- d.Sweep(t.Context()) }()
+
+		time.Sleep(2 * extractTimeout)
+		close(answering)
+
+		if err := <-swept; err != nil || len(store.saved[0].Facts) != 1 || store.saved[0].Seconds != 0 {
+			t.Errorf("%v, saved %+v: the wait for the answer counted against the extraction", err, store.saved)
+		}
+	})
 }
