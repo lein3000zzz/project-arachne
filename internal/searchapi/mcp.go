@@ -14,6 +14,7 @@ import (
 	"web-crawler/internal/artifacts"
 	"web-crawler/internal/auth"
 	"web-crawler/internal/labs"
+	"web-crawler/internal/questions"
 	"web-crawler/internal/research"
 	"web-crawler/internal/retrieval"
 	"web-crawler/internal/weblookup"
@@ -139,7 +140,7 @@ func (t *mcpTools) register(s *mcp.Server) {
 		Description: "List the user's labs: topics with their sources and how many pages are indexed."},
 		t.listLabs)
 	addTool(s, &mcp.Tool{Name: "get_lab", Annotations: readOnly("Show a lab"),
-		Description: "Show a lab: how good its material is (usable pages, and what the rest is - set aside, duplicates, one site dominating), its sources and how far each one's crawl has come, its latest research and how complete its map looks, and its reports."},
+		Description: "Show a lab: how good its material is (usable pages, and what the rest is - set aside, duplicates, one site dominating), its sources and how far each one's crawl has come, its latest research and how complete its map looks, its reports, and the questions asked of it that it could not answer from its own pages."},
 		t.getLab)
 	addTool(s, &mcp.Tool{Name: "create_lab", Annotations: changes("Create a lab", true),
 		Description: "Create a lab on a topic, optionally with sources to crawl (pages or sites, by URL). Crawling and indexing run in the background: check with get_lab."},
@@ -694,6 +695,8 @@ type labView struct {
 	Sources  []sourceView  `json:"sources"`
 	Research *researchView `json:"research,omitempty"`
 	Reports  []reportView  `json:"reports"`
+	// Questions asked of the lab that it could not answer from its pages.
+	Gaps []questions.Question `json:"gaps,omitempty"`
 }
 
 // qualityView is how good the lab's material is, for an agent to weigh what
@@ -751,6 +754,15 @@ func (t *mcpTools) viewOf(ctx context.Context, user auth.User, detail labs.Detai
 		}
 
 		view.Research = researchOf(m)
+	}
+
+	if t.answers.questions != nil {
+		gaps, err := t.answers.questions.Gaps(ctx, user.ID, detail.ID)
+		if err != nil {
+			t.logger.Warnw("Reading a lab's gaps failed", "lab", detail.ID, "error", err)
+		}
+
+		view.Gaps = gaps
 	}
 
 	if t.artifacts.service != nil {

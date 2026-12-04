@@ -13,6 +13,7 @@ import (
 	"web-crawler/internal/artifacts"
 	"web-crawler/internal/auth"
 	"web-crawler/internal/labs"
+	"web-crawler/internal/questions"
 	"web-crawler/internal/research"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -262,13 +263,16 @@ func TestMCPAskReadsTheWebFirst(t *testing.T) {
 func TestMCPLabsAndReports(t *testing.T) {
 	labService, reports, researcher := &fakeLabs{}, &fakeArtifacts{}, &fakeResearch{run: &research.Run{ID: tid(4), Status: research.StatusDone, Stopped: research.StopSaturated}}
 
-	session, _, err := connect(t, mcpServer(t, Services{Labs: labService, Artifacts: reports, Research: researcher}), testToken)
+	asked := &fakeQuestions{gaps: []questions.Question{{Question: "who coined it?", Gap: questions.GapWidened}}}
+
+	session, _, err := connect(t, mcpServer(t, Services{Labs: labService, Artifacts: reports, Research: researcher, Questions: asked}), testToken)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	res, text := call(t, session, "get_lab", map[string]any{"lab": tid(4)}, false)
-	if res.IsError || !strings.Contains(text, `"reports":[{"id":"`+tid(9)+`"`) || !strings.Contains(text, `"status":"done","stopped":"saturated","works":1}`) || !strings.Contains(text, `"verdict":"mixed"`) {
+	if res.IsError || !strings.Contains(text, `"reports":[{"id":"`+tid(9)+`"`) || !strings.Contains(text, `"status":"done","stopped":"saturated","works":1}`) || !strings.Contains(text, `"verdict":"mixed"`) ||
+		!strings.Contains(text, `"gap":"widened","question":"who coined it?"`) {
 		t.Errorf("get_lab: %s", text)
 	}
 
