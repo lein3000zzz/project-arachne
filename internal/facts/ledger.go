@@ -50,11 +50,18 @@ type Ledger struct {
 	Contested int `json:"contested"`
 }
 
-// Most facts a lab shows at once.
-const maxLabFacts = 5000
+// Most facts a lab shows at once; a find looks through far more.
+const (
+	maxLabFacts   = 5000
+	maxFoundFacts = 50000
+)
 
 // Ledger is the lab's facts, its owner's alone.
 func (s *PostgresStore) Ledger(ctx context.Context, ownerID, labID string) (Ledger, error) {
+	return s.ledger(ctx, ownerID, labID, maxLabFacts)
+}
+
+func (s *PostgresStore) ledger(ctx context.Context, ownerID, labID string, limit int) (Ledger, error) {
 	var exists bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM labs WHERE id = $1 AND owner_id = $2)`, labID, ownerID).Scan(&exists); err != nil {
 		return Ledger{}, err
@@ -75,7 +82,7 @@ func (s *PostgresStore) Ledger(ctx context.Context, ownerID, labID string) (Ledg
 		SELECT f.id, f.claim, f.about, f.quote, f.url, lp.title, lp.published_at, f.ordinal, f.stale_at IS NOT NULL
 		FROM facts f JOIN lp ON lp.url = f.url
 		ORDER BY f.stale_at IS NOT NULL, f.url, f.ordinal, f.id
-		LIMIT $2`, labID, maxLabFacts)
+		LIMIT $2`, labID, limit)
 	if err != nil {
 		return Ledger{}, err
 	}
@@ -141,19 +148,7 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 	}
 	defer rows.Close()
 
-	parent := make([]int, len(l.Facts))
-	for i := range parent {
-		parent[i] = i
-	}
-
-	find := func(i int) int {
-		for parent[i] != i {
-			parent[i] = parent[parent[i]]
-			i = parent[i]
-		}
-
-		return i
-	}
+	groups := newSets(len(l.Facts))
 
 	for rows.Next() {
 		var a, b, relation string
@@ -165,7 +160,7 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 
 		switch relation {
 		case Same:
-			parent[find(i)] = find(j)
+			groups.join(i, j)
 		case Contradict:
 			l.Facts[i].Contested = append(l.Facts[i].Contested, b)
 			l.Facts[j].Contested = append(l.Facts[j].Contested, a)
@@ -180,7 +175,7 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 	var all []string
 
 	for i, f := range l.Facts {
-		root := find(i)
+		root := groups.find(i)
 		stated[root] = append(stated[root], statement{f.URL, f.Quote})
 
 		if !slices.Contains(all, f.URL) {
@@ -203,7 +198,7 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 	}
 
 	for i := range l.Facts {
-		root := find(i)
+		root := groups.find(i)
 		l.Facts[i].Group, l.Facts[i].Agree = l.Facts[root].ID, agree[root]
 
 		if len(l.Facts[i].Contested) > 0 {

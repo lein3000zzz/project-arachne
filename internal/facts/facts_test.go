@@ -183,3 +183,17 @@ func TestCopiesOfOneTextCountOnce(t *testing.T) {
 		t.Errorf("%d independent texts, want 2: b and its reprint c are one", n)
 	}
 }
+
+func TestOneSentenceCutSeveralWaysIsOneSentence(t *testing.T) {
+	q := "Постколониальные подходы проникли в теорию международных отношений позже, чем в другие дисциплины."
+	p := "Это заметили ещё исследователи прошлого века, писавшие о периферии мировой науки."
+	r := "Их приход сопровождался долгими спорами о том, что считать знанием и кто его производит."
+
+	if n := sentencesAmong([]string{p + " " + q, q, q + " " + r}); n != 1 {
+		t.Errorf("%d sentences, want 1: one sentence quoted alone and with each neighbour", n)
+	}
+
+	if n := sentencesAmong([]string{p, q, r}); n != 3 {
+		t.Errorf("%d sentences, want 3", n)
+	}
+}

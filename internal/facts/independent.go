@@ -2,6 +2,7 @@ package facts
 
 import (
 	"context"
+	"slices"
 	"web-crawler/internal/copies"
 )
 
@@ -34,38 +35,18 @@ func (t texts) one(a, b string) bool {
 // is between texts: a copy saying the same thing is not a second source, nor
 // is a page that quotes another's sentence, or two that quote a third's.
 func (t texts) independent(stated []statement) int {
-	parent := make([]int, len(stated))
-	for i := range parent {
-		parent[i] = i
-	}
-
-	find := func(i int) int {
-		for parent[i] != i {
-			parent[i] = parent[parent[i]]
-			i = parent[i]
-		}
-
-		return i
-	}
+	one := newSets(len(stated))
 
 	for i := range stated {
 		for j := i + 1; j < len(stated); j++ {
 			a, b := stated[i], stated[j]
 			if t.one(a.url, b.url) || copies.SameWords(a.quote, b.quote) {
-				parent[find(i)] = find(j)
+				one.join(i, j)
 			}
 		}
 	}
 
-	n := 0
-
-	for i := range stated {
-		if find(i) == i {
-			n++
-		}
-	}
-
-	return n
+	return one.count()
 }
 
 // textsOf reads what tells the pages given apart: their stored sketches, and
@@ -97,7 +78,9 @@ func (s *PostgresStore) reprints(ctx context.Context, urls []string) (map[[2]str
 	}
 	defer rows.Close()
 
-	shared := map[[2]string]map[string]bool{}
+	// Each page's side of what the two share, kept apart: one page's facts
+	// may quote one sentence several ways, cut with a neighbour or without.
+	shared := map[[2]string]*[2][]string{}
 
 	for rows.Next() {
 		var a, b statement
@@ -109,28 +92,86 @@ func (s *PostgresStore) reprints(ctx context.Context, urls []string) (map[[2]str
 			continue
 		}
 
+		if a.url > b.url {
+			a, b = b, a
+		}
+
 		k := key(a.url, b.url)
 		if shared[k] == nil {
-			shared[k] = map[string]bool{}
+			shared[k] = &[2][]string{}
 		}
 
-		// Two facts may rest on one sentence of a page: it is shared once.
-		if a.url > b.url {
-			a = b
+		sides := shared[k]
+		if !slices.Contains(sides[0], a.quote) {
+			sides[0] = append(sides[0], a.quote)
 		}
 
-		shared[k][a.quote] = true
+		if !slices.Contains(sides[1], b.quote) {
+			sides[1] = append(sides[1], b.quote)
+		}
 	}
 
 	out := map[[2]string]bool{}
 
-	for k, sentences := range shared {
-		if len(sentences) >= reprintSentences {
+	for k, sides := range shared {
+		if min(sentencesAmong(sides[0]), sentencesAmong(sides[1])) >= reprintSentences {
 			out[k] = true
 		}
 	}
 
 	return out, rows.Err()
+}
+
+// sentencesAmong counts the sentences a page's quotes stand for: quotes with
+// the same words, a sentence cut alone and with its neighbour, are one.
+func sentencesAmong(quotes []string) int {
+	one := newSets(len(quotes))
+
+	for i := range quotes {
+		for j := i + 1; j < len(quotes); j++ {
+			if copies.SameWords(quotes[i], quotes[j]) {
+				one.join(i, j)
+			}
+		}
+	}
+
+	return one.count()
+}
+
+// sets is a union-find over items 0..n-1.
+type sets []int
+
+func newSets(n int) sets {
+	s := make(sets, n)
+	for i := range s {
+		s[i] = i
+	}
+
+	return s
+}
+
+func (s sets) find(i int) int {
+	for s[i] != i {
+		s[i] = s[s[i]]
+		i = s[i]
+	}
+
+	return i
+}
+
+func (s sets) join(i, j int) { s[s.find(i)] = s.find(j) }
+
+// count is how many sets there are.
+func (s sets) count() int {
+	n := 0
+
+	for i := range s {
+		if s.find(i) == i {
+			n++
+		}
+	}
+
+	return n
 }
 
 // sketches reads the stored sketches of the pages that have one.
