@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"web-crawler/internal/copies"
 	"web-crawler/internal/database/dbtest"
 	"web-crawler/internal/labs"
@@ -483,6 +484,50 @@ func TestALabsFactsAreFoundByMeaning(t *testing.T) {
 	}
 
 	if _, err := service.Find(ctx, "01890000-0000-7000-8000-000000000000", lab, FactQuery{}); !errors.Is(err, labs.ErrNotFound) {
+		t.Errorf("another's lab: %v", err)
+	}
+}
+
+func TestALabsChangesAreCountedFromWhenItWasLastLookedAt(t *testing.T) {
+	pool := dbtest.NewPool(t)
+	store := NewPostgresStore(pool)
+	service := NewLedgerService(store)
+	ctx := context.Background()
+
+	var owner, lab string
+	if err := pool.QueryRow(ctx, `
+		WITH u AS (INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id)
+		INSERT INTO labs (owner_id, name) SELECT id, 'chiefs' FROM u RETURNING owner_id, id`).Scan(&owner, &lab); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, u := range []string{"https://a.dev/", "https://b.dev/"} {
+		if _, err := pool.Exec(ctx, `
+			WITH s AS (INSERT INTO sources (lab_id, kind, url, max_depth, max_links) VALUES ($1, 'research', $2, 1, 1) RETURNING id),
+			p AS (INSERT INTO pages (url, host, status) VALUES ($2, 'h', 200) RETURNING id)
+			INSERT INTO source_pages (source_id, page_id) SELECT s.id, p.id FROM s, p`, lab, u); err != nil {
+			t.Fatal(err)
+		}
+
+		_, _ = pool.Exec(ctx, `INSERT INTO page_reviews (url, content_hash, decision, model, tool_calls, seconds) VALUES ($1, 'r', 'index', 'm', 0, 1)`, u)
+		_ = store.SaveChunk(ctx, u, "i1", Digested{Ordinal: 0, TextHash: "t", Model: "m", Facts: []Fact{{Claim: "Built in " + u, Quote: "q " + u}, {Claim: "Gone " + u, Quote: "g " + u}}})
+	}
+
+	var a, b, gone string
+	_ = pool.QueryRow(ctx, `SELECT (SELECT id FROM facts WHERE quote = 'q https://a.dev/'), (SELECT id FROM facts WHERE quote = 'q https://b.dev/'), (SELECT id FROM facts WHERE quote = 'g https://a.dev/')`).Scan(&a, &b, &gone)
+	_ = store.SaveLink(ctx, a, b, Contradict, 0.9, "m")
+	_, _ = pool.Exec(ctx, `UPDATE facts SET stale_at = now() WHERE id = $1`, gone)
+
+	c, err := service.Changes(ctx, owner, lab, time.Now().Add(-time.Hour))
+	if err != nil || c.Pages != 2 || c.Facts != 3 || c.Gone != 1 || c.Contested != 1 {
+		t.Errorf("changes %+v, %v", c, err)
+	}
+
+	if c, _ := service.Changes(ctx, owner, lab, time.Now().Add(time.Minute)); c.Pages+c.Facts+c.Gone+c.Contested != 0 {
+		t.Errorf("nothing changed since: %+v", c)
+	}
+
+	if _, err := service.Changes(ctx, "01890000-0000-7000-8000-000000000000", lab, time.Now()); !errors.Is(err, labs.ErrNotFound) {
 		t.Errorf("another's lab: %v", err)
 	}
 }

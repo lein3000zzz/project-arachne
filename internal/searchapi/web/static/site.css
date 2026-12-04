@@ -734,6 +734,9 @@ body.asked #search .hero .base-stats { display: none; }
   border: 1px solid var(--line); border-left: 2px solid var(--fg); background: var(--raised); padding: 0.8rem 1rem; margin: 0 0 1rem;
 }
 .next-step:empty { display: none; }
+.since-seen { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: baseline; margin: -0.4rem 0 1rem; font-size: 0.85rem; }
+.since-seen:empty { display: none; }
+.inline-go { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 0.2em; }
 .next-step p { margin: 0; max-width: 72ch; font-size: 0.9rem; }
 .quality-links { margin-top: 0.2rem; gap: 1.2rem; }
 .quality-links:empty { display: none; }

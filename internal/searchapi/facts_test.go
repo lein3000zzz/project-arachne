@@ -18,6 +18,11 @@ type fakeFacts struct {
 	found      facts.Found
 }
 
+func (f *fakeFacts) Changes(_ context.Context, owner, lab string, since time.Time) (facts.Changes, error) {
+	f.owner, f.lab = owner, lab
+	return facts.Changes{Since: since, Facts: 38, Contested: 2}, f.err
+}
+
 func (f *fakeFacts) Find(_ context.Context, owner, lab string, q facts.FactQuery) (facts.Found, error) {
 	f.owner, f.lab, f.query = owner, lab, q
 	return f.found, f.err
@@ -100,5 +105,21 @@ func TestAnAgentReadsALabsFactsWithWhatAgreesAndWhatContradicts(t *testing.T) {
 	f.err = labs.ErrNotFound
 	if res, _ := call(t, session, "find_facts", map[string]any{"lab": tid(4)}, false); !res.IsError {
 		t.Error("another user's lab read")
+	}
+}
+
+func TestALabSaysWhatChangedSinceItWasLastLookedAt(t *testing.T) {
+	f := &fakeFacts{}
+	get := func(path string) *httptest.ResponseRecorder {
+		return do(newTestHandler(Services{Facts: f, Labs: &fakeLabs{}}, testConfig()), signedIn(httptest.NewRequest(http.MethodGet, path, nil)))
+	}
+
+	rec := get("/api/labs/" + tid(7) + "/facts/changes?since=2026-12-01T10:00:00Z")
+	if rec.Code != http.StatusOK || f.lab != tid(7) || !strings.Contains(rec.Body.String(), `"since":"2026-12-01T10:00:00Z","pages":0,"facts":38,"gone":0,"contested":2`) {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+
+	if rec := get("/api/labs/" + tid(7) + "/facts/changes?since=yesterday"); rec.Code != http.StatusBadRequest {
+		t.Errorf("a since that is no time: %d", rec.Code)
 	}
 }

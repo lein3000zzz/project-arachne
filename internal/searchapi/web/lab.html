@@ -63,6 +63,7 @@
 
   <section class="panel" id="overview" role="tabpanel">
     <div class="next-step" id="nextStep" aria-live="polite"></div>
+    <div class="since-seen" id="sinceSeen"></div>
     <div class="overview" id="overviewCards"></div>
     <div class="gaps" id="gapList"></div>
     <div class="quality" id="qualityReport"></div>
@@ -571,6 +572,40 @@ function renderQuality() {
   ].filter(Boolean));
 }
 
+// ---- since last looked: what the lab came to know while the user was away ----
+// Kept in the browser: the lab is read again on its own, and what it says
+// moves between visits.
+const seenKey = "seen:" + labID;
+const lastSeen = localStorage.getItem(seenKey);
+localStorage.setItem(seenKey, new Date().toISOString());
+let changes = null;
+
+async function loadChanges() {
+  if (!lastSeen) return;
+  try {
+    changes = await api(`${base}/facts/changes?since=${encodeURIComponent(lastSeen)}`);
+  } catch (_) {
+    changes = null;
+  }
+}
+
+function renderChanges() {
+  const c = changes;
+  if (!c || !(c.pages || c.facts || c.gone || c.contested)) {
+    $("sinceSeen").replaceChildren();
+    return;
+  }
+  const go = (text, filter) => el("button", { type: "button", class: "inline-go", onclick: () => { showTab("facts"); factList.show(filter); } }, text);
+  const parts = [
+    c.pages ? el("span", {}, `${plural(c.pages, "page")} read in`) : null,
+    c.facts ? go(`${plural(c.facts, "new fact")}`, "live") : null,
+    c.contested ? go(`${plural(c.contested, "new contradiction")}`, "contested") : null,
+    c.gone ? go(`${plural(c.gone, "fact")} no longer on ${c.gone === 1 ? "its page" : "their pages"}`, "stale") : null,
+  ].filter(Boolean);
+  $("sinceSeen").replaceChildren(el("span", { class: "note" }, `Since you last looked, ${ago(c.since)}:`),
+    ...parts.flatMap((p, i) => (i ? [el("span", { class: "note" }, " · "), p] : [p])));
+}
+
 // ---- gaps: what the lab could not answer, and where it is thin ----
 let gaps = [];
 
@@ -665,7 +700,7 @@ async function load() {
   sources.set(lab.sources);
   renderEngines(lab.engines);
 
-  const [researching, building] = await Promise.all([loadResearch(), loadArtifacts(), loadPages(), loadReferences(), loadQuality(), loadFacts(), loadGaps()]);
+  const [researching, building] = await Promise.all([loadResearch(), loadArtifacts(), loadPages(), loadReferences(), loadQuality(), loadFacts(), loadGaps(), loadChanges()]);
   renderOverview();
   if (researching || building || lab.sources.some((s) => s.run && active(s.run.status))) polling = setTimeout(load, 3000);
 }
@@ -807,6 +842,7 @@ function renderOverview() {
 
   $("overviewCards").replaceChildren(...cards);
   renderGaps();
+  renderChanges();
 
   const count = (k) => allPages.filter((p) => pageState(p) === k).length;
   const link = (n, what, filter) => n ? el("button", { type: "button", class: "link", onclick: goPages(filter) }, `see the ${plural(n, "page")} ${what}`) : null;
