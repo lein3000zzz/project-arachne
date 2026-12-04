@@ -33,7 +33,25 @@ func Sentences(passage string) []string {
 
 var paragraphBreak = regexp.MustCompile(`\n[ \t]*\n`)
 
+// A paper's abstract and keywords follow its header on one line in a PDF's
+// text, with no full stop between: "DOI: 10.1/x EDN: AB Аннотация: Статья…".
+// Without a break the header would open the abstract's first sentence. Only
+// capitalised: "the abstract: it says" is prose.
+var labelled = regexp.MustCompile(`\s(Аннотация|АННОТАЦИЯ|Резюме|РЕЗЮМЕ|Ключевые слова|КЛЮЧЕВЫЕ СЛОВА|Abstract|ABSTRACT|Annotation|Summary|Keywords|KEYWORDS|Key words)\s*:\s`)
+
 func sentencesOf(text string) []string {
+	var out []string
+
+	start := 0
+	for _, at := range labelled.FindAllStringIndex(text, -1) {
+		out = append(out, splitSentences(text[start:at[0]])...)
+		start = at[0] + 1
+	}
+
+	return append(out, splitSentences(text[start:])...)
+}
+
+func splitSentences(text string) []string {
 	var out []string
 
 	start := 0

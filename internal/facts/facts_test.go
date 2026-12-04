@@ -73,6 +73,11 @@ func TestAPassageSplitsIntoSentencesAFactCanRestOn(t *testing.T) {
 		t.Errorf("a heading ran into the next sentence: %q", got)
 	}
 
+	if got := Sentences("DOI: 10.25136/2409-8744.2025.6.74206 EDN: VIOXIG Дата направления статьи в редакцию: 23-04-2025 Аннотация: Это исследование посвящено деколонизации истории. Ключевые слова: история, память"); len(got) != 3 ||
+		got[1] != "Аннотация: Это исследование посвящено деколонизации истории." || got[2] != "Ключевые слова: история, память" {
+		t.Errorf("a paper's header opened its abstract: %q", got)
+	}
+
 	long := strings.Repeat("word ", 60) + "and, " + strings.Repeat("more ", 60) + "end."
 	for _, s := range Sentences(long) {
 		if len([]rune(s)) > maxSentenceRunes {
