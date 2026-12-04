@@ -16,6 +16,8 @@ type PageData struct {
 	LastUpdatedAt time.Time `json:"lastUpdatedAt" bson:"lastUpdatedAt,omitempty"`
 	FoundAt       time.Time `json:"foundAt" bson:"foundAt,omitempty"`
 	ContentType   string    `json:"contentType" bson:"contentType"`
+	// When the page or file says it was published; zero when it does not.
+	Published time.Time `json:"published,omitzero" bson:"published,omitempty"`
 	// A document's references, offered to the labs that hold it and never
 	// crawled. nil leaves the stored ones alone; empty removes them.
 	References []Reference `json:"references,omitempty" bson:"references,omitempty"`

@@ -242,7 +242,7 @@ func TestAnAnswerFromLabsSaysHowWellTheyCoverIt(t *testing.T) {
 		t.Error("coverage came after the answer")
 	}
 
-	if !strings.Contains(answerer.got.Note, `"Training" (about 12% of what exists found, 1 of its documents read)`) {
+	if !strings.Contains(answerer.got.Note, `"Training" (at most about 12% of what exists found, 1 of its documents read)`) {
 		t.Errorf("the model was not told the lab holds little: %q", answerer.got.Note)
 	}
 
@@ -255,5 +255,38 @@ func TestAnAnswerFromLabsSaysHowWellTheyCoverIt(t *testing.T) {
 
 	if strings.Contains(rec.Body.String(), "event: coverage") || answerer.got.Note != "" {
 		t.Errorf("coverage without labs: %s", rec.Body)
+	}
+}
+
+func TestAQuestionsConditionsAreSetPerRequest(t *testing.T) {
+	answerer := &fakeAnswerer{}
+	handler := newTestHandler(Services{Searcher: &fakeSearcher{}, Answerer: answerer, Labs: &fakeLabs{}, Research: &fakeResearch{}},
+		Config{DefaultLimit: 10, MaxLimit: 50, RequestTimeout: time.Second, AnswerTimeout: time.Second})
+	get := func(target string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, signedIn(httptest.NewRequest(http.MethodGet, target, nil)))
+
+		return rec
+	}
+
+	rec := get("/answer?q=x&facts=0&lab_only=1&excerpt=1500&temperature=0&labs=" + tid(3))
+	got := answerer.got
+	if rec.Code != http.StatusOK || !got.Passages || !got.LabOnly || got.SourceRunes != 1500 || got.Temperature == nil || *got.Temperature != 0 {
+		t.Errorf("%d %s; %+v", rec.Code, rec.Body, got)
+	}
+
+	if !strings.Contains(got.Note, `"Training"`) || !strings.Contains(rec.Body.String(), `"coverage":[`) {
+		t.Errorf("a JSON answer gets the coverage note too: %q %s", got.Note, rec.Body)
+	}
+
+	get("/answer?q=x&note=0&labs=" + tid(3))
+	if answerer.got.Note != "" || answerer.got.Passages || answerer.got.Temperature != nil {
+		t.Errorf("note=0 and defaults: %+v", answerer.got)
+	}
+
+	for _, bad := range []string{"excerpt=50", "excerpt=x", "temperature=3", "temperature=-1"} {
+		if rec := get("/answer?q=x&" + bad); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", bad, rec.Code)
+		}
 	}
 }

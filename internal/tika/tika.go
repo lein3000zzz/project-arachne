@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 	"web-crawler/internal/domain/data"
+	"web-crawler/internal/parser"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
@@ -54,6 +55,9 @@ const (
 
 type Document struct {
 	Title string
+	// When the file says it was made; zero when it does not. For a paper's
+	// PDF that is near enough its publication.
+	Published time.Time
 	// Markdown, cut to the configured length at a paragraph end.
 	Text string
 	// Found in the whole text: a long book's reference list is past the cut.
@@ -119,7 +123,15 @@ func (c *Client) Read(ctx context.Context, body []byte, contentType string) (Doc
 		title = firstLine(text)
 	}
 
-	return Document{Title: title, Text: cut(text, c.maxRunes), References: references(text)}, nil
+	var published time.Time
+	for _, key := range []string{"dcterms:created", "pdf:docinfo:created", "meta:creation-date", "dcterms:modified"} {
+		if t, ok := parser.ParseDate(field(entries[0], key)); ok {
+			published = t
+			break
+		}
+	}
+
+	return Document{Title: title, Text: cut(text, c.maxRunes), References: references(text), Published: published}, nil
 }
 
 func field(entry map[string]any, key string) string {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"sort"
+	"time"
 	"web-crawler/internal/domain/data"
 
 	"github.com/jackc/pgx/v5"
@@ -17,12 +18,12 @@ const (
 
 const (
 	upsertPage = `
-		INSERT INTO pages (url, host, status, title, content_type, last_run_id, found_at, fetched_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO pages (url, host, status, title, content_type, last_run_id, found_at, fetched_at, published_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (url) DO UPDATE SET
 			host = EXCLUDED.host, status = EXCLUDED.status, title = EXCLUDED.title,
 			content_type = EXCLUDED.content_type, last_run_id = EXCLUDED.last_run_id,
-			fetched_at = EXCLUDED.fetched_at
+			fetched_at = EXCLUDED.fetched_at, published_at = coalesce(EXCLUDED.published_at, pages.published_at)
 		RETURNING id`
 
 	resolveAliases = `
@@ -85,8 +86,13 @@ const (
 func savePage(ctx context.Context, tx pgx.Tx, page *data.PageData) error {
 	var id string
 
+	var published *time.Time
+	if !page.Published.IsZero() {
+		published = &page.Published
+	}
+
 	if err := tx.QueryRow(ctx, upsertPage, page.URL, hostOf(page.URL), page.Status, page.Title, page.ContentType,
-		page.LastRunID, page.FoundAt, page.LastUpdatedAt).Scan(&id); err != nil {
+		page.LastRunID, page.FoundAt, page.LastUpdatedAt, published).Scan(&id); err != nil {
 		return err
 	}
 

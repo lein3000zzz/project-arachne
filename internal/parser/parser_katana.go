@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	katanaparser "github.com/projectdiscovery/katana/pkg/engine/parser"
 	"go.opentelemetry.io/otel"
@@ -67,7 +68,10 @@ func (p *KatanaParser) Parse(ctx context.Context, params *ParseParams) (*ParseRe
 func (p *KatanaParser) parse(body []byte, base *url.URL, mediaType string) *ParseResult {
 	acc := newAccumulator(base)
 
-	var title, content string
+	var (
+		title, content string
+		published      time.Time
+	)
 
 	kind := classifyBody(mediaType, body)
 
@@ -84,6 +88,7 @@ func (p *KatanaParser) parse(body []byte, base *url.URL, mediaType string) *Pars
 	case kindHTML:
 		doc := documentFrom(body, acc)
 		title, content = p.extractContent(body, base, doc, acc)
+		published = publishedDate(doc)
 		p.extractLinks(body, base, mediaType, doc, acc)
 	case kindJSON:
 		p.extractJSONLinks(body, acc)
@@ -95,10 +100,11 @@ func (p *KatanaParser) parse(body []byte, base *url.URL, mediaType string) *Pars
 	}
 
 	return &ParseResult{
-		Title:    title,
-		Content:  content,
-		Links:    acc.links,
-		Warnings: acc.warnings,
+		Title:     title,
+		Content:   content,
+		Published: published,
+		Links:     acc.links,
+		Warnings:  acc.warnings,
 	}
 }
 

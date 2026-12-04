@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,10 +70,49 @@ func answerRequest(r *http.Request) (answer.Request, error) {
 
 	var err error
 
-	req.PageRankWeight, req.SiteRankWeight, req.Rerank, err = rankingOptions(q)
+	if req.PageRankWeight, req.SiteRankWeight, req.Rerank, err = rankingOptions(q); err != nil {
+		return req, err
+	}
 
-	return req, err
+	return req, conditions(q, &req)
 }
+
+// conditions reads the switches that set one question's conditions apart, so
+// they can be compared on the same server without a restart: facts=0 reads
+// passages instead of the ledger's facts, lab_only=1 never widens to the
+// shared base, excerpt sets how many characters of a passage are read,
+// temperature the model's. note=0 (read where coverage is) leaves out the
+// coverage note.
+func conditions(q url.Values, req *answer.Request) error {
+	req.Passages = q.Get("facts") == "0"
+	req.LabOnly = q.Get("lab_only") == "1"
+
+	if raw := q.Get("excerpt"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < minExcerpt || n > maxExcerpt {
+			return fmt.Errorf("excerpt must be an integer in [%d, %d]", minExcerpt, maxExcerpt)
+		}
+
+		req.SourceRunes = n
+	}
+
+	if raw := q.Get("temperature"); raw != "" {
+		t, err := strconv.ParseFloat(raw, 64)
+		if err != nil || t < 0 || t > maxTemperature {
+			return fmt.Errorf("temperature must be a number in [0, %g]", maxTemperature)
+		}
+
+		req.Temperature = &t
+	}
+
+	return nil
+}
+
+const (
+	minExcerpt     = 100
+	maxExcerpt     = 4000
+	maxTemperature = 1.5
+)
 
 func (h *answerHandler) context(r *http.Request) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(r.Context(), h.timeout)
@@ -100,6 +140,13 @@ func (h *answerHandler) serveJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var fits []research.Fit
+	if r.URL.Query().Get("note") != "0" {
+		if fits = h.coverage(ctx, r, req.Query); fits != nil {
+			req.Note = thinNote(fits)
+		}
+	}
+
 	res, err := h.answerer.Answer(ctx, req, answer.Events{})
 	if err != nil {
 		status, message := h.failure(req, err)
@@ -109,7 +156,7 @@ func (h *answerHandler) serveJSON(w http.ResponseWriter, r *http.Request) {
 	}
 
 	verify := h.verifies(r)
-	out := verifiedAnswer{Result: res, ID: h.keep(r, req, res, !verify)}
+	out := verifiedAnswer{Result: res, ID: h.keep(r, req, res, !verify), Coverage: fits}
 
 	var claims []answer.Claim
 
@@ -136,6 +183,8 @@ type verifiedAnswer struct {
 	// What "add to lab" names it by, while it is kept.
 	ID           string               `json:"id,omitempty"`
 	Verification *answer.Verification `json:"verification,omitempty"`
+	// How well the labs asked cover the question, when they were researched.
+	Coverage []research.Fit `json:"coverage,omitempty"`
 }
 
 // answerHTML renders an answer for the page, its citations linking to the
@@ -283,7 +332,9 @@ func (h *answerHandler) stream(w http.ResponseWriter, r *http.Request, timeout t
 			return
 		}
 
-		req.Note = thinNote(fits)
+		if r.URL.Query().Get("note") != "0" {
+			req.Note = thinNote(fits)
+		}
 	}
 
 	if before != nil {
@@ -379,6 +430,8 @@ func (h *answerHandler) failure(req answer.Request, err error) (int, string) {
 	return http.StatusInternalServerError, "answering failed"
 }
 
+const coverageTimeout = 10 * time.Second
+
 // coverage is the labs' fit to the question, or nil when no lab is asked,
 // none was researched, or it cannot be told: an answer is never held up for it.
 func (h *answerHandler) coverage(ctx context.Context, r *http.Request, question string) []research.Fit {
@@ -389,9 +442,14 @@ func (h *answerHandler) coverage(ctx context.Context, r *http.Request, question 
 
 	user, _ := auth.UserFrom(r.Context())
 
+	// The embedder is shared with indexing: when it is busy, the answer goes
+	// ahead without a coverage line rather than wait for one.
+	ctx, cancel := context.WithTimeout(ctx, coverageTimeout)
+	defer cancel()
+
 	fits, err := h.research.Coverage(ctx, user.ID, ids, question)
 	if err != nil {
-		if !errors.Is(err, research.ErrUnavailable) {
+		if !errors.Is(err, research.ErrUnavailable) && !errors.Is(err, context.DeadlineExceeded) {
 			h.logger.Warnw("Failed to tell how the labs cover a question", "error", err)
 		}
 
@@ -418,7 +476,7 @@ func thinNote(fits []research.Fit) string {
 
 			found := "too little found to tell how much exists"
 			if s.Share != nil {
-				found = fmt.Sprintf("about %d%% of what exists found", int(*s.Share*100+0.5))
+				found = fmt.Sprintf("at most about %d%% of what exists found", int(*s.Share*100+0.5))
 			}
 
 			thin = append(thin, fmt.Sprintf("%q (%s, %d of its documents read)", s.Name, found, s.In))

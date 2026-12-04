@@ -123,7 +123,7 @@ func mergeSpellings(ctx context.Context, tx pgx.Tx, canonical string, members []
 	if latest.id != keep.id {
 		if _, err := tx.Exec(ctx, `
 			UPDATE pages k SET status = o.status, title = o.title, content_type = o.content_type,
-				last_run_id = o.last_run_id, fetched_at = o.fetched_at
+				last_run_id = o.last_run_id, fetched_at = o.fetched_at, published_at = coalesce(o.published_at, k.published_at)
 			FROM pages o WHERE k.id = $1 AND o.id = $2`, keep.id, latest.id); err != nil {
 			return err
 		}

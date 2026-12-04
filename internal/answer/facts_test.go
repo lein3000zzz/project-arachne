@@ -10,9 +10,23 @@ import (
 )
 
 type fakeLedger struct {
-	facts  []facts.LabFact
-	among  []string
-	wanted []string
+	facts    []facts.LabFact
+	among    []string
+	wanted   []string
+	digested map[string]bool
+}
+
+func (f *fakeLedger) DigestedTexts(context.Context, []string) (map[string]bool, error) {
+	return f.digested, nil
+}
+
+// digest marks a source's snippet as a chunk the ledger digested.
+func (f *fakeLedger) digest(r retrieval.Result) {
+	if f.digested == nil {
+		f.digested = map[string]bool{}
+	}
+
+	f.digested[facts.DigestedKey(r.URL, facts.TextHash(r.Title+"\n\n"+r.Snippet))] = true
 }
 
 func (f *fakeLedger) PageFacts(_ context.Context, urls, among []string) ([]facts.LabFact, error) {
@@ -45,6 +59,8 @@ func TestAnAnswerReadsFactsWhereTheLedgerHasThem(t *testing.T) {
 		{ID: "z", URL: "https://a.dev/", Quote: "A sentence of another passage.", Agree: 1},
 	}}
 	chat := &fakeChat{reply: "Chiefs compete with the state [1]."}
+	ledger.digest(search.results[0])
+	ledger.digest(search.results[1])
 
 	s, _ := New(search, chat, Config{Sources: 3, MaxTokens: 100})
 	s.ReadsFacts(ledger)
@@ -116,5 +132,98 @@ func TestTheCallersNoteGoesBeforeTheQuestion(t *testing.T) {
 
 	if asked := chat.got.Messages[0].Content; !strings.HasSuffix(asked, "Note: The labs hold little on \"Training\".\n\nQuestion: chiefs?") {
 		t.Errorf("asked:\n%s", asked)
+	}
+}
+
+func TestAPassageIsReadAsFactsOnlyWhenItsOwnChunkWasDigested(t *testing.T) {
+	search := &fakeSearch{results: []retrieval.Result{
+		{URL: "https://a.dev/", Title: "A", Snippet: "Chiefs compete with the state. The next chunk goes on from here."},
+		{URL: "https://shared.dev/", Title: "S", Snippet: "A page of the shared base alone."},
+	}}
+	// A fact of the chunk before quotes the sentence the two chunks share.
+	ledger := &fakeLedger{facts: []facts.LabFact{{ID: "a1", URL: "https://a.dev/", Quote: "Chiefs compete with the state.", Agree: 1}}}
+	chat := &fakeChat{reply: "Yes [1]."}
+	s, _ := New(search, chat, Config{Sources: 2, MaxTokens: 100})
+	s.ReadsFacts(ledger)
+
+	res, err := s.Answer(context.Background(), Request{Query: "chiefs", LabURLs: []string{"https://a.dev/"}}, Events{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(res.shown[0], "The next chunk goes on") || res.Read.Facts != 0 {
+		t.Errorf("an undigested chunk read as a neighbour's fact: %q, %+v", res.shown[0], res.Read)
+	}
+
+	if len(ledger.wanted) != 1 || ledger.wanted[0] != "https://a.dev/" {
+		t.Errorf("wanted %v: the lab page's chunk is asked for, the shared page never", ledger.wanted)
+	}
+}
+
+func TestAClaimsAgreementComesFromTheFactItsQuoteMatches(t *testing.T) {
+	read := []readFact{
+		{n: 1, LabFact: facts.LabFact{Quote: "Мост открыли в 2016 году после долгой стройки.", Agree: 4}},
+		{n: 1, LabFact: facts.LabFact{Quote: "Население выросло на 5% в 2016 году.", Agree: 1}},
+	}
+	claim := func(quote string) Claim { return Claim{Cites: []int{1}, Verdict: Supported, Quote: quote} }
+
+	if got := agreement(claim("в 2016 году"), read); got != 0 {
+		t.Errorf("a quote too short to tell facts apart took a count: %d", got)
+	}
+
+	if got := agreement(claim("Население выросло на 5% в 2016 году"), read); got != 1 {
+		t.Errorf("agreement %d, want the matching fact's 1", got)
+	}
+
+	if got := agreement(claim("Мост открыли в 2016 году после долгой стройки."), read); got != 4 {
+		t.Errorf("agreement %d, want 4", got)
+	}
+}
+
+func TestAQuestionCanReadPassagesWhereTheLedgerHasFacts(t *testing.T) {
+	search := &fakeSearch{results: []retrieval.Result{{URL: "https://a.dev/", Title: "A", Snippet: "Chiefs compete with the state. Filler that facts leave out."}}}
+	ledger := &fakeLedger{facts: []facts.LabFact{{ID: "a1", URL: "https://a.dev/", Quote: "Chiefs compete with the state.", Agree: 1}}}
+	ledger.digest(search.results[0])
+	chat := &fakeChat{reply: "Yes [1]."}
+	s, _ := New(search, chat, Config{Sources: 2, MaxTokens: 100})
+	s.ReadsFacts(ledger)
+
+	zero := 0.0
+	res, _ := s.Answer(context.Background(), Request{Query: "chiefs", LabURLs: []string{"https://a.dev/"}, Passages: true, SourceRunes: 20, Temperature: &zero}, Events{})
+
+	if res.Read != nil || !strings.HasPrefix(res.shown[0], "Chiefs compete") || len([]rune(res.shown[0])) > 40 {
+		t.Errorf("passages asked for: read %+v, shown %q", res.Read, res.shown[0])
+	}
+
+	if chat.got.Temperature == nil || *chat.got.Temperature != 0 {
+		t.Errorf("temperature %v", chat.got.Temperature)
+	}
+}
+
+type fakeDates map[string]time.Time
+
+func (f fakeDates) Published(context.Context, []string) (map[string]time.Time, error) { return f, nil }
+
+func TestTheModelIsToldWhenEachSourceWasPublished(t *testing.T) {
+	search := &fakeSearch{results: []retrieval.Result{
+		{URL: "https://old.dev/", Title: "Old", Snippet: "Zig has no package manager."},
+		{URL: "https://new.dev/", Title: "New", Snippet: "Zig ships a package manager."},
+	}}
+	chat := &fakeChat{reply: "It does now [2]."}
+	s, _ := New(search, chat, Config{Sources: 2, MaxTokens: 100})
+	s.ShowsDates(fakeDates{"https://old.dev/": time.Date(2021, 3, 1, 0, 0, 0, 0, time.UTC)})
+
+	res, err := s.Answer(context.Background(), Request{Query: "does zig have a package manager"}, Events{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	asked := chat.got.Messages[0].Content
+	if !strings.Contains(asked, "https://old.dev/\nPublished: 2021-03-01\n") || strings.Count(asked, "Published:") != 1 {
+		t.Errorf("asked:\n%s", asked)
+	}
+
+	if res.Sources[0].Published == nil || res.Sources[1].Published != nil {
+		t.Errorf("sources %+v", res.Sources)
 	}
 }

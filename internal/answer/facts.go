@@ -12,7 +12,15 @@ import (
 // passages it read that have none yet.
 type Ledger interface {
 	PageFacts(ctx context.Context, urls, among []string) ([]facts.LabFact, error)
+	// DigestedTexts is the chunk texts of the pages that were digested, by
+	// facts.DigestedKey.
+	DigestedTexts(ctx context.Context, urls []string) (map[string]bool, error)
 	WantPassages(url string, passages []string)
+}
+
+// wanted is a passage of a lab page an answer read with no facts yet.
+type wanted struct {
+	url, passage string
 }
 
 // ReadsFacts has answers read the sentences a page's facts rest on where the
@@ -40,7 +48,7 @@ type readFact struct {
 // readFacts swaps each passage of each source for its facts' sentences,
 // where it has facts. among is the pages agreement is counted over: the
 // labs', or the sources' own.
-func (s *Service) readFacts(ctx context.Context, res *Result, among []string, query string) {
+func (s *Service) readFacts(ctx context.Context, res *Result, among []string, query string, runes int) {
 	urls := make([]string, len(res.Sources))
 	for i, src := range res.Sources {
 		urls[i] = src.URL
@@ -56,6 +64,11 @@ func (s *Service) readFacts(ctx context.Context, res *Result, among []string, qu
 		return
 	}
 
+	digested, err := s.ledger.DigestedTexts(ctx, urls)
+	if err != nil {
+		return
+	}
+
 	byURL := map[string][]facts.LabFact{}
 	for _, f := range all {
 		byURL[f.URL] = append(byURL[f.URL], f)
@@ -68,11 +81,20 @@ func (s *Service) readFacts(ctx context.Context, res *Result, among []string, qu
 		var parts []string
 
 		for _, passage := range append([]string{src.Snippet}, src.Excerpts...) {
-			held := inPassage(byURL[src.URL], passage)
+			// A passage is read as facts only when its own chunk was digested:
+			// chunks overlap, and a fact of the next chunk's start is not this
+			// passage.
+			var held []facts.LabFact
+			if digested[facts.DigestedKey(src.URL, facts.TextHash(src.Title+"\n\n"+passage))] {
+				held = inPassage(byURL[src.URL], passage)
+			} else if src.InLab {
+				// The shared base alone is never digested.
+				res.wants = append(res.wants, wanted{src.URL, passage})
+			}
+
 			if len(held) == 0 {
-				parts = append(parts, focus(passage, s.cfg.SourceRunes, asked))
+				parts = append(parts, focus(passage, runes, asked))
 				res.Read.Excerpts++
-				s.ledger.WantPassages(src.URL, []string{passage})
 
 				continue
 			}
@@ -93,6 +115,19 @@ func (s *Service) readFacts(ctx context.Context, res *Result, among []string, qu
 	res.prompted = make([]string, len(res.shown))
 	for i, src := range res.Sources {
 		res.prompted[i] = annotate(res.shown[i], src.N, res.facts)
+	}
+}
+
+// askDigest hands the ledger the passages an answer read without facts, once
+// the answer is written: digesting them before would take the model from the
+// answer itself.
+func (s *Service) askDigest(res Result) {
+	if s.ledger == nil {
+		return
+	}
+
+	for _, w := range res.wants {
+		s.ledger.WantPassages(w.url, []string{w.passage})
 	}
 }
 
@@ -191,20 +226,42 @@ func knownConflicts(res Result) []Conflict {
 }
 
 // agreement is how many pages state what the claim's quote bears out: the
-// most of the read facts of its sources that hold the quote or are held by it.
+// read fact of its sources whose sentences match the quote best. A quote too
+// short to tell facts apart ("in 2016") gives no count rather than another
+// fact's.
 func agreement(c Claim, read []readFact) int {
 	if c.Quote == "" || (c.Verdict != Supported && c.Verdict != Partly) {
 		return 0
 	}
 
 	quote := facts.Normalize(c.Quote)
-	most := 0
+	if len(strings.Fields(quote)) < minAgreeWords {
+		return 0
+	}
+
+	agree, best := 0, 0.0
 
 	for _, f := range read {
-		if slices.Contains(c.Cites, f.n) && (strings.Contains(f.Quote, quote) || strings.Contains(quote, f.Quote)) {
-			most = max(most, f.Agree)
+		if !slices.Contains(c.Cites, f.n) || (!strings.Contains(f.Quote, quote) && !strings.Contains(quote, f.Quote)) {
+			continue
+		}
+
+		// The share of the longer text the shorter covers: a quote that is a
+		// sliver of a long fact matches it weakly.
+		cover := float64(min(len(quote), len(f.Quote))) / float64(max(len(quote), len(f.Quote)))
+		if cover > best {
+			agree, best = f.Agree, cover
 		}
 	}
 
-	return most
+	if best < minAgreeCover {
+		return 0
+	}
+
+	return agree
 }
+
+const (
+	minAgreeWords = 4
+	minAgreeCover = 0.4
+)

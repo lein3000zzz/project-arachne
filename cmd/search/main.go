@@ -139,7 +139,7 @@ func main() {
 			logger.Fatal("Error initializing answering:", err)
 		}
 
-		service.ComparesPages(review.NewPostgresStore(db))
+		service.ComparesPages(review.NewPostgresStore(db)).ShowsDates(pages.NewDates(db))
 
 		if cfg.Facts.Enabled && cfg.Facts.Answers {
 			service.ReadsFacts(facts.NewAnswerLedger(factStore, digester))

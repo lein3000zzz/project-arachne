@@ -313,7 +313,7 @@ function renderRead(sources, tagged, fromWeb) {
     el("span", { class: "n" }, "[" + s.n + "]"),
     el("span", {},
       el("a", { href: pageHref(s.url), target: "_blank", rel: "noopener noreferrer" }, s.title || (isUpload(s.url) ? "your file" : s.url)),
-      el("span", { class: "host" }, isUpload(s.url) ? "your file" : s.host || ""),
+      el("span", { class: "host" }, (isUpload(s.url) ? "your file" : s.host || "") + (s.published ? " · " + s.published.slice(0, 10) : "")),
       tagged ? el("span", { class: "tag " + whence(s, fromWeb) }, whence(s, fromWeb)) : null))));
 }
 
@@ -394,11 +394,11 @@ function showCoverage(fits) {
     }
     if (!f.subtopics.length) {
       lines.push(el("li", {}, el("b", {}, f.lab_name), ": no subtopic of its research matches the question closely" +
-        (f.share != null ? `; on its topic as a whole, about ${pct(f.share)} of what exists was found.` : ".")));
+        (f.share != null ? `; on its topic as a whole, at most about ${pct(f.share)} of what exists was found.` : ".")));
       continue;
     }
     for (const sub of f.subtopics) {
-      const found = sub.share != null ? `about ${pct(sub.share)} of what exists found` : "too little found to tell how much exists";
+      const found = sub.share != null ? `at most about ${pct(sub.share)} of what exists found` : "too little found to tell how much exists";
       const research = el("button", { type: "button", class: "action small", onclick: async (e) => {
         e.target.disabled = true;
         try {

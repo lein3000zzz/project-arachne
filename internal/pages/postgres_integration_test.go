@@ -529,3 +529,26 @@ func TestSavePageKeepsADocumentsReferences(t *testing.T) {
 	repo.save(t, doc)
 	assertStrings(t, "references of a document gone", repo.strings(t, refsOf, doc.URL))
 }
+
+func TestAPagesPublicationDateIsKeptUntilAVersionGivesAnother(t *testing.T) {
+	repo := testRepo(t)
+	dates := NewDates(repo.pool)
+	ctx := context.Background()
+
+	p := page("https://a.dev/", nil, nil)
+	p.Published = time.Date(2016, 5, 1, 0, 0, 0, 0, time.UTC)
+	repo.save(t, p)
+
+	got, err := dates.Published(ctx, []string{"https://a.dev/", "https://b.dev/"})
+	if err != nil || len(got) != 1 || !got["https://a.dev/"].Equal(p.Published) {
+		t.Fatalf("%v, %v", got, err)
+	}
+
+	// A new version that gives no date keeps the old one.
+	p.Published = time.Time{}
+	repo.save(t, p)
+
+	if got, _ := dates.Published(ctx, []string{"https://a.dev/"}); got["https://a.dev/"].Year() != 2016 {
+		t.Errorf("date lost: %v", got)
+	}
+}

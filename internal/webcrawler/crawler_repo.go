@@ -376,6 +376,7 @@ func (repo *CrawlerRepo) scrap(task *config.Task) (*data.PageData, error) {
 		FoundAt:       time.Now(),
 		ContentType:   fetchRes.ContentType,
 		References:    references,
+		Published:     parsed.Published,
 	}
 
 	if fetchRes.Status == http.StatusNotFound || fetchRes.Status == http.StatusGone {
@@ -419,7 +420,7 @@ func (repo *CrawlerRepo) readDocument(ctx context.Context, url string, fetchRes 
 	repo.logger.Infow("Read a document", "url", url, "type", fetchRes.ContentType, "title", doc.Title,
 		"runes", utf8.RuneCountInString(doc.Text), "references", len(references))
 
-	return &parser.ParseResult{Title: doc.Title, Content: doc.Text}, references
+	return &parser.ParseResult{Title: doc.Title, Content: doc.Text, Published: doc.Published}, references
 }
 
 // A paper cites dozens of works, a thesis hundreds; past this many a list is
