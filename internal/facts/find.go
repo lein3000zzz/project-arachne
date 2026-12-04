@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"web-crawler/internal/embedding"
 )
@@ -59,6 +60,10 @@ type Found struct {
 	// Groups that passed the filter, before the limit.
 	Matched   int
 	ByMeaning bool
+	// Groups kept by their words: by meaning, those not embedded yet.
+	ByWords int
+	// The lab has more facts than a find looks through.
+	Truncated bool
 }
 
 // FindsBy lets finds go by meaning; facts are embedded for relating, by the
@@ -71,13 +76,16 @@ func (s *LedgerService) FindsBy(embedder embedding.Embedder) *LedgerService {
 // Find is the lab's live facts that answer q, grouped as the ledger groups
 // them, its owner's alone.
 func (s *LedgerService) Find(ctx context.Context, ownerID, labID string, q FactQuery) (Found, error) {
-	l, err := s.Ledger(ctx, ownerID, labID)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	l, err := s.store.ledger(ctx, ownerID, labID, maxFoundFacts)
 	if err != nil {
 		return Found{}, err
 	}
 
 	groups := groupsOf(l.Facts)
-	found := Found{Ledger: l}
+	found := Found{Ledger: l, Truncated: len(l.Facts) == maxFoundFacts}
 	found.Facts = nil
 
 	kept := groups[:0]
@@ -88,13 +96,19 @@ func (s *LedgerService) Find(ctx context.Context, ownerID, labID string, q FactQ
 	}
 
 	if text := strings.TrimSpace(q.Text); text != "" {
-		found.ByMeaning, err = s.score(ctx, labID, text, kept)
+		unscored, err := s.score(ctx, labID, text, kept)
 		if err != nil {
 			return Found{}, err
 		}
 
-		if !found.ByMeaning {
-			scoreWords(text, kept)
+		found.ByMeaning = len(unscored) < len(kept)
+
+		// Facts digested since the last embedding are found by their words
+		// rather than not at all.
+		for _, i := range unscored {
+			if scoreWords(text, &kept[i]) && found.ByMeaning {
+				found.ByWords++
+			}
 		}
 
 		kept = slices.DeleteFunc(kept, func(g Group) bool { return g.Score <= 0 })
@@ -179,16 +193,25 @@ func keeps(g Group, only string) bool {
 }
 
 // score ranks the groups by their fact closest in meaning to text, that fact
-// first. False when there is no embedder, or none of the facts is embedded
-// by it yet.
-func (s *LedgerService) score(ctx context.Context, labID, text string, groups []Group) (bool, error) {
+// first, and says which groups it could not score: none of their facts is
+// embedded by the embedder yet, or there is no embedder.
+func (s *LedgerService) score(ctx context.Context, labID, text string, groups []Group) (unscored []int, err error) {
+	all := func() []int {
+		out := make([]int, len(groups))
+		for i := range out {
+			out[i] = i
+		}
+
+		return out
+	}
+
 	if s.embedder == nil || len(groups) == 0 {
-		return false, nil
+		return all(), nil
 	}
 
 	claims, err := s.store.LabClaims(ctx, labID, s.embedder.Model())
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 
 	vectors := map[string][]float32{}
@@ -199,18 +222,18 @@ func (s *LedgerService) score(ctx context.Context, labID, text string, groups []
 	}
 
 	if len(vectors) == 0 {
-		return false, nil
+		return all(), nil
 	}
 
 	// Facts were embedded as statements to match other statements; a question
 	// is put the same way, as the statement it looks for.
 	got, err := s.embedder.Embed(ctx, []string{embedInstruction + text})
 	if err != nil {
-		return false, fmt.Errorf("embedding the query: %w", err)
+		return nil, fmt.Errorf("embedding the query: %w", err)
 	}
 
 	if len(got) != 1 {
-		return false, fmt.Errorf("embedding the query: %d vectors", len(got))
+		return nil, fmt.Errorf("embedding the query: %d vectors", len(got))
 	}
 
 	query := unit(got[0])
@@ -221,47 +244,48 @@ func (s *LedgerService) score(ctx context.Context, labID, text string, groups []
 
 		for j, f := range g.Facts {
 			if v, ok := vectors[f.ID]; ok {
-				if sim := float64(dot(query, v)); best < 0 || sim > g.Score {
+				if sim := dot(query, v); best < 0 || sim > g.Score {
 					g.Score, best = sim, j
 				}
 			}
 		}
 
-		if best > 0 {
+		switch {
+		case best < 0:
+			unscored = append(unscored, i)
+		case best > 0:
 			g.Facts[0], g.Facts[best] = g.Facts[best], g.Facts[0]
 		}
 	}
 
-	return true, nil
+	return unscored, nil
 }
 
-// scoreWords ranks the groups by the share of the words asked that their
-// fact holds, best fact first.
-func scoreWords(text string, groups []Group) {
+// scoreWords scores a group by the share of the words asked that its best
+// fact holds, that fact first; false when none of them is there.
+func scoreWords(text string, g *Group) bool {
 	asked := wordSet(text)
 	if len(asked) == 0 {
-		return
+		return false
 	}
 
-	for i := range groups {
-		g := &groups[i]
+	for j, f := range g.Facts {
+		has := wordSet(f.Claim + " " + f.Quote + " " + f.About)
+		n := 0
 
-		for j, f := range g.Facts {
-			has := wordSet(f.Claim + " " + f.Quote + " " + f.About)
-			n := 0
-
-			for w := range asked {
-				if has[w] {
-					n++
-				}
-			}
-
-			if s := float64(n) / float64(len(asked)); s > g.Score {
-				g.Score = s
-				g.Facts[0], g.Facts[j] = g.Facts[j], g.Facts[0]
+		for w := range asked {
+			if has[w] {
+				n++
 			}
 		}
+
+		if s := float64(n) / float64(len(asked)); s > g.Score {
+			g.Score = s
+			g.Facts[0], g.Facts[j] = g.Facts[j], g.Facts[0]
+		}
 	}
+
+	return g.Score > 0
 }
 
 // Words shorter than this are mostly the ones every sentence has.

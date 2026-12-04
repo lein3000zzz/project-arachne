@@ -433,10 +433,36 @@ func TestAReprintAgreesWithNothingItPrints(t *testing.T) {
 		}
 	}
 
+	// One page quoting one sentence of the other, which cites it three ways,
+	// shares one sentence, not three.
+	_, _ = pool.Exec(ctx, `DELETE FROM fact_links`)
+	once := id("https://other.dev/", quotes["https://other.dev/"][0])
+	for i, q := range []string{shared[0], "Ещё одна фраза перед ней, длинная и с собственным смыслом. " + shared[0], shared[0] + " И фраза после неё, тоже длинная и своя."} {
+		_ = store.SaveChunk(ctx, "https://journal.dev/", "i2", Digested{Ordinal: i, TextHash: "t2", Model: "m", Facts: []Fact{{Claim: q, Quote: q}}})
+		_ = store.SaveLink(ctx, id("https://journal.dev/", q), once, Different, 0.7, "m")
+	}
+
+	_, _ = pool.Exec(ctx, `UPDATE facts SET quote = $2 WHERE id = $1`, once, shared[0])
+
+	if r, err := store.reprints(ctx, all); err != nil || len(r) != 0 {
+		t.Errorf("one sentence quoted counted as a reprint: %v, %v", r, err)
+	}
+
+	_, _ = pool.Exec(ctx, `UPDATE facts SET quote = $2 WHERE id = $1`, once, quotes["https://other.dev/"][0])
+
+	_, _ = pool.Exec(ctx, `DELETE FROM fact_links`)
+	for _, q := range shared {
+		_ = store.SaveLink(ctx, id("https://journal.dev/", q), id("https://issue.dev/", q), Same, 0.99, "m")
+	}
+
+	_ = store.SaveLink(ctx, morozov, id("https://issue.dev/", quotes["https://issue.dev/"][3]), Same, 0.9, "m")
+	_ = store.SaveLink(ctx, morozov, id("https://other.dev/", quotes["https://other.dev/"][0]), Same, 0.8, "m")
+
 	// Two sentences in common are a quotation, not yet a reprint.
 	_, _ = pool.Exec(ctx, `DELETE FROM fact_links WHERE a = $1 OR b = $1`, id("https://journal.dev/", shared[0]))
 
-	if read, _ := store.PageFacts(ctx, []string{"https://journal.dev/"}, all); len(read) != 4 || read[3].Agree != 3 {
+	read, _ = store.PageFacts(ctx, []string{"https://journal.dev/"}, all)
+	if i := slices.IndexFunc(read, func(f LabFact) bool { return f.ID == morozov }); i < 0 || read[i].Agree != 3 {
 		t.Errorf("read %+v", read)
 	}
 }
@@ -483,6 +509,14 @@ func TestALabsFactsAreFoundByMeaning(t *testing.T) {
 		t.Errorf("by words: %+v", found)
 	}
 
+	// Digested since the last embedding: found by its words, not lost.
+	_ = store.SaveChunk(ctx, "https://a.dev/", "i1", Digested{Ordinal: 1, TextHash: "t1", Model: "m", Facts: []Fact{{Claim: "Bridges opened in 2016.", Quote: "The bridges opened in 2016."}}})
+
+	if found, err := service.Find(ctx, owner, lab, FactQuery{Text: "when were the bridges opened"}); err != nil || !found.ByMeaning || found.ByWords != 1 ||
+		len(found.Groups) != 1 || found.Groups[0].Facts[0].Claim != "Bridges opened in 2016." {
+		t.Errorf("not embedded yet: %+v, %v", found, err)
+	}
+
 	if _, err := service.Find(ctx, "01890000-0000-7000-8000-000000000000", lab, FactQuery{}); !errors.Is(err, labs.ErrNotFound) {
 		t.Errorf("another's lab: %v", err)
 	}
@@ -525,6 +559,15 @@ func TestALabsChangesAreCountedFromWhenItWasLastLookedAt(t *testing.T) {
 
 	if c, _ := service.Changes(ctx, owner, lab, time.Now().Add(time.Minute)); c.Pages+c.Facts+c.Gone+c.Contested != 0 {
 		t.Errorf("nothing changed since: %+v", c)
+	}
+
+	// A page the shared base had read long ago joins the lab: new to it.
+	_, _ = pool.Exec(ctx, `UPDATE page_reviews SET reviewed_at = now() - interval '30 days'`)
+	_, _ = pool.Exec(ctx, `UPDATE facts SET created_at = now() - interval '30 days'`)
+	_, _ = pool.Exec(ctx, `UPDATE source_pages SET added_at = now() - interval '30 days' WHERE page_id = (SELECT id FROM pages WHERE url = 'https://a.dev/')`)
+
+	if c, _ := service.Changes(ctx, owner, lab, time.Now().Add(-time.Hour)); c.Pages != 1 || c.Facts != 2 {
+		t.Errorf("a page that joined the lab: %+v", c)
 	}
 
 	if _, err := service.Changes(ctx, "01890000-0000-7000-8000-000000000000", lab, time.Now()); !errors.Is(err, labs.ErrNotFound) {

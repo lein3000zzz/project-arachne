@@ -32,7 +32,10 @@ func TestFactsAreFoundAsTheLedgerGroupsThem(t *testing.T) {
 		t.Errorf("agreed %d, contested %d, copied %d", count(OnlyAgreed), count(OnlyContested), count(OnlyCopied))
 	}
 
-	scoreWords("when did the bridge open", groups)
+	for i := range groups {
+		scoreWords("when did the bridge open", &groups[i])
+	}
+
 	if groups[0].Facts[0].ID != "b" || groups[1].Score <= groups[2].Score || groups[2].Score != 0 {
 		t.Errorf("by words: %+v", groups)
 	}

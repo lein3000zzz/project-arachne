@@ -10,7 +10,8 @@ import (
 // lab that is kept is read again, and what it says moves.
 type Changes struct {
 	Since time.Time `json:"since"`
-	// Lab pages indexed since, new or in a new version.
+	// Lab pages indexed since, or added to the lab since: a page the shared
+	// base held already is new to the lab all the same.
 	Pages int `json:"pages"`
 	Facts int `json:"facts"`
 	// Facts whose page no longer has their sentences.
@@ -37,14 +38,14 @@ func (s *LedgerService) Changes(ctx context.Context, ownerID, labID string, sinc
 
 	err := s.store.pool.QueryRow(ctx, `
 		WITH lp AS (
-			SELECT DISTINCT p.url FROM pages p
+			SELECT p.url, min(sp.added_at) AS added_at FROM pages p
 			JOIN source_pages sp ON sp.page_id = p.id
 			JOIN sources s ON s.id = sp.source_id
-			WHERE s.lab_id = $1),
-		lf AS (SELECT f.id, f.created_at, f.stale_at FROM facts f JOIN lp USING (url))
+			WHERE s.lab_id = $1 GROUP BY p.url),
+		lf AS (SELECT f.id, f.created_at, f.stale_at, lp.added_at FROM facts f JOIN lp USING (url))
 		SELECT
-			(SELECT count(*) FROM page_reviews r JOIN lp USING (url) WHERE r.decision = 'index' AND r.reviewed_at > $2),
-			(SELECT count(*) FROM lf WHERE created_at > $2 AND stale_at IS NULL),
+			(SELECT count(*) FROM page_reviews r JOIN lp USING (url) WHERE r.decision = 'index' AND (r.reviewed_at > $2 OR lp.added_at > $2)),
+			(SELECT count(*) FROM lf WHERE (created_at > $2 OR added_at > $2) AND stale_at IS NULL),
 			(SELECT count(*) FROM lf WHERE stale_at > $2),
 			(SELECT count(*) FROM fact_links l JOIN lf a ON a.id = l.a JOIN lf b ON b.id = l.b
 				WHERE l.relation = 'contradict' AND l.checked_at > $2 AND a.stale_at IS NULL AND b.stale_at IS NULL)`,

@@ -80,6 +80,14 @@ func factsText(found facts.Found, in findFactsInput) string {
 		fmt.Fprintf(&b, "%d of %d, the most widely stated first:\n", len(found.Groups), found.Matched)
 	}
 
+	if found.ByWords > 0 {
+		fmt.Fprintf(&b, "%d of them not embedded yet, found by their words instead.\n", found.ByWords)
+	}
+
+	if found.Truncated {
+		b.WriteString("The lab holds more facts than one search looks through: some were not looked at.\n")
+	}
+
 	b.WriteString("Each quote is the page's own sentence, as the page had it when digested. Agreement counts independent texts: copies and quotations of one text count once.\n")
 
 	for i, g := range found.Groups {
