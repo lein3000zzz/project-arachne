@@ -265,22 +265,25 @@ func (s *PostgresStore) ToCheck(ctx context.Context, limit int) ([]Watched, erro
 }
 
 // ReviewHashes is the reviewed version of each page that has one.
-func (s *PostgresStore) ReviewHashes(ctx context.Context, urls []string) (map[string]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT url, content_hash FROM page_reviews WHERE url = ANY($1)`, urls)
+func (s *PostgresStore) Reviews(ctx context.Context, urls []string) (map[string]Review, error) {
+	rows, err := s.pool.Query(ctx, `SELECT url, content_hash, reviewed_at FROM page_reviews WHERE url = ANY($1)`, urls)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	out := map[string]string{}
+	out := map[string]Review{}
 
 	for rows.Next() {
-		var url, hash string
-		if err := rows.Scan(&url, &hash); err != nil {
+		var (
+			url string
+			r   Review
+		)
+		if err := rows.Scan(&url, &r.Hash, &r.At); err != nil {
 			return nil, err
 		}
 
-		out[url] = hash
+		out[url] = r
 	}
 
 	return out, rows.Err()
@@ -288,7 +291,7 @@ func (s *PostgresStore) ReviewHashes(ctx context.Context, urls []string) (map[st
 
 func (s *PostgresStore) Checks(ctx context.Context, artifactID string, version int) (map[string]Check, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT url, review_hash, held, missing, gone, changed_at FROM artifact_checks
+		SELECT url, review_hash, held, missing, gone, changed_at, chars FROM artifact_checks
 		WHERE artifact_id = $1 AND version = $2 AND url <> ''`, artifactID, version)
 	if err != nil {
 		return nil, err
@@ -299,7 +302,7 @@ func (s *PostgresStore) Checks(ctx context.Context, artifactID string, version i
 
 	for rows.Next() {
 		var c Check
-		if err := rows.Scan(&c.URL, &c.ReviewHash, &c.Held, &c.Missing, &c.Gone, &c.ChangedAt); err != nil {
+		if err := rows.Scan(&c.URL, &c.ReviewHash, &c.Held, &c.Missing, &c.Gone, &c.ChangedAt, &c.Chars); err != nil {
 			return nil, err
 		}
 
@@ -320,11 +323,11 @@ func (s *PostgresStore) SaveCheck(ctx context.Context, artifactID string, versio
 	}
 
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO artifact_checks (artifact_id, version, url, review_hash, held, missing, gone, changed_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO artifact_checks (artifact_id, version, url, review_hash, held, missing, gone, changed_at, chars)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (artifact_id, version, url) DO UPDATE SET review_hash = $4, held = $5, missing = $6, gone = $7,
-			changed_at = $8, checked_at = now()`,
-		artifactID, version, c.URL, c.ReviewHash, held, missing, c.Gone, c.ChangedAt)
+			changed_at = $8, chars = $9, checked_at = now()`,
+		artifactID, version, c.URL, c.ReviewHash, held, missing, c.Gone, c.ChangedAt, c.Chars)
 
 	return err
 }

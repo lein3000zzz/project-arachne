@@ -18,6 +18,7 @@ type Store interface {
 	Version(ctx context.Context, url, reviewHash, indexHash string, planned []int, chunks []ChunkText) error
 	Undigested(ctx context.Context, url, indexHash string, ordinals []int) ([]int, error)
 	SaveChunk(ctx context.Context, url, indexHash string, d Digested) error
+	Skip(ctx context.Context, url, reviewHash, reason string) error
 	Lead(ctx context.Context) (release func(), ok bool, err error)
 }
 
@@ -124,7 +125,7 @@ func (d *Digester) lead(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case w := <-d.wanted:
-			err = d.chunksOf(ctx, Due{URL: w.url}, w.ordinals, w.texts)
+			_, err = d.chunksOf(ctx, Due{URL: w.url}, w.ordinals, w.texts)
 		case <-timer.C:
 			err = d.round(ctx)
 		}
@@ -159,31 +160,47 @@ func (d *Digester) Sweep(ctx context.Context) error {
 		return err
 	}
 
+	skipped := 0
+
 	for _, page := range due {
 		// What an answer wants goes first: the sweep resumes where it left.
 		if len(d.wanted) > 0 {
 			return nil
 		}
 
-		if err := d.chunksOf(ctx, page, nil, nil); err != nil {
+		reason, err := d.chunksOf(ctx, page, nil, nil)
+		if err != nil {
 			return err
 		}
+
+		if reason != "" {
+			if err := d.store.Skip(ctx, page.URL, page.ReviewHash, reason); err != nil {
+				return err
+			}
+
+			skipped++
+		}
+	}
+
+	if skipped > 0 {
+		d.logger.Infow("Lab pages held back from digesting", "pages", skipped, "for", skipHold)
 	}
 
 	return nil
 }
 
 // chunksOf records the page's indexed version and digests the chunks given,
-// or its planned ones when none are. A page whose new version is reviewed but
-// not indexed yet is left for a later sweep.
-func (d *Digester) chunksOf(ctx context.Context, page Due, ordinals []int, passages []string) error {
+// or its planned ones when none are. A reviewed version that cannot be
+// digested yet - nothing in the index, or only an older version there - is
+// returned with why, for the sweep to hold back.
+func (d *Digester) chunksOf(ctx context.Context, page Due, ordinals []int, passages []string) (skip string, err error) {
 	rows, err := d.chunks.Chunks(ctx, page.URL)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	if len(rows) == 0 {
-		return nil
+		return "no chunks in the index", nil
 	}
 
 	slices.SortFunc(rows, func(a, b vectorstore.Row) int { return cmp.Compare(a.Ordinal, b.Ordinal) })
@@ -193,7 +210,7 @@ func (d *Digester) chunksOf(ctx context.Context, page Due, ordinals []int, passa
 
 	if page.ReviewHash != "" {
 		if time.UnixMilli(indexedAt).Before(page.ReviewedAt) {
-			return nil
+			return "the index holds an older version", nil
 		}
 
 		texts := make([]ChunkText, len(rows))
@@ -202,7 +219,7 @@ func (d *Digester) chunksOf(ctx context.Context, page Due, ordinals []int, passa
 		}
 
 		if err := d.store.Version(ctx, page.URL, page.ReviewHash, indexHash, Plan(len(rows), d.cfg.MaxChunks), texts); err != nil {
-			return err
+			return "", err
 		}
 	}
 
@@ -218,12 +235,12 @@ func (d *Digester) chunksOf(ctx context.Context, page Due, ordinals []int, passa
 
 	todo, err := d.store.Undigested(ctx, page.URL, indexHash, ordinals)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	for _, n := range todo {
 		if page.ReviewHash != "" && len(d.wanted) > 0 {
-			return nil
+			return "", nil
 		}
 
 		i := slices.IndexFunc(rows, func(r vectorstore.Row) bool { return int(r.Ordinal) == n })
@@ -232,11 +249,11 @@ func (d *Digester) chunksOf(ctx context.Context, page Due, ordinals []int, passa
 		}
 
 		if err := d.digest(ctx, page.URL, indexHash, rows[i]); err != nil {
-			return err
+			return "", err
 		}
 	}
 
-	return nil
+	return "", nil
 }
 
 func (d *Digester) digest(ctx context.Context, url, indexHash string, row vectorstore.Row) error {

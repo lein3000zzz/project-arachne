@@ -3,6 +3,7 @@ package facts
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 	"web-crawler/internal/labs"
 
@@ -35,7 +36,9 @@ type Ledger struct {
 	// The lab's pages kept on review, and those digested as far as planned.
 	Pages    int `json:"pages"`
 	Digested int `json:"digested"`
-	Chunks   int `json:"chunks"`
+	// Held back: the index has no chunks of the version reviewed.
+	Waiting int `json:"waiting"`
+	Chunks  int `json:"chunks"`
 	// Offered by the model and not borne out by the sentences it named.
 	Rejected int     `json:"rejected"`
 	Seconds  float64 `json:"seconds_per_chunk"`
@@ -101,8 +104,9 @@ func (s *PostgresStore) Ledger(ctx context.Context, ownerID, labID string) (Ledg
 		chunks AS (
 			SELECT c.* FROM fact_chunks c JOIN fact_pages f ON f.url = c.url AND f.index_hash = c.index_hash JOIN kept ON kept.url = c.url)
 		SELECT (SELECT count(*) FROM kept), (SELECT count(*) FROM done), (SELECT count(*) FROM chunks),
-			(SELECT coalesce(sum(rejected), 0) FROM chunks), (SELECT avg(seconds) FROM chunks WHERE model <> 'carried over')`,
-		labID).Scan(&l.Pages, &l.Digested, &l.Chunks, &l.Rejected, &seconds)
+			(SELECT coalesce(sum(rejected), 0) FROM chunks), (SELECT avg(seconds) FROM chunks WHERE model <> 'carried over'),
+			(SELECT count(*) FROM fact_skips k JOIN kept USING (url) JOIN page_reviews r ON r.url = k.url AND r.content_hash = k.review_hash)`,
+		labID).Scan(&l.Pages, &l.Digested, &l.Chunks, &l.Rejected, &seconds, &l.Waiting)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Ledger{}, err
 	}
@@ -169,28 +173,40 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 		return err
 	}
 
-	pages := map[int]map[string]bool{}
+	pages := map[int][]string{}
+	var all []string
+
 	for i := range l.Facts {
-		root := find(i)
-		if pages[root] == nil {
-			pages[root] = map[string]bool{}
+		root, url := find(i), l.Facts[i].URL
+		if !slices.Contains(pages[root], url) {
+			pages[root] = append(pages[root], url)
 		}
 
-		pages[root][l.Facts[i].URL] = true
+		if !slices.Contains(all, url) {
+			all = append(all, url)
+		}
+	}
+
+	sketches, err := s.sketches(ctx, all)
+	if err != nil {
+		return err
+	}
+
+	texts := map[int]int{}
+	for root, urls := range pages {
+		texts[root] = independent(urls, sketches)
+
+		if texts[root] > 1 {
+			l.Agreed++
+		}
 	}
 
 	for i := range l.Facts {
 		root := find(i)
-		l.Facts[i].Group, l.Facts[i].Agree = l.Facts[root].ID, len(pages[root])
+		l.Facts[i].Group, l.Facts[i].Agree = l.Facts[root].ID, texts[root]
 
 		if len(l.Facts[i].Contested) > 0 {
 			l.Contested++
-		}
-	}
-
-	for root, urls := range pages {
-		if find(root) == root && len(urls) > 1 {
-			l.Agreed++
 		}
 	}
 

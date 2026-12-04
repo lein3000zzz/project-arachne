@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 	"web-crawler/internal/copies"
 	"web-crawler/internal/embedding"
 	"web-crawler/internal/llm"
@@ -36,6 +37,9 @@ Reply with JSON only: {"relation": "same" | "contradict" | "different"}`
 
 const relateTokens = 60
 
+// A judgement takes about a second; a model stalled this long is down.
+const relateTimeout = time.Minute
+
 // RelateStore is where embeddings and the pairs compared are kept.
 type RelateStore interface {
 	Unembedded(ctx context.Context, model string, limit int) ([]Claim, error)
@@ -46,7 +50,10 @@ type RelateStore interface {
 	LabClaims(ctx context.Context, labID, model string) ([]Claim, error)
 	Compared(ctx context.Context, ids []string) (map[[2]string]bool, error)
 	SaveLink(ctx context.Context, a, b, relation string, similarity float64, model string) error
-	SetLabState(ctx context.Context, labID, signature string) error
+	// LabState is how far relating got: every pair with a fact up to upto
+	// was asked about, with facts embedded by model.
+	LabState(ctx context.Context, labID string) (upto, model string, err error)
+	SetLabState(ctx context.Context, labID, signature, upto, model string) error
 }
 
 // Sketches gives pages' MinHash sketches, to tell copies of one text apart.
@@ -81,6 +88,18 @@ type Relater struct {
 	model    llm.Client
 	sketches Sketches
 	cfg      RelateConfig
+
+	// Pairs still to ask about, by lab, kept between sweeps: finding them is
+	// the costly part, asking goes a budget at a time.
+	work map[string]*labWork
+}
+
+type labWork struct {
+	signature string
+	model     string
+	// The newest fact the queue was built from.
+	upto  string
+	queue []pair
 }
 
 func NewRelater(logger *zap.SugaredLogger, store RelateStore, embedder embedding.Embedder, model llm.Client, sketches Sketches, cfg RelateConfig) *Relater {
@@ -88,7 +107,7 @@ func NewRelater(logger *zap.SugaredLogger, store RelateStore, embedder embedding
 	cfg.PairsPerSweep = cmp.Or(cfg.PairsPerSweep, 40)
 	cfg.EmbedBatch = cmp.Or(cfg.EmbedBatch, 32)
 
-	return &Relater{logger: logger, store: store, embedder: embedder, model: model, sketches: sketches, cfg: cfg}
+	return &Relater{logger: logger, store: store, embedder: embedder, model: model, sketches: sketches, cfg: cfg, work: map[string]*labWork{}}
 }
 
 // Embed gives every live fact an embedding by the current embedder.
@@ -134,7 +153,7 @@ func (r *Relater) Relate(ctx context.Context) error {
 	budget := r.cfg.PairsPerSweep
 
 	for lab, signature := range labs {
-		done, asked, err := r.relateLab(ctx, lab, budget)
+		done, asked, err := r.relateLab(ctx, lab, signature, budget)
 		if err != nil {
 			return err
 		}
@@ -142,7 +161,10 @@ func (r *Relater) Relate(ctx context.Context) error {
 		budget -= asked
 
 		if done {
-			if err := r.store.SetLabState(ctx, lab, signature); err != nil {
+			w := r.work[lab]
+			delete(r.work, lab)
+
+			if err := r.store.SetLabState(ctx, lab, signature, w.upto, w.model); err != nil {
 				return err
 			}
 		}
@@ -156,42 +178,129 @@ func (r *Relater) Relate(ctx context.Context) error {
 }
 
 type pair struct {
-	a, b       int
+	a, b       Claim
 	similarity float64
 }
 
-func (r *Relater) relateLab(ctx context.Context, lab string, budget int) (done bool, asked int, err error) {
-	claims, err := r.store.LabClaims(ctx, lab, r.embedder.Model())
-	if err != nil || len(claims) < 2 {
-		return err == nil, 0, err
+// relateLab asks about the lab's pairs worth asking about, a budget at a
+// time. Pairs are found once: when the lab's facts change, only the new facts
+// are compared with the rest, never every pair again.
+func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget int) (done bool, asked int, err error) {
+	model := r.embedder.Model()
+
+	w := r.work[lab]
+	if w == nil || w.model != model {
+		upto, was, err := r.store.LabState(ctx, lab)
+		if err != nil {
+			return false, 0, err
+		}
+
+		if was != model {
+			upto = ""
+		}
+
+		w = &labWork{model: model, upto: upto}
+		r.work[lab] = w
 	}
 
-	ids := make([]string, len(claims))
-	var urls []string
+	if w.signature != signature {
+		if err := r.findPairs(ctx, lab, w); err != nil {
+			return false, 0, err
+		}
 
-	for i, c := range claims {
-		ids[i] = c.ID
+		w.signature = signature
+	}
+
+	for len(w.queue) > 0 {
+		if asked == budget {
+			return false, asked, nil
+		}
+
+		p := w.queue[0]
+
+		relation, err := r.judge(ctx, p.a.Text, p.b.Text)
+		if err != nil {
+			return false, asked, err
+		}
+
+		w.queue = w.queue[1:]
+		asked++
+
+		if err := r.store.SaveLink(ctx, p.a.ID, p.b.ID, relation, p.similarity, llm.ModelOf(ctx, r.model)); err != nil {
+			return false, asked, err
+		}
+	}
+
+	return true, asked, nil
+}
+
+// findPairs adds to the lab's queue the pairs between its facts newer than
+// w.upto and all its facts: of different pages, not copies of one text, not
+// compared yet, and close enough to be worth asking about. Closest first.
+func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
+	claims, err := r.store.LabClaims(ctx, lab, w.model)
+	if err != nil {
+		return err
+	}
+
+	var (
+		fresh, ids, urls []string
+		newest           = w.upto
+	)
+
+	for _, c := range claims {
+		ids = append(ids, c.ID)
+
+		if c.ID > w.upto {
+			fresh = append(fresh, c.ID)
+		}
+
+		if c.ID > newest {
+			newest = c.ID
+		}
+
 		if !slices.Contains(urls, c.URL) {
 			urls = append(urls, c.URL)
 		}
 	}
 
+	if len(fresh) == 0 {
+		return nil
+	}
+
 	compared, err := r.store.Compared(ctx, ids)
 	if err != nil {
-		return false, 0, err
+		return err
 	}
 
 	sketches, err := r.sketches.Sketches(ctx, urls)
 	if err != nil {
-		return false, 0, err
+		return err
 	}
 
-	var pairs []pair
+	queued := map[[2]string]bool{}
+	for _, p := range w.queue {
+		queued[key(p.a.ID, p.b.ID)] = true
+	}
 
-	for i := range claims {
-		for j := i + 1; j < len(claims); j++ {
-			a, b := claims[i], claims[j]
-			if a.URL == b.URL || compared[key(a.ID, b.ID)] {
+	for _, a := range claims {
+		if a.ID <= w.upto {
+			continue
+		}
+
+		for _, b := range claims {
+			// A pair of new facts is looked at once, from its newer side.
+			if a.URL == b.URL || (b.ID > w.upto && b.ID >= a.ID) {
+				continue
+			}
+
+			s := dot(a.Vector, b.Vector)
+			if s < r.cfg.Shortlist {
+				continue
+			}
+
+			k := key(a.ID, b.ID)
+			if compared[k] || queued[k] {
 				continue
 			}
 
@@ -201,32 +310,15 @@ func (r *Relater) relateLab(ctx context.Context, lab string, budget int) (done b
 				continue
 			}
 
-			if s := dot(a.Vector, b.Vector); s >= r.cfg.Shortlist {
-				pairs = append(pairs, pair{i, j, s})
-			}
+			queued[k] = true
+			w.queue = append(w.queue, pair{a, b, s})
 		}
 	}
 
-	slices.SortFunc(pairs, func(x, y pair) int { return cmp.Compare(y.similarity, x.similarity) })
+	slices.SortStableFunc(w.queue, func(x, y pair) int { return cmp.Compare(y.similarity, x.similarity) })
+	w.upto = newest
 
-	for _, p := range pairs {
-		if asked == budget {
-			return false, asked, nil
-		}
-
-		relation, err := r.judge(ctx, claims[p.a].Text, claims[p.b].Text)
-		if err != nil {
-			return false, asked, err
-		}
-
-		asked++
-
-		if err := r.store.SaveLink(ctx, claims[p.a].ID, claims[p.b].ID, relation, p.similarity, llm.ModelOf(ctx, r.model)); err != nil {
-			return false, asked, err
-		}
-	}
-
-	return true, asked, nil
+	return nil
 }
 
 // judge asks both ways round: the pair is the same only when both say so, and
@@ -254,6 +346,9 @@ func (r *Relater) judge(ctx context.Context, a, b string) (string, error) {
 }
 
 func (r *Relater) ask(ctx context.Context, a, b string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, relateTimeout)
+	defer cancel()
+
 	resp, err := r.model.Stream(ctx, llm.Request{
 		System:      relatePrompt,
 		Messages:    []llm.Message{{Role: llm.RoleUser, Content: "A: " + a + "\nB: " + b}},

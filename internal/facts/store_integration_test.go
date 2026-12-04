@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"web-crawler/internal/copies"
 	"web-crawler/internal/database/dbtest"
 	"web-crawler/internal/labs"
 )
@@ -61,6 +62,10 @@ func TestTheLedgerFollowsAPageThroughItsVersions(t *testing.T) {
 
 	if due, _ := store.Due(ctx, 10); len(due) != 0 {
 		t.Errorf("digested in full, still due: %+v", due)
+	}
+
+	if texts, err := store.DigestedTexts(ctx, []string{"https://a.dev/"}); err != nil || !texts[DigestedKey("https://a.dev/", TextHash(v1[0].Text))] || len(texts) != 2 {
+		t.Errorf("digested texts %v, %v", texts, err)
 	}
 
 	// A new version: one sentence gone, one kept but moved to another chunk,
@@ -201,8 +206,16 @@ func TestAgreementAndContestAreReadFromThePairsCompared(t *testing.T) {
 		t.Errorf("compared %v: the first verdict on a pair stands", compared)
 	}
 
-	if err := store.SetLabState(ctx, lab, labs[lab]); err != nil {
+	if upto, model, err := store.LabState(ctx, lab); err != nil || upto != "" || model != "" {
+		t.Errorf("before any relating: %q %q %v", upto, model, err)
+	}
+
+	if err := store.SetLabState(ctx, lab, labs[lab], c, "e"); err != nil {
 		t.Fatal(err)
+	}
+
+	if upto, model, _ := store.LabState(ctx, lab); upto != c || model != "e" {
+		t.Errorf("state %q %q", upto, model)
 	}
 
 	if again, _ := store.LabsToRelate(ctx, "e"); len(again) != 0 {
@@ -234,10 +247,92 @@ func TestAgreementAndContestAreReadFromThePairsCompared(t *testing.T) {
 		t.Errorf("among a.dev alone: %+v", read)
 	}
 
+	// b.dev turns out to be a copy of a.dev: their agreement is one text's.
+	sketch := copies.SketchOf(copies.SetOf("the same text on two sites, word for word, long enough to sketch it well and a little more besides that"))
+	for _, u := range []string{"https://a.dev/", "https://b.dev/"} {
+		if _, err := pool.Exec(ctx, `INSERT INTO page_reviews (url, content_hash, decision, model, tool_calls, seconds, sketch)
+			VALUES ($1, 'r', 'index', 'm', 0, 1, $2)`, u, sketch.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if l, _ := store.Ledger(ctx, owner, lab); l.Agreed != 0 {
+		t.Errorf("a page and its copy counted as agreeing: %+v", l)
+	}
+
+	if read, _ := store.PageFacts(ctx, []string{"https://a.dev/"}, []string{"https://a.dev/", "https://b.dev/"}); len(read) != 1 || read[0].Agree != 1 {
+		t.Errorf("copies agree in an answer: %+v", read)
+	}
+
+	_, _ = pool.Exec(ctx, `DELETE FROM page_reviews`)
+
 	// A fact going stale leaves its group and stops contesting.
 	_, _ = pool.Exec(ctx, `UPDATE facts SET stale_at = now() WHERE id = $1`, b)
 
 	if l, _ := store.Ledger(ctx, owner, lab); l.Agreed != 0 {
 		t.Errorf("a stale fact still agrees: %+v", l)
+	}
+}
+
+func TestAPageThatCannotBeDigestedWaitsAtTheBack(t *testing.T) {
+	pool := dbtest.NewPool(t)
+	store := NewPostgresStore(pool)
+	ctx := context.Background()
+
+	if _, err := pool.Exec(ctx, `
+		WITH u AS (INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id),
+		l AS (INSERT INTO labs (owner_id, name) SELECT id, 'chiefs' FROM u RETURNING id),
+		s AS (INSERT INTO sources (lab_id, kind, url, max_depth, max_links) SELECT id, 'research', 'https://a.dev/', 1, 1 FROM l RETURNING id),
+		p AS (INSERT INTO pages (url, host, status) VALUES ('https://old.dev/', 'old.dev', 200), ('https://new.dev/', 'new.dev', 200) RETURNING id)
+		INSERT INTO source_pages (source_id, page_id) SELECT s.id, p.id FROM s, p`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pool.Exec(ctx, `INSERT INTO page_reviews (url, content_hash, decision, model, tool_calls, seconds, reviewed_at) VALUES
+		('https://old.dev/', 'r1', 'index', 'm', 0, 1, now() - interval '1 day'), ('https://new.dev/', 'r1', 'index', 'm', 0, 1, now())`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.Skip(ctx, "https://old.dev/", "r1", "no chunks in the index"); err != nil {
+		t.Fatal(err)
+	}
+
+	due, _ := store.Due(ctx, 10)
+	if len(due) != 1 || due[0].URL != "https://new.dev/" {
+		t.Errorf("due %+v: the skipped page waits out its hold", due)
+	}
+
+	// Its hold over, it comes after the pages never skipped.
+	_, _ = pool.Exec(ctx, `UPDATE fact_skips SET skipped_at = now() - interval '2 hours'`)
+	if due, _ := store.Due(ctx, 10); len(due) != 2 || due[0].URL != "https://new.dev/" {
+		t.Errorf("due %+v", due)
+	}
+
+	// A new review ends the hold at once.
+	_, _ = pool.Exec(ctx, `UPDATE fact_skips SET skipped_at = now()`)
+	_, _ = pool.Exec(ctx, `UPDATE page_reviews SET content_hash = 'r2' WHERE url = 'https://old.dev/'`)
+	if due, _ := store.Due(ctx, 10); len(due) != 2 {
+		t.Errorf("reviewed anew, still held: %+v", due)
+	}
+
+	// Digesting it clears the skip.
+	if err := store.Version(ctx, "https://old.dev/", "r2", "i1", []int{0}, []ChunkText{{0, "text"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var owner, lab string
+	_ = pool.QueryRow(ctx, `SELECT owner_id, id FROM labs`).Scan(&owner, &lab)
+	_ = store.Skip(ctx, "https://new.dev/", "r1", "no chunks in the index")
+
+	if l, err := store.Ledger(ctx, owner, lab); err != nil || l.Waiting != 1 {
+		t.Errorf("ledger %+v, %v: a held-back page is counted as waiting", l, err)
+	}
+
+	_, _ = pool.Exec(ctx, `DELETE FROM fact_skips WHERE url = 'https://new.dev/'`)
+
+	var n int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM fact_skips`).Scan(&n)
+	if n != 0 {
+		t.Errorf("%d skips left after the page was digested", n)
 	}
 }

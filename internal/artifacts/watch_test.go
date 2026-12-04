@@ -3,7 +3,9 @@ package artifacts
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 	"web-crawler/internal/answer"
 	"web-crawler/internal/vectorstore"
 )
@@ -11,13 +13,19 @@ import (
 type memChecks struct {
 	watched []Watched
 	hashes  map[string]string
+	at      map[string]time.Time
 	checks  map[string]Check
 }
 
 func (m *memChecks) ToCheck(context.Context, int) ([]Watched, error) { return m.watched, nil }
 
-func (m *memChecks) ReviewHashes(context.Context, []string) (map[string]string, error) {
-	return m.hashes, nil
+func (m *memChecks) Reviews(context.Context, []string) (map[string]Review, error) {
+	out := map[string]Review{}
+	for url, h := range m.hashes {
+		out[url] = Review{Hash: h, At: m.at[url]}
+	}
+
+	return out, nil
 }
 
 func (m *memChecks) Checks(context.Context, string, int) (map[string]Check, error) {
@@ -36,9 +44,12 @@ func (m *memChecks) SaveCheck(_ context.Context, _ string, _ int, c Check) error
 
 type pageTexts map[string]string
 
+// indexedAt is when the fake index took its pages.
+var indexedAt = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
 func (p pageTexts) Chunks(_ context.Context, url string) ([]vectorstore.Row, error) {
 	if text, ok := p[url]; ok {
-		return []vectorstore.Row{{URL: url, Text: text}}, nil
+		return []vectorstore.Row{{URL: url, Text: text, IndexedAt: indexedAt.UnixMilli()}}, nil
 	}
 
 	return nil, nil
@@ -118,5 +129,36 @@ func TestAVersionWithoutSourcesIsCheckedOnce(t *testing.T) {
 
 	if _, ok := store.checks[""]; !ok {
 		t.Errorf("checks %+v: a version with nothing to check is recorded as checked", store.checks)
+	}
+}
+
+func TestAChangeIsNotSeenBeforeItIsIndexedNorTakenFromABrokenFetch(t *testing.T) {
+	w := Watched{ArtifactID: "a", Version: 1, Sources: []Source{{N: 1, URL: "u1"}}, Sections: []Section{{Claims: []answer.Claim{
+		{Text: "x", Cites: []int{1}, Verdict: answer.Supported, Quote: "deeper plain networks train worse"}}}}}
+	store := &memChecks{watched: []Watched{w}, hashes: map[string]string{"u1": "r1"}, at: map[string]time.Time{}, checks: map[string]Check{}}
+	pages := pageTexts{"u1": "Deeper plain networks train worse. " + strings.Repeat("Other words of the page. ", 20)}
+	ctx := context.Background()
+
+	_ = CheckRound(ctx, store, pages)
+	if store.checks["u1"].Chars == 0 {
+		t.Fatalf("baseline %+v", store.checks["u1"])
+	}
+
+	// Reviewed anew after the index took the page: the index still holds the
+	// old version, so nothing is checked yet.
+	store.hashes["u1"], store.at["u1"] = "r2", indexedAt.Add(time.Minute)
+	_ = CheckRound(ctx, store, pages)
+
+	if store.checks["u1"].ReviewHash != "r1" {
+		t.Errorf("checked against the old version: %+v", store.checks["u1"])
+	}
+
+	// Indexed now, but a tenth of its length: an error page, not a change.
+	store.at["u1"] = indexedAt.Add(-time.Minute)
+	pages["u1"] = "Service unavailable."
+	_ = CheckRound(ctx, store, pages)
+
+	if c := store.checks["u1"]; c.ReviewHash != "r2" || len(c.Missing) != 0 {
+		t.Errorf("a broken fetch flagged the claim: %+v", c)
 	}
 }

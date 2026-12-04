@@ -1,5 +1,7 @@
 package research
 
+import "math"
+
 // Coverage is how much of what exists on the topic looks found.
 type Coverage struct {
 	Works    int `json:"works"`
@@ -37,10 +39,18 @@ type Estimate struct {
 	Found int     `json:"found"`
 	Total int     `json:"total"`
 	Share float64 `json:"share"`
+	// The share's 95% range. Two searches that tend to find the same works
+	// make the Chapman estimate too low and the share too high (Webster and
+	// Kemp, 1205.1150), so Share is best read as "at most".
+	ShareLow  float64 `json:"share_low"`
+	ShareHigh float64 `json:"share_high"`
 }
 
 // Below this many kept works found each way, the overlap says nothing.
 const minCaptures = 5
+
+// Works found both by search and by citations, below which no estimate.
+const minRecaptures = 3
 
 func coverageOf(subtopics []Subtopic, works []Work) Coverage {
 	c := Coverage{Works: len(works), Subtopics: make([]SubtopicCoverage, len(subtopics))}
@@ -135,13 +145,23 @@ func estimate(kept []Work) *Estimate {
 		}
 	}
 
-	if e.BySearch < minCaptures || e.ByCitations < minCaptures {
+	// With too few works found both ways the estimate is a guess, however
+	// many each way found alone.
+	if e.BySearch < minCaptures || e.ByCitations < minCaptures || e.ByBoth < minRecaptures {
 		return nil
 	}
 
+	n1, n2, m := float64(e.BySearch), float64(e.ByCitations), float64(e.ByBoth)
+
 	e.Found = e.BySearch + e.ByCitations - e.ByBoth
-	e.Total = max(e.Found, int(float64((e.BySearch+1)*(e.ByCitations+1))/float64(e.ByBoth+1)+0.5)-1)
+	e.Total = max(e.Found, int((n1+1)*(n2+1)/(m+1)+0.5)-1)
 	e.Share = float64(e.Found) / float64(e.Total)
+
+	// Seber's variance of the Chapman estimate; the total is never below
+	// what was found.
+	sd := math.Sqrt((n1 + 1) * (n2 + 1) * (n1 - m) * (n2 - m) / ((m + 1) * (m + 1) * (m + 2)))
+	low, high := max(float64(e.Found), float64(e.Total)-1.96*sd), float64(e.Total)+1.96*sd
+	e.ShareLow, e.ShareHigh = float64(e.Found)/high, min(1, float64(e.Found)/low)
 
 	return &e
 }

@@ -71,6 +71,11 @@ const send = (method, path, data) => api(path, {
   body: data === undefined ? undefined : JSON.stringify(data),
 });
 
+// A coverage share as an upper bound with its range: the estimate behind it
+// tends to run high. "at most about 58% (41-78%)".
+const atMost = (e) => `at most about ${Math.round(e.share * 100)}%` +
+  (e.share_high ? ` (${Math.round(e.share_low * 100)}–${Math.round(e.share_high * 100)}%)` : "");
+
 const plural = (n, word) => `${Number(n).toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
 function ago(iso) {

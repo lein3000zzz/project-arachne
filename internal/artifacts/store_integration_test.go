@@ -151,13 +151,16 @@ func TestTheNewestVersionIsCheckedAgainstItsPages(t *testing.T) {
 		t.Fatalf("due %+v, %v", due, err)
 	}
 
-	hashes, _ := store.ReviewHashes(ctx, []string{"https://a.dev/", "https://b.dev/", "https://c.dev/"})
-	if len(hashes) != 2 || hashes["https://a.dev/"] != "r1" {
-		t.Errorf("hashes %v", hashes)
+	reviews, _ := store.Reviews(ctx, []string{"https://a.dev/", "https://b.dev/", "https://c.dev/"})
+	if len(reviews) != 2 || reviews["https://a.dev/"].Hash != "r1" || reviews["https://a.dev/"].At.IsZero() {
+		t.Errorf("reviews %v", reviews)
 	}
 
 	// One page checked: the other is still due.
-	_ = store.SaveCheck(ctx, id, 1, Check{URL: "https://a.dev/", ReviewHash: "r1", Held: [][2]int{{0, 0}}})
+	_ = store.SaveCheck(ctx, id, 1, Check{URL: "https://a.dev/", ReviewHash: "r1", Held: [][2]int{{0, 0}}, Chars: 1200})
+	if checks, _ := store.Checks(ctx, id, 1); checks["https://a.dev/"].Chars != 1200 {
+		t.Errorf("chars not kept: %+v", checks)
+	}
 	if due, _ := store.ToCheck(ctx, 10); len(due) != 1 {
 		t.Errorf("a page not checked yet: %+v", due)
 	}

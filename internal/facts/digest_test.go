@@ -49,6 +49,17 @@ type memStore struct {
 	due      []Due
 	versions []string
 	saved    map[int]Digested
+	skipped  map[string]string
+}
+
+func (m *memStore) Skip(_ context.Context, url, _, reason string) error {
+	if m.skipped == nil {
+		m.skipped = map[string]string{}
+	}
+
+	m.skipped[url] = reason
+
+	return nil
 }
 
 func (m *memStore) Due(context.Context, int) ([]Due, error) { return m.due, nil }
@@ -120,10 +131,16 @@ func TestDuePagesAreDigestedAsFarAsPlanned(t *testing.T) {
 	}
 
 	// Reviewed after its chunks were indexed: the new version is not in the
-	// index yet, so nothing is done with it.
+	// index yet, so nothing is done with it but holding it back.
 	store.due[0].ReviewedAt, store.versions = now.Add(time.Minute), nil
-	if err := d.Sweep(context.Background()); err != nil || store.versions != nil {
-		t.Errorf("a version not indexed yet: %v, %v", err, store.versions)
+	if err := d.Sweep(context.Background()); err != nil || store.versions != nil || store.skipped["u"] != "the index holds an older version" {
+		t.Errorf("a version not indexed yet: %v, %v, %v", err, store.versions, store.skipped)
+	}
+
+	// A page with nothing in the index is held back too.
+	store.due = []Due{{URL: "gone", ReviewHash: "r1", ReviewedAt: now}}
+	if err := d.Sweep(context.Background()); err != nil || store.skipped["gone"] != "no chunks in the index" {
+		t.Errorf("a page without chunks: %v, %v", err, store.skipped)
 	}
 }
 

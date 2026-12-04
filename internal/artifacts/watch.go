@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"web-crawler/internal/answer"
 	"web-crawler/internal/facts"
 	"web-crawler/internal/vectorstore"
@@ -39,13 +40,21 @@ type Check struct {
 	Missing    [][2]int
 	Gone       bool
 	ChangedAt  *time.Time
+	// The page's length at the first check: the measure of a broken fetch.
+	Chars int
+}
+
+// Review is a page's version as its review knows it.
+type Review struct {
+	Hash string
+	At   time.Time
 }
 
 type CheckStore interface {
 	// ToCheck is newest versions never checked, or citing a page whose
 	// version changed since.
 	ToCheck(ctx context.Context, limit int) ([]Watched, error)
-	ReviewHashes(ctx context.Context, urls []string) (map[string]string, error)
+	Reviews(ctx context.Context, urls []string) (map[string]Review, error)
 	Checks(ctx context.Context, artifactID string, version int) (map[string]Check, error)
 	SaveCheck(ctx context.Context, artifactID string, version int, c Check) error
 }
@@ -56,6 +65,11 @@ type Chunks interface {
 }
 
 const watchBatch = 20
+
+// A new version under 1/brokenShrink of the page's first length is taken for
+// a broken fetch: of apparent citation drift studied in 2611.00884, 79% was
+// unusable responses, and a large drop in length was one of the signs.
+const brokenShrink = 2
 
 // Watch keeps the newest version of every artifact checked against the pages
 // it cites, until ctx ends. A version is looked at once when built, and again
@@ -102,7 +116,7 @@ func check(ctx context.Context, store CheckStore, chunks Chunks, w Watched) erro
 		urls[i] = src.URL
 	}
 
-	hashes, err := store.ReviewHashes(ctx, urls)
+	reviews, err := store.Reviews(ctx, urls)
 	if err != nil {
 		return err
 	}
@@ -113,14 +127,24 @@ func check(ctx context.Context, store CheckStore, chunks Chunks, w Watched) erro
 	}
 
 	for _, src := range w.Sources {
+		review := reviews[src.URL]
+
 		old, had := checks[src.URL]
-		if had && old.ReviewHash == hashes[src.URL] {
+		if had && old.ReviewHash == review.Hash {
 			continue
 		}
 
 		rows, err := chunks.Chunks(ctx, src.URL)
 		if err != nil {
 			return err
+		}
+
+		// Reviewed anew but not indexed yet: what the index holds is the old
+		// version, and checking it would mark the change seen. Next round.
+		if len(rows) > 0 && review.Hash != "" && time.UnixMilli(slices.MaxFunc(rows, func(a, b vectorstore.Row) int {
+			return cmp.Compare(a.IndexedAt, b.IndexedAt)
+		}).IndexedAt).Before(review.At) {
+			continue
 		}
 
 		texts := make([]string, len(rows))
@@ -131,12 +155,21 @@ func check(ctx context.Context, store CheckStore, chunks Chunks, w Watched) erro
 		page := facts.Normalize(strings.Join(texts, " "))
 		found := holds(w.Sections, src.N, page)
 
-		c := Check{URL: src.URL, ReviewHash: hashes[src.URL], Gone: len(rows) == 0}
+		c := Check{URL: src.URL, ReviewHash: review.Hash, Gone: len(rows) == 0, Chars: utf8.RuneCountInString(page)}
 
-		if !had {
+		switch {
+		case !had:
 			c.Held = found
-		} else {
+		case !c.Gone && old.Chars > 0 && c.Chars < old.Chars/brokenShrink:
+			// Far shorter than it was: more likely an error page or a cut-off
+			// fetch than a page that dropped the claims' words. What was found
+			// missing before stands; nothing new is flagged on this version.
+			c.Held, c.Missing, c.ChangedAt, c.Chars = old.Held, old.Missing, old.ChangedAt, old.Chars
+		default:
 			c.Held = old.Held
+			if old.Chars > 0 {
+				c.Chars = old.Chars
+			}
 
 			for _, k := range old.Held {
 				if !slices.Contains(found, k) {

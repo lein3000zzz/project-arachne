@@ -249,7 +249,7 @@ function showTab(name, focus) {
   }
   history.replaceState(null, "", location.pathname + location.search + (name === "overview" ? "" : "#" + name));
   if (focus) $(focus).focus();
-  if (name === "facts" && ledger && ledger.digested < ledger.pages) loadFacts();
+  if (name === "facts" && ledger && ledger.digested + ledger.waiting < ledger.pages) loadFacts();
 }
 
 document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -486,7 +486,7 @@ async function loadFacts() {
   }
 
   const live = ledger.facts.filter((f) => !f.stale).length, stale = ledger.facts.length - live;
-  const digesting = ledger.digested < ledger.pages;
+  const digesting = ledger.digested + ledger.waiting < ledger.pages;
   $("tabFacts").hidden = false;
   $("countFacts").textContent = live || "";
   factList.set(groupsOfFacts(ledger.facts));
@@ -497,6 +497,7 @@ async function loadFacts() {
   ];
   const how = [
     digesting ? `the rest are being digested in the background${ledger.seconds_per_chunk ? `, about ${Math.round(ledger.seconds_per_chunk)} s a passage` : ""}` : null,
+    ledger.waiting ? `${plural(ledger.waiting, "page")} not in the index as reviewed, so not digested yet` : null,
     stale ? `${stale} no longer on their page` : null,
     ledger.rejected ? `${ledger.rejected} offered by the model were not borne out by their sentences and left out` : null,
   ].filter(Boolean);
@@ -707,7 +708,7 @@ function renderOverview() {
       [run ? (run.status === "running" ? `researching… round ${Math.max(run.rounds.length, 1)}` : `last run ${ago(run.finished_at || run.started_at)}`) : "not researched yet"],
       c.works ? [`${c.works} found · ${c.in} in the index`] : null,
       c.pending ? [`${c.pending} not yet judged`, goGroup("pending")] : null,
-      c.estimate ? [`about ${Math.round(c.estimate.share * 100)}% of what exists found`] : null,
+      c.estimate ? [`${atMost(c.estimate)} of what exists found`] : null,
     ]));
   }
 
@@ -715,7 +716,8 @@ function renderOverview() {
     const live = ledger.facts.filter((f) => !f.stale).length, stale = ledger.facts.length - live;
     cards.push(card("facts", "Facts", live, [
       [`from ${ledger.digested} of ${plural(ledger.pages, "page")}`],
-      ledger.digested < ledger.pages ? ["digesting the rest…"] : null,
+      ledger.digested + ledger.waiting < ledger.pages ? ["digesting the rest…"] : null,
+      ledger.waiting ? [`${ledger.waiting} waiting for the index`] : null,
       ledger.agreed ? [`${ledger.agreed} agreed by 2+ pages`, () => { showTab("facts"); factList.show("agreed"); }] : null,
       ledger.contested ? [`${ledger.contested} contested`, () => { showTab("facts"); factList.show("contested"); }] : null,
       stale ? [`${stale} no longer on their page`, () => { showTab("facts"); factList.show("stale"); }] : null,
@@ -1141,6 +1143,7 @@ function groupsOf(m) {
       key: "sub-" + sub.id, name: sub.name, focus: sub.focus, subtopic: sub.id,
       works: kept.filter((w) => w.subtopic_id === sub.id),
       share: sc && sc.estimate ? Math.round(sc.estimate.share * 100) : null,
+      estimate: sc && sc.estimate ? sc.estimate : null,
       inIndex: sc ? sc.in : 0,
     };
   });
@@ -1173,8 +1176,8 @@ function renderMap(m) {
     c.kept_out ? el("span", { class: "chip" }, el("b", {}, c.kept_out), " kept out by sites") : null,
     c.copies ? el("span", { class: "chip" }, el("b", {}, c.copies), " copies of pages held") : null,
     c.pending ? el("span", { class: "chip" }, el("b", {}, c.pending), " not yet judged") : null,
-    el("span", { class: "chip", title: e ? "Search and citations together, compared: rough, and likely optimistic" : "Too few works found both by search and by citations to estimate" },
-      e ? [el("b", {}, "~" + Math.round(e.share * 100) + "%"), " of what exists found"] : "coverage: too early to tell")));
+    el("span", { class: "chip", title: e ? "Search and citations compared: a rough estimate that tends to run high, so read it as an upper bound" : "Too few works found both by search and by citations to estimate" },
+      e ? [el("b", {}, atMost(e)), " of what exists found"] : "coverage: too early to tell")));
 
   const groups = groupsOf(m);
   if (!groups.some((g) => g.key === group)) group = groups[0].key;
@@ -1252,7 +1255,7 @@ function renderGroupHead(g, m) {
     g.focus ? el("p", { class: "note" }, g.focus) : null,
     merge,
     g.subtopic ? el("div", { class: "buttons" },
-      el("span", { class: "note" }, `${g.works.length} kept · ${g.inIndex} in the index` + (g.share != null ? ` · about ${g.share}% found` : "")),
+      el("span", { class: "note" }, `${g.works.length} kept · ${g.inIndex} in the index` + (g.estimate ? ` · ${atMost(g.estimate)} found` : "")),
       el("button", { type: "button", class: "action small", disabled: researching,
         onclick: () => steer("POST", "/research", { subtopic: g.subtopic }) }, "research this further")) : null,
   ].filter(Boolean));

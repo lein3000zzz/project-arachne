@@ -38,8 +38,8 @@ func mapText(labName string, m research.Map, dropped bool) string {
 		c.Works, c.Kept, c.Maybe, c.Dropped, c.Pending, c.Read, c.In, c.SetAside, c.KeptOut, c.Copies)
 
 	if e := c.Estimate; e != nil {
-		fmt.Fprintf(&b, "Coverage: search and citations together found %d of an estimated %d kept works (%.0f%%); a rough estimate, likely optimistic.\n",
-			e.Found, e.Total, 100*e.Share)
+		fmt.Fprintf(&b, "Coverage: search and citations together found %d of an estimated %d kept works, at most about %.0f%% (95%% range %.0f-%.0f%%); a rough estimate that tends to run high.\n",
+			e.Found, e.Total, 100*e.Share, 100*e.ShareLow, 100*e.ShareHigh)
 	} else {
 		b.WriteString("Too few works found both by search and by citations to estimate what is still unfound.\n")
 	}
@@ -64,7 +64,8 @@ func mapText(labName string, m research.Map, dropped bool) string {
 
 		estimate := ""
 		if i < len(c.Subtopics) && c.Subtopics[i].Estimate != nil {
-			estimate = fmt.Sprintf(", about %.0f%% found", 100*c.Subtopics[i].Estimate.Share)
+			e := c.Subtopics[i].Estimate
+			estimate = fmt.Sprintf(", at most about %.0f%% found (%.0f-%.0f%%)", 100*e.Share, 100*e.ShareLow, 100*e.ShareHigh)
 		}
 
 		fmt.Fprintf(&b, "\n## %d. %s (subtopic %s): %d kept%s\n", i+1, sub.Name, sub.ID, len(kept), estimate)

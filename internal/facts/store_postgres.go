@@ -49,20 +49,28 @@ func TextHash(text string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// skipHold is how long a page the digester could not digest waits before it
+// is tried again; a new review of it ends the wait at once.
+const skipHold = time.Hour
+
 // Due lists lab pages, kept on review, whose reviewed version is not the one
-// digested or whose planned chunks are not all done; oldest review first.
+// digested or whose planned chunks are not all done; oldest review first. A
+// page skipped for this version waits out its hold, so pages that cannot be
+// digested never fill a sweep.
 func (s *PostgresStore) Due(ctx context.Context, limit int) ([]Due, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.url, r.content_hash, r.reviewed_at FROM page_reviews r
 		JOIN pages p ON p.url = r.url
 		LEFT JOIN fact_pages f ON f.url = r.url
+		LEFT JOIN fact_skips k ON k.url = r.url AND k.review_hash = r.content_hash
 		WHERE r.decision = 'index'
 		  AND EXISTS (SELECT 1 FROM source_pages sp WHERE sp.page_id = p.id)
+		  AND (k.url IS NULL OR k.skipped_at < now() - $2 * interval '1 second')
 		  AND (f.url IS NULL OR f.review_hash <> r.content_hash
 		       OR NOT f.planned <@ coalesce((SELECT array_agg(c.ordinal) FROM fact_chunks c
 		                                     WHERE c.url = f.url AND c.index_hash = f.index_hash), '{}'))
-		ORDER BY r.reviewed_at
-		LIMIT $1`, limit)
+		ORDER BY k.skipped_at NULLS FIRST, r.reviewed_at
+		LIMIT $1`, limit, skipHold.Seconds())
 	if err != nil {
 		return nil, err
 	}
@@ -73,6 +81,15 @@ func (s *PostgresStore) Due(ctx context.Context, limit int) ([]Due, error) {
 
 		return d, err
 	})
+}
+
+// Skip holds a page back: its reviewed version cannot be digested yet.
+func (s *PostgresStore) Skip(ctx context.Context, url, reviewHash, reason string) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO fact_skips (url, review_hash, reason) VALUES ($1, $2, $3)
+		ON CONFLICT (url) DO UPDATE SET review_hash = $2, reason = $3, skipped_at = now()`, url, reviewHash, reason)
+
+	return err
 }
 
 // Version records the indexed version of a page about to be digested.
@@ -143,6 +160,11 @@ func (s *PostgresStore) Version(ctx context.Context, url, reviewHash, indexHash 
 			INSERT INTO fact_pages (url, review_hash, index_hash, planned) VALUES ($1, $2, $3, $4)
 			ON CONFLICT (url) DO UPDATE SET review_hash = $2, index_hash = $3, planned = $4, updated_at = now()`,
 			url, reviewHash, indexHash, planned)
+		if err != nil {
+			return err
+		}
+
+		_, err = tx.Exec(ctx, `DELETE FROM fact_skips WHERE url = $1`, url)
 
 		return err
 	})

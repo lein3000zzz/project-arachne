@@ -95,3 +95,41 @@ func TestALabNeverResearchedSaysSo(t *testing.T) {
 		t.Errorf("without an embedder: %v", err)
 	}
 }
+
+func TestTheCoverageEstimateIsARangeAndNeedsWorksFoundBothWays(t *testing.T) {
+	works := func(search, citations, both int) []Work {
+		var out []Work
+		add := func(channels ...string) {
+			w := Work{}
+			for _, c := range channels {
+				w.Finds = append(w.Finds, Find{Channel: c})
+			}
+			out = append(out, w)
+		}
+
+		for range both {
+			add(ChannelSearch, ChannelCiting)
+		}
+		for range search - both {
+			add(ChannelSearch)
+		}
+		for range citations - both {
+			add(ChannelReference)
+		}
+
+		return out
+	}
+
+	if e := estimate(works(20, 20, 2)); e != nil {
+		t.Errorf("two works found both ways gave an estimate: %+v", e)
+	}
+
+	e := estimate(works(40, 30, 10))
+	if e == nil {
+		t.Fatal("no estimate")
+	}
+
+	if e.Found != 60 || e.Total < e.Found || !(e.ShareLow < e.Share && e.Share < e.ShareHigh) || e.ShareHigh > 1 {
+		t.Errorf("%+v: the share sits inside its range, which never passes 1", e)
+	}
+}

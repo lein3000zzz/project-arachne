@@ -3,6 +3,7 @@ package facts
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,12 @@ type memRelate struct {
 	claims []Claim
 	links  map[[2]string]string
 	states map[string]string
+	uptos  map[string]string
+	loads  int
+}
+
+func (m *memRelate) LabState(_ context.Context, lab string) (string, string, error) {
+	return m.uptos[lab], "words", nil
 }
 
 func (m *memRelate) Unembedded(_ context.Context, _ string, limit int) ([]Claim, error) {
@@ -41,15 +48,27 @@ func (m *memRelate) SaveEmbeddings(_ context.Context, _ string, claims []Claim) 
 	return nil
 }
 
+func (m *memRelate) signature() string {
+	newest := ""
+	for _, c := range m.claims {
+		newest = max(newest, c.ID)
+	}
+
+	return fmt.Sprint(len(m.claims), ":", newest)
+}
+
 func (m *memRelate) LabsToRelate(context.Context, string) (map[string]string, error) {
-	if m.states["lab"] == "now" {
+	if m.states["lab"] == m.signature() {
 		return map[string]string{}, nil
 	}
 
-	return map[string]string{"lab": "now"}, nil
+	return map[string]string{"lab": m.signature()}, nil
 }
 
-func (m *memRelate) LabClaims(context.Context, string, string) ([]Claim, error) { return m.claims, nil }
+func (m *memRelate) LabClaims(context.Context, string, string) ([]Claim, error) {
+	m.loads++
+	return m.claims, nil
+}
 
 func (m *memRelate) Compared(context.Context, []string) (map[[2]string]bool, error) {
 	out := map[[2]string]bool{}
@@ -65,8 +84,15 @@ func (m *memRelate) SaveLink(_ context.Context, a, b, relation string, _ float64
 	return nil
 }
 
-func (m *memRelate) SetLabState(_ context.Context, lab, signature string) error {
+func (m *memRelate) SetLabState(_ context.Context, lab, signature, upto, _ string) error {
 	m.states[lab] = signature
+
+	if m.uptos == nil {
+		m.uptos = map[string]string{}
+	}
+
+	m.uptos[lab] = upto
+
 	return nil
 }
 
@@ -173,7 +199,7 @@ func TestFactsOfDifferentPagesAreComparedOnceAndBothWays(t *testing.T) {
 		}
 	}
 
-	if store.states["lab"] != "now" || len(model.asked) != 2*len(want) {
+	if store.states["lab"] != store.signature() || store.uptos["lab"] != "5" || len(model.asked) != 2*len(want) {
 		t.Errorf("state %v, %d asked", store.states, len(model.asked))
 	}
 
@@ -181,6 +207,44 @@ func TestFactsOfDifferentPagesAreComparedOnceAndBothWays(t *testing.T) {
 	model.asked = nil
 	if err := r.Relate(ctx); err != nil || len(model.asked) != 0 {
 		t.Errorf("asked again: %v %v", model.asked, err)
+	}
+
+	// A new fact is compared with the others alone, never the old pairs again.
+	store.claims = append(store.claims, Claim{ID: "6", URL: "e", Text: "chiefs rival the state again"})
+	_ = r.Embed(ctx)
+	model.asked = nil
+
+	if err := r.Relate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, q := range model.asked {
+		if !strings.Contains(q, "again") {
+			t.Errorf("an old pair asked about again: %q", q)
+		}
+	}
+
+	if len(model.asked) != 2*4 || store.uptos["lab"] != "6" {
+		t.Errorf("asked %d, upto %q: the new fact against the four close facts of other pages", len(model.asked), store.uptos["lab"])
+	}
+}
+
+func TestPairsAreFoundOnceAndAskedABudgetAtATime(t *testing.T) {
+	store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "chiefs compete"}, {ID: "2", URL: "b", Text: "chiefs rival"}, {ID: "3", URL: "c", Text: "chiefs never"},
+		{ID: "4", URL: "d", Text: "chiefs again"}}}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, &judge{}, noSketches{}, RelateConfig{Shortlist: 0.7, PairsPerSweep: 2})
+	ctx := context.Background()
+
+	_ = r.Embed(ctx)
+	for range 3 {
+		if err := r.Relate(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if len(store.links) != 6 || store.loads != 1 || store.states["lab"] == "" {
+		t.Errorf("links %d, claims loaded %d times, state %q: six pairs, found once, asked two a sweep", len(store.links), store.loads, store.states["lab"])
 	}
 }
 
@@ -195,7 +259,7 @@ func TestComparingStopsAtTheBudgetAndWhenTheModelIsDown(t *testing.T) {
 		t.Errorf("first sweep: %v, %v, %v", err, store.links, store.states)
 	}
 
-	if err := r.Relate(ctx); err != nil || len(store.links) != 3 || store.states["lab"] != "now" {
+	if err := r.Relate(ctx); err != nil || len(store.links) != 3 || store.states["lab"] != store.signature() {
 		t.Errorf("second sweep: %v, %v, %v", err, store.links, store.states)
 	}
 

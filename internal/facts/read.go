@@ -2,13 +2,15 @@ package facts
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 )
 
 // PageFacts is the live facts of the pages given, as an answer reads them:
-// each with how many pages among `among` state it (direct restatements, itself
-// included), which facts there it is the same as, and which contradict it.
+// each with how many independent texts among the pages `among` state it
+// (direct restatements, itself included, copies of one text once), which facts
+// there it is the same as, and which contradict it.
 func (s *PostgresStore) PageFacts(ctx context.Context, urls, among []string) ([]LabFact, error) {
 	rows, err := s.pool.Query(ctx, `
 		WITH mine AS (SELECT * FROM facts WHERE stale_at IS NULL AND url = ANY($1)),
@@ -19,7 +21,7 @@ func (s *PostgresStore) PageFacts(ctx context.Context, urls, among []string) ([]
 			SELECT k.fact, k.other, k.relation, o.url FROM linked k JOIN facts o ON o.id = k.other
 			WHERE o.stale_at IS NULL AND o.url = ANY($2))
 		SELECT m.id, m.claim, m.about, m.quote, m.url, m.ordinal,
-			1 + (SELECT count(DISTINCT v.url) FROM live v WHERE v.fact = m.id AND v.relation = 'same' AND v.url <> m.url),
+			coalesce((SELECT array_agg(DISTINCT v.url) FROM live v WHERE v.fact = m.id AND v.relation = 'same' AND v.url <> m.url), '{}'),
 			coalesce((SELECT array_agg(v.other::text) FROM live v WHERE v.fact = m.id AND v.relation = 'same'), '{}'),
 			coalesce((SELECT array_agg(v.other::text) FROM live v WHERE v.fact = m.id AND v.relation = 'contradict'), '{}')
 		FROM mine m ORDER BY m.url, m.ordinal, m.id`, urls, among)
@@ -27,13 +29,70 @@ func (s *PostgresStore) PageFacts(ctx context.Context, urls, among []string) ([]
 		return nil, err
 	}
 
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (LabFact, error) {
-		var f LabFact
-		err := row.Scan(&f.ID, &f.Claim, &f.About, &f.Quote, &f.URL, &f.Ordinal, &f.Agree, &f.Same, &f.Contested)
+	var stating [][]string
+
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (LabFact, error) {
+		var (
+			f    LabFact
+			also []string
+		)
+
+		err := row.Scan(&f.ID, &f.Claim, &f.About, &f.Quote, &f.URL, &f.Ordinal, &also, &f.Same, &f.Contested)
 		f.Group = f.ID
+		stating = append(stating, append(also, f.URL))
 
 		return f, err
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	var all []string
+	for _, urls := range stating {
+		for _, u := range urls {
+			if !slices.Contains(all, u) {
+				all = append(all, u)
+			}
+		}
+	}
+
+	sketches, err := s.sketches(ctx, all)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range list {
+		list[i].Agree = independent(stating[i], sketches)
+	}
+
+	return list, nil
+}
+
+// DigestedKey names a chunk text of a page as DigestedTexts gives it.
+func DigestedKey(url, textHash string) string { return url + "\x00" + textHash }
+
+// DigestedTexts is the chunk texts of the pages that were digested into
+// facts, by DigestedKey: an answer reads a passage as facts only when its own
+// text was digested.
+func (s *PostgresStore) DigestedTexts(ctx context.Context, urls []string) (map[string]bool, error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT url, text_hash FROM fact_chunks WHERE url = ANY($1) AND error = ''`, urls)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := map[string]bool{}
+
+	for rows.Next() {
+		var url, hash string
+		if err := rows.Scan(&url, &hash); err != nil {
+			return nil, err
+		}
+
+		out[DigestedKey(url, hash)] = true
+	}
+
+	return out, rows.Err()
 }
 
 // AnswerLedger is the ledger as answers use it: facts to read, and the
@@ -51,6 +110,10 @@ func NewAnswerLedger(store *PostgresStore, digester *Digester) *AnswerLedger {
 
 func (l *AnswerLedger) PageFacts(ctx context.Context, urls, among []string) ([]LabFact, error) {
 	return l.store.PageFacts(ctx, urls, among)
+}
+
+func (l *AnswerLedger) DigestedTexts(ctx context.Context, urls []string) (map[string]bool, error) {
+	return l.store.DigestedTexts(ctx, urls)
 }
 
 func (l *AnswerLedger) WantPassages(url string, passages []string) {

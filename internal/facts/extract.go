@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 	"web-crawler/internal/llm"
@@ -39,6 +40,9 @@ const (
 	// Six facts with their sentence numbers fit well within; a reply that
 	// runs on is cut here rather than left to loop until a timeout.
 	extractTokens = 700
+	// A reply takes 5-20 s on CPU; one that has not come in this time is a
+	// stalled model, and the digester must not wait on it for ever.
+	extractTimeout = 3 * time.Minute
 	// Share of a claim's content words its sentences must hold. Claims
 	// rephrase and name their subject, so not all; below this a claim says
 	// what its sentences do not, or says it in another language.
@@ -116,6 +120,9 @@ func (e *Extractor) Extract(ctx context.Context, title, passage string) (Result,
 	for i, s := range sentences {
 		fmt.Fprintf(&b, "[%d] %s\n", i+1, s)
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, extractTimeout)
+	defer cancel()
 
 	resp, err := e.model.Stream(ctx, llm.Request{
 		System:      extractPrompt,

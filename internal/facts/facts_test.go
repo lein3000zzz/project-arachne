@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"web-crawler/internal/copies"
 	"web-crawler/internal/llm"
 )
 
@@ -134,5 +135,22 @@ func TestAReplyCutShortKeepsTheFactsItFinished(t *testing.T) {
 
 	if _, err := NewExtractor(model{reply: "I cannot help with that."}).Extract(context.Background(), "", passage); err == nil {
 		t.Error("prose taken for facts")
+	}
+}
+
+func TestCopiesOfOneTextCountOnce(t *testing.T) {
+	one, other := make(copies.Sketch, 64), make(copies.Sketch, 64)
+	for i := range other {
+		other[i] = uint32(i + 1)
+	}
+
+	sketches := map[string]copies.Sketch{"a": one, "mirror-of-a": one, "b": other}
+
+	if n := independent([]string{"a", "mirror-of-a", "b", "no-sketch"}, sketches); n != 3 {
+		t.Errorf("%d independent texts, want 3: a and its mirror are one", n)
+	}
+
+	if n := independent([]string{"a"}, sketches); n != 1 {
+		t.Errorf("one page: %d", n)
 	}
 }
