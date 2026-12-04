@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"web-crawler/internal/facts"
 	"web-crawler/internal/labs"
 )
@@ -13,6 +14,13 @@ import (
 type fakeFacts struct {
 	owner, lab string
 	err        error
+	query      facts.FactQuery
+	found      facts.Found
+}
+
+func (f *fakeFacts) Find(_ context.Context, owner, lab string, q facts.FactQuery) (facts.Found, error) {
+	f.owner, f.lab, f.query = owner, lab, q
+	return f.found, f.err
 }
 
 func (f *fakeFacts) Ledger(_ context.Context, owner, lab string) (facts.Ledger, error) {
@@ -39,5 +47,58 @@ func TestALabsLedgerIsItsOwners(t *testing.T) {
 
 	if rec := get(Services{}, "/api/labs/"+tid(7)+"/facts"); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("no ledger here: %d", rec.Code)
+	}
+}
+
+func TestAnAgentReadsALabsFactsWithWhatAgreesAndWhatContradicts(t *testing.T) {
+	published := time.Date(2021, 6, 1, 0, 0, 0, 0, time.UTC)
+	f := &fakeFacts{found: facts.Found{
+		Ledger:    facts.Ledger{Pages: 3, Digested: 2, Waiting: 1},
+		Matched:   4,
+		ByMeaning: true,
+		Groups: []facts.Group{
+			{Agree: 2, Facts: []facts.LabFact{
+				{Claim: "Camus coined the term in 2011.", Quote: "Камю ввёл термин в 2011 году.", URL: "https://a.dev/", Title: "A", Published: &published},
+				{Claim: "The term dates from 2011.", Quote: "The term dates from 2011.", URL: "https://b.dev/"},
+				{Claim: "Camus coined it in 2011.", Quote: "Камю ввёл термин в 2011 году.", URL: "https://mirror.dev/"},
+			}, Against: []facts.LabFact{{Claim: "The term is from 2010.", Quote: "Coined in 2010.", URL: "https://c.dev/", Title: "C"}}},
+			{Agree: 1, Facts: []facts.LabFact{{Claim: "One page says so.", Quote: "It says so.", URL: "https://a.dev/", Title: "A"}}},
+		},
+	}}
+
+	session, _, err := connect(t, mcpServer(t, Services{Facts: f}), testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, text := call(t, session, "find_facts", map[string]any{"lab": tid(4), "query": "who coined the term", "only": "agreed", "limit": 2}, false)
+	if res.IsError {
+		t.Fatal(text)
+	}
+
+	if f.owner != testUser.ID || f.lab != tid(4) || f.query != (facts.FactQuery{Text: "who coined the term", Only: "agreed", Limit: 2}) {
+		t.Errorf("asked %+v as %s", f.query, f.owner)
+	}
+
+	for _, want := range []string{
+		"2 of the lab's 3 pages digested into facts, 1 waiting. The 2 closest in meaning of 4:",
+		"1. Camus coined the term in 2011. (2 texts agree, on 3 pages)",
+		`   - "Камю ввёл термин в 2011 году." - [A](<https://a.dev/>), published 2021-06-01`,
+		`   - "The term dates from 2011." - [https://b.dev/](<https://b.dev/>)`,
+		"   Contradicted by:\n   - The term is from 2010.\n     \"Coined in 2010.\" - [C](<https://c.dev/>)",
+		"2. One page says so.\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("lacks %q:\n%s", want, text)
+		}
+	}
+
+	if res, text := call(t, session, "find_facts", map[string]any{"lab": tid(4), "only": "everything"}, false); !res.IsError {
+		t.Errorf("an unknown filter taken: %s", text)
+	}
+
+	f.err = labs.ErrNotFound
+	if res, _ := call(t, session, "find_facts", map[string]any{"lab": tid(4)}, false); !res.IsError {
+		t.Error("another user's lab read")
 	}
 }

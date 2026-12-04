@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"time"
+	"web-crawler/internal/embedding"
 	"web-crawler/internal/labs"
 
 	"github.com/jackc/pgx/v5"
@@ -12,16 +13,18 @@ import (
 
 // LabFact is a fact of one of a lab's pages, as the lab shows it.
 type LabFact struct {
-	ID      string `json:"id"`
-	Claim   string `json:"claim"`
-	About   string `json:"about"`
-	Quote   string `json:"quote"`
-	URL     string `json:"url"`
-	Title   string `json:"title"`
-	Ordinal int    `json:"ordinal"`
-	Stale   bool   `json:"stale"`
+	ID    string `json:"id"`
+	Claim string `json:"claim"`
+	About string `json:"about"`
+	Quote string `json:"quote"`
+	URL   string `json:"url"`
+	Title string `json:"title"`
+	// When the page says it was published, if it does.
+	Published *time.Time `json:"published,omitempty"`
+	Ordinal   int        `json:"ordinal"`
+	Stale     bool       `json:"stale"`
 	// Facts of other pages that say the same share a group; Agree is how many
-	// pages its group spans, itself included.
+	// independent texts its group spans, itself included.
 	Group string `json:"group"`
 	Agree int    `json:"agree"`
 	// The facts of the lab that cannot be true along with this one.
@@ -62,14 +65,14 @@ func (s *PostgresStore) Ledger(ctx context.Context, ownerID, labID string) (Ledg
 	}
 
 	const labPages = `
-		SELECT DISTINCT p.url, coalesce(p.title, '') AS title FROM pages p
+		SELECT DISTINCT p.url, coalesce(p.title, '') AS title, p.published_at FROM pages p
 		JOIN source_pages sp ON sp.page_id = p.id
 		JOIN sources s ON s.id = sp.source_id
 		WHERE s.lab_id = $1`
 
 	rows, err := s.pool.Query(ctx, `
 		WITH lp AS (`+labPages+`)
-		SELECT f.id, f.claim, f.about, f.quote, f.url, lp.title, f.ordinal, f.stale_at IS NOT NULL
+		SELECT f.id, f.claim, f.about, f.quote, f.url, lp.title, lp.published_at, f.ordinal, f.stale_at IS NOT NULL
 		FROM facts f JOIN lp ON lp.url = f.url
 		ORDER BY f.stale_at IS NOT NULL, f.url, f.ordinal, f.id
 		LIMIT $2`, labID, maxLabFacts)
@@ -81,7 +84,7 @@ func (s *PostgresStore) Ledger(ctx context.Context, ownerID, labID string) (Ledg
 
 	l.Facts, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (LabFact, error) {
 		var f LabFact
-		err := row.Scan(&f.ID, &f.Claim, &f.About, &f.Quote, &f.URL, &f.Title, &f.Ordinal, &f.Stale)
+		err := row.Scan(&f.ID, &f.Claim, &f.About, &f.Quote, &f.URL, &f.Title, &f.Published, &f.Ordinal, &f.Stale)
 
 		return f, err
 	})
@@ -213,7 +216,8 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 
 // LedgerService gives labs their ledgers.
 type LedgerService struct {
-	store *PostgresStore
+	store    *PostgresStore
+	embedder embedding.Embedder
 }
 
 func NewLedgerService(store *PostgresStore) *LedgerService {

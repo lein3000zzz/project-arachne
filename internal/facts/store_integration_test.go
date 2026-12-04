@@ -11,6 +11,8 @@ import (
 	"web-crawler/internal/copies"
 	"web-crawler/internal/database/dbtest"
 	"web-crawler/internal/labs"
+
+	"go.uber.org/zap"
 )
 
 func TestTheLedgerFollowsAPageThroughItsVersions(t *testing.T) {
@@ -435,5 +437,52 @@ func TestAReprintAgreesWithNothingItPrints(t *testing.T) {
 
 	if read, _ := store.PageFacts(ctx, []string{"https://journal.dev/"}, all); len(read) != 4 || read[3].Agree != 3 {
 		t.Errorf("read %+v", read)
+	}
+}
+
+func TestALabsFactsAreFoundByMeaning(t *testing.T) {
+	pool := dbtest.NewPool(t)
+	store := NewPostgresStore(pool)
+	ctx := context.Background()
+
+	var owner, lab string
+	if err := pool.QueryRow(ctx, `
+		WITH u AS (INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id)
+		INSERT INTO labs (owner_id, name) SELECT id, 'chiefs' FROM u RETURNING owner_id, id`).Scan(&owner, &lab); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		WITH s AS (INSERT INTO sources (lab_id, kind, url, max_depth, max_links) VALUES ($1, 'research', 'https://a.dev/', 1, 1) RETURNING id),
+		p AS (INSERT INTO pages (url, host, status, published_at) VALUES ('https://a.dev/', 'a.dev', 200, '2021-06-01') RETURNING id)
+		INSERT INTO source_pages (source_id, page_id) SELECT s.id, p.id FROM s, p`, lab); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = store.SaveChunk(ctx, "https://a.dev/", "i1", Digested{Ordinal: 0, TextHash: "t", Model: "m", Facts: []Fact{
+		{Claim: "banana prices rose.", Quote: "Bananas cost more."},
+		{Claim: "chiefs compete with the state.", Quote: "Chiefs and the state compete."},
+	}})
+
+	embedder := &wordEmbedder{}
+	relater := NewRelater(zap.NewNop().Sugar(), store, embedder, nil, nil, RelateConfig{EmbedBatch: 10})
+	if err := relater.Embed(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewLedgerService(store).FindsBy(embedder)
+
+	found, err := service.Find(ctx, owner, lab, FactQuery{Text: "chiefs of the state", Limit: 1})
+	if err != nil || !found.ByMeaning || found.Matched != 2 || len(found.Groups) != 1 || found.Groups[0].Facts[0].Quote != "Chiefs and the state compete." ||
+		found.Groups[0].Facts[0].Published == nil || len(found.Facts) != 0 {
+		t.Errorf("found %+v, %v", found, err)
+	}
+
+	if found, _ := NewLedgerService(store).Find(ctx, owner, lab, FactQuery{Text: "bananas cost"}); found.ByMeaning || len(found.Groups) != 1 || found.Groups[0].Facts[0].Claim != "banana prices rose." {
+		t.Errorf("by words: %+v", found)
+	}
+
+	if _, err := service.Find(ctx, "01890000-0000-7000-8000-000000000000", lab, FactQuery{}); !errors.Is(err, labs.ErrNotFound) {
+		t.Errorf("another's lab: %v", err)
 	}
 }

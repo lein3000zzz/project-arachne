@@ -270,7 +270,7 @@ func main() {
 	services.Artifacts = artifactService
 
 	if cfg.Facts.Enabled {
-		services.Facts = facts.NewLedgerService(factStore)
+		services.Facts = facts.NewLedgerService(factStore).FindsBy(embedder)
 	}
 
 	handler := searchapi.NewHandler(logger, services, searchapi.Config{

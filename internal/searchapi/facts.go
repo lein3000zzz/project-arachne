@@ -9,6 +9,7 @@ import (
 // FactService is optional: without it, labs have no ledger.
 type FactService interface {
 	Ledger(ctx context.Context, ownerID, labID string) (facts.Ledger, error)
+	Find(ctx context.Context, ownerID, labID string, q facts.FactQuery) (facts.Found, error)
 }
 
 type factsHandler struct {

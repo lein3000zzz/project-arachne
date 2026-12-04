@@ -27,6 +27,7 @@ const mcpPath = "/mcp"
 
 const mcpInstructions = `arachne answers questions from web pages it has crawled, reviewed and indexed, citing each claim by its source; a claim the cited source does not bear out is marked, never hidden.
 A lab is a topic with its sources: pages and sites the user (or you) added by address, crawled into the index. Answers and searches can be narrowed to labs, and reports are written from a lab's pages alone.
+A lab's pages are digested in the background into facts, each resting on a sentence of its page, and compared across pages: find_facts reads them, with what agrees and what contradicts.
 Researching a lab maps what exists on its topic - papers and web works found by search and by following citations, each judged, the kept ones read into the lab - and estimates how much is still unfound.
 You steer, you never write what a lab knows: add sources by URL, ask, research, request reports. Long work (crawling sources, research, reports) runs in the background: check on it with get_lab, read_map or read_report.`
 
@@ -41,6 +42,7 @@ type mcpTools struct {
 	labs      *labsHandler
 	research  *researchHandler
 	artifacts *artifactsHandler
+	facts     FactService
 }
 
 // Stateless: every call stands alone, so nothing is kept between calls and
@@ -163,6 +165,9 @@ func (t *mcpTools) register(s *mcp.Server) {
 	addTextTool(s, &mcp.Tool{Name: "read_report", Annotations: readOnly("Read a report"),
 		Description: "Read a report or a saved answer as Markdown, with its sources and the claims they do not bear out. While it is being written, says how far it has come."},
 		t.readReport)
+	addTextTool(s, &mcp.Tool{Name: "find_facts", Annotations: readOnly("Find a lab's facts"),
+		Description: "Read what a lab's pages assert, without asking a model: claims each resting on a sentence of its page, quoted word for word, with the page and its date. Facts saying the same on different pages come together, with how many independent texts state them (copies and quotations of one text count once) and the facts in the lab that contradict them. Find by meaning across languages, or list those agreed, contested or copied. Far shorter than reading the pages; quote the sentences, not the claims."},
+		t.findFacts)
 	addTool(s, &mcp.Tool{Name: "save_answer", Annotations: changes("Save an answer to a lab", false),
 		Description: "Keep an answer from ask, as given and checked, in a lab, by the answer id ask returned. Answers are kept for an hour."},
 		t.saveAnswer)
