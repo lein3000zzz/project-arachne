@@ -123,6 +123,9 @@ type Source struct {
 	N     int    `json:"n"`
 	URL   string `json:"url"`
 	Title string `json:"title"`
+	// Set on export, never kept: a page fetched again has new dates.
+	Published *time.Time `json:"published,omitempty"`
+	Fetched   *time.Time `json:"fetched,omitempty"`
 }
 
 type Store interface {
@@ -171,6 +174,7 @@ type Service struct {
 	answers Answers
 	chat    llm.Client
 	cfg     Config
+	dates   Dates
 
 	ctx     context.Context
 	cancel  context.CancelFunc

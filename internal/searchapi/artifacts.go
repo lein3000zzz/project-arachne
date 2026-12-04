@@ -3,6 +3,7 @@ package searchapi
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -23,6 +24,7 @@ type ArtifactService interface {
 	Extend(ctx context.Context, ownerID, artifactID string, planned artifacts.Planned) (artifacts.Artifact, error)
 	List(ctx context.Context, ownerID, labID string) ([]artifacts.Artifact, error)
 	Get(ctx context.Context, ownerID, artifactID string, version int) (artifacts.Artifact, artifacts.Version, []int, error)
+	Export(ctx context.Context, ownerID, artifactID string, version int) (artifacts.Artifact, artifacts.Version, error)
 	Delete(ctx context.Context, ownerID, artifactID string) error
 	SaveAnswer(ctx context.Context, ownerID, labID string, saved artifacts.SavedAnswer) (artifacts.Artifact, error)
 }
@@ -128,6 +130,15 @@ func (h *artifactsHandler) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *artifactsHandler) markdown(w http.ResponseWriter, r *http.Request) {
+	h.export(w, r, "text/markdown; charset=utf-8", "md", func(v artifacts.Version) string { return v.Markdown })
+}
+
+func (h *artifactsHandler) bibtex(w http.ResponseWriter, r *http.Request) {
+	h.export(w, r, "text/x-bibtex; charset=utf-8", "bib", artifacts.BibTeX)
+}
+
+// export sends a version as a file to save.
+func (h *artifactsHandler) export(w http.ResponseWriter, r *http.Request, contentType, extension string, body func(artifacts.Version) string) {
 	version, ok := versionParam(w, r)
 	if !ok {
 		return
@@ -144,7 +155,7 @@ func (h *artifactsHandler) markdown(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), artifactsTimeout)
 	defer cancel()
 
-	a, v, _, err := h.service.Get(ctx, user.ID, id, version)
+	a, v, err := h.service.Export(ctx, user.ID, id, version)
 	if err != nil {
 		status, message := h.failure(err)
 		writeJSON(w, status, errorResponse{Error: message})
@@ -152,9 +163,9 @@ func (h *artifactsHandler) markdown(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="artifact-`+a.ID+`-v`+strconv.Itoa(v.Number)+`.md"`)
-	_, _ = w.Write([]byte(v.Markdown))
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", `attachment; filename="artifact-`+a.ID+`-v`+strconv.Itoa(v.Number)+`.`+extension+`"`)
+	_, _ = io.WriteString(w, body(v))
 }
 
 func (h *artifactsHandler) rebuild(w http.ResponseWriter, r *http.Request) {

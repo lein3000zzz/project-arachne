@@ -153,6 +153,38 @@ function agreeMark(mark, claim) {
 // agreeNote is the same, said in the verdict box.
 const agreeNote = (claim) => (claim.agree > 1 ? el("span", { class: "agree-note" }, `stated by ${claim.agree} pages of your labs`) : null);
 
+// textFragment is the address of a page opened at words quoted from it, as the
+// server writes it into exported Markdown: a long quote by its first and last
+// words, and of a quote with ellipses its longest piece, which alone is sure
+// to be in one place.
+const fragmentWords = 5;
+
+function textFragment(url, quote) {
+  const words = quote.replaceAll("...", "…").split("…").map((piece) => piece.split(/\s+/).filter(Boolean))
+    .reduce((best, piece) => (piece.length > best.length ? piece : best), []);
+  if (!words.length) return "";
+  // All but unreserved characters, as the server escapes them: "-", "," and
+  // "&" mean something inside a text directive.
+  const escape = (list) => encodeURIComponent(list.join(" ")).replace(/[-!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  const directive = words.length > 2 * fragmentWords
+    ? escape(words.slice(0, fragmentWords)) + "," + escape(words.slice(-fragmentWords)) : escape(words);
+  const hash = url.indexOf("#");
+  const fragment = hash < 0 ? "" : url.slice(hash + 1);
+  if (fragment.includes(":~:")) return url + "&text=" + directive;
+  return (hash < 0 ? url : url.slice(0, hash)) + "#" + fragment + ":~:text=" + directive;
+}
+
+// quoteLinks opens each page a checked claim cites at the words that bear it
+// out: the quote is on one of them. An uploaded file has no page to search.
+function quoteLinks(claim, sources) {
+  if (!claim.quote || (claim.verdict !== "supported" && claim.verdict !== "partly")) return null;
+  const pages = [...new Set(claim.cites || [])].map((n) => sources.find((s) => s.n === n)).filter((s) => s && !isUpload(s.url));
+  if (!pages.length) return null;
+  return el("span", {}, pages.map((s, i) => [i ? " · " : null,
+    el("a", { class: "link", href: textFragment(s.url, claim.quote), target: "_blank", rel: "noopener noreferrer", title: s.title || s.url },
+      pages.length > 1 ? `open at the quote in [${s.n}] ↗` : "open at the quote ↗")]));
+}
+
 const verdictMarks = { supported: "✓", partly: "~", unsupported: "✗", unchecked: "?" };
 const verdictNames = {
   supported: "supported by the cited excerpts", partly: "partly supported: some of it is not in the cited excerpts",

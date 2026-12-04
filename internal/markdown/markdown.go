@@ -79,13 +79,7 @@ func Render(text string, o Options) string {
 			continue
 		}
 
-		// A table row's mark goes in its last cell: past the closing pipe, a
-		// table drops it.
-		at := len(strings.TrimRight(p.Text, " \t\n"))
-		if strings.HasSuffix(p.Text[:at], "|") {
-			at = len(strings.TrimRight(p.Text[:at-1], " \t"))
-		}
-
+		at := MarkAt(p.Text)
 		fmt.Fprintf(&b, "%s%s%d-%d%s%s", p.Text[:at], markOpen, o.Section, p.Claim, markClose, p.Text[at:])
 	}
 
@@ -122,6 +116,18 @@ func Render(text string, o Options) string {
 		return fmt.Sprintf(`<button type="button" class="mark %s" data-claim="%s-%s" aria-label="%s">%s</button>`,
 			label, ids[1], ids[2], label, verdictMarks[verdict])
 	})
+}
+
+// MarkAt is where whatever follows a claim goes in its part of the text: after
+// its words, and in a table row inside the last cell - past the closing pipe,
+// a table drops it.
+func MarkAt(part string) int {
+	at := len(strings.TrimRight(part, " \t\n"))
+	if strings.HasSuffix(part[:at], "|") {
+		at = len(strings.TrimRight(part[:at-1], " \t"))
+	}
+
+	return at
 }
 
 type codeRenderer struct{}

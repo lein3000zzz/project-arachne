@@ -48,6 +48,7 @@
       <div class="buttons" id="actions">
         <button type="button" class="action small" id="rebuild" hidden>Rebuild</button>
         <a class="action small" id="download" href="#">Download .md</a>
+        <a class="action small" id="bibtex" href="#">BibTeX</a>
         <label class="control-label" id="versionPick" hidden>Version <select id="version"></select></label>
         <button type="button" class="action small danger" id="deleteArtifact">Delete</button>
       </div>
@@ -146,6 +147,8 @@ function render(data) {
   $("rebuild").hidden = a.kind !== "report";
   $("rebuild").disabled = v.status === "running";
   $("download").href = `/api/artifacts/${artifactID}/markdown?version=${v.number}`;
+  $("bibtex").href = `/api/artifacts/${artifactID}/bibtex?version=${v.number}`;
+  $("bibtex").hidden = !(v.sources || []).length;
   $("versionPick").hidden = versions.length < 2;
   $("version").replaceChildren(...versions.slice().reverse().map((n) => el("option", { value: String(n), selected: n === v.number }, "v" + n)));
   shownVersion = v.number;
@@ -220,6 +223,7 @@ function showClaim(id, mark) {
     agreeNote(c),
     el("span", {}, c.text),
     c.quote ? el("q", {}, c.quote) : null,
+    quoteLinks(c, sources),
     c.note ? el("span", { class: "note" }, c.note) : null,
     driftLine(drifted.get(id)),
   ].filter(Boolean));

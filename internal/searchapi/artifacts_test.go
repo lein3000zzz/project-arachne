@@ -3,6 +3,7 @@ package searchapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,13 +54,25 @@ func (f *fakeArtifacts) Build(_ context.Context, owner, lab, _ string, o artifac
 	return artifacts.Artifact{ID: tid(9), LabID: lab, Title: o.Title}, f.err
 }
 
-func (f *fakeArtifacts) Get(_ context.Context, owner, id string, version int) (artifacts.Artifact, artifacts.Version, []int, error) {
-	f.owner = owner
-	v := artifacts.Version{Number: 2, Status: artifacts.StatusDone, Markdown: "# T\n",
+func fakeVersion() artifacts.Version {
+	return artifacts.Version{Number: 2, Status: artifacts.StatusDone, Markdown: "# T\n",
 		Sections: []artifacts.Section{{Heading: "A", State: artifacts.StateDone, Text: "Text [1]."}},
 		Sources:  []artifacts.Source{{N: 1, URL: "https://go.dev/", Title: "Go"}}}
+}
 
-	return artifacts.Artifact{ID: id, Title: "T"}, v, []int{1, 2}, f.err
+func (f *fakeArtifacts) Get(_ context.Context, owner, id string, version int) (artifacts.Artifact, artifacts.Version, []int, error) {
+	f.owner = owner
+	return artifacts.Artifact{ID: id, Title: "T"}, fakeVersion(), []int{1, 2}, f.err
+}
+
+func (f *fakeArtifacts) Export(_ context.Context, owner, id string, version int) (artifacts.Artifact, artifacts.Version, error) {
+	f.owner = owner
+	v := fakeVersion()
+	published, fetched := time.Date(2009, 11, 10, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	v.Sources[0].Published, v.Sources[0].Fetched = &published, &fetched
+	v.Sources = append(v.Sources, artifacts.Source{N: 2, URL: "https://uploads.arachne.invalid/" + strings.Repeat("ab", 20), Title: "notes.md"})
+
+	return artifacts.Artifact{ID: id, Title: "T"}, v, f.err
 }
 
 func (f *fakeArtifacts) SaveAnswer(_ context.Context, owner, lab string, saved artifacts.SavedAnswer) (artifacts.Artifact, error) {
@@ -75,6 +88,7 @@ func serveArtifacts(service ArtifactService, recent *recentAnswers, method, targ
 	mux.HandleFunc("POST /api/labs/{id}/artifacts/answers", h.saveAnswer)
 	mux.HandleFunc("GET /api/artifacts/{id}", h.get)
 	mux.HandleFunc("GET /api/artifacts/{id}/markdown", h.markdown)
+	mux.HandleFunc("GET /api/artifacts/{id}/bibtex", h.bibtex)
 	mux.HandleFunc("POST /api/artifacts/{id}/sections/plan", h.draftSection)
 	mux.HandleFunc("POST /api/artifacts/{id}/sections", h.extend)
 	mux.HandleFunc("POST /api/artifacts/{id}/sections/{section}/rewrite", h.rewrite)
@@ -130,6 +144,47 @@ func TestAnArtifactComesRendered(t *testing.T) {
 
 	if rec := serveArtifacts(&fakeArtifacts{}, nil, http.MethodGet, "/api/artifacts/"+tid(7)+"?version=0", ""); rec.Code != http.StatusBadRequest {
 		t.Errorf("version 0: %d", rec.Code)
+	}
+}
+
+func TestAReportsSourcesComeAsBibTeX(t *testing.T) {
+	service := &fakeArtifacts{}
+
+	rec := serveArtifacts(service, nil, http.MethodGet, "/api/artifacts/"+tid(7)+"/bibtex?version=2", "")
+	if rec.Code != http.StatusOK || service.owner != testUser.ID || rec.Header().Get("Content-Type") != "text/x-bibtex; charset=utf-8" ||
+		!strings.Contains(rec.Header().Get("Content-Disposition"), `filename="artifact-`+tid(7)+`-v2.bib"`) {
+		t.Fatalf("bibtex: %d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+
+	for _, want := range []string{
+		"@online{go2009go,\n  title = {Go},\n  url = {https://go.dev/},\n  urldate = {2026-11-30},\n  year = {2009},\n  date = {2009-11-10},\n}\n",
+		"@online{uploadnotesmd,\n  title = {notes.md},\n  note = {uploaded file},\n}\n",
+	} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, rec.Body)
+		}
+	}
+
+	for target, want := range map[string]int{
+		"/api/artifacts/" + tid(7) + "/bibtex?version=0": http.StatusBadRequest,
+		"/api/artifacts/not-an-id/bibtex":                http.StatusNotFound,
+	} {
+		if rec := serveArtifacts(service, nil, http.MethodGet, target, ""); rec.Code != want {
+			t.Errorf("%s: %d, want %d", target, rec.Code, want)
+		}
+	}
+
+	for err, want := range map[error]int{artifacts.ErrNotFound: http.StatusNotFound, errors.New("down"): http.StatusInternalServerError} {
+		for _, format := range []string{"bibtex", "markdown"} {
+			if rec := serveArtifacts(&fakeArtifacts{err: err}, nil, http.MethodGet, "/api/artifacts/"+tid(7)+"/"+format, ""); rec.Code != want ||
+				rec.Header().Get("Content-Disposition") != "" {
+				t.Errorf("%s, %v: %d %v", format, err, rec.Code, rec.Header())
+			}
+		}
+	}
+
+	if rec := serveArtifacts(nil, nil, http.MethodGet, "/api/artifacts/"+tid(7)+"/bibtex", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("without artifacts: %d", rec.Code)
 	}
 }
 

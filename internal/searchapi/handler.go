@@ -137,6 +137,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/labs/{id}/artifacts/answers", signIn.api(artifactsAPI.saveAnswer))
 	mux.Handle("GET /api/artifacts/{id}", signIn.api(artifactsAPI.get))
 	mux.Handle("GET /api/artifacts/{id}/markdown", signIn.api(artifactsAPI.markdown))
+	mux.Handle("GET /api/artifacts/{id}/bibtex", signIn.api(artifactsAPI.bibtex))
 	mux.Handle("POST /api/artifacts/{id}/rebuild", signIn.api(artifactsAPI.rebuild))
 	mux.Handle("POST /api/artifacts/{id}/sections/plan", signIn.api(artifactsAPI.draftSection))
 	mux.Handle("POST /api/artifacts/{id}/sections", signIn.api(artifactsAPI.extend))

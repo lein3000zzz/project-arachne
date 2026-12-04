@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Dates reads when pages say they were published.
+// Dates reads when pages were fetched, and when they say they were published.
 type Dates struct {
 	pool *pgxpool.Pool
 }
@@ -18,7 +18,16 @@ func NewDates(pool *pgxpool.Pool) *Dates {
 
 // Published is the publication date of those of the pages that give one.
 func (d *Dates) Published(ctx context.Context, urls []string) (map[string]time.Time, error) {
-	rows, err := d.pool.Query(ctx, `SELECT url, published_at FROM pages WHERE url = ANY($1) AND published_at IS NOT NULL`, urls)
+	return d.read(ctx, `SELECT url, published_at FROM pages WHERE url = ANY($1) AND published_at IS NOT NULL`, urls)
+}
+
+// Fetched is when those of the pages that were fetched were fetched last.
+func (d *Dates) Fetched(ctx context.Context, urls []string) (map[string]time.Time, error) {
+	return d.read(ctx, `SELECT url, fetched_at FROM pages WHERE url = ANY($1) AND fetched_at IS NOT NULL`, urls)
+}
+
+func (d *Dates) read(ctx context.Context, query string, urls []string) (map[string]time.Time, error) {
+	rows, err := d.pool.Query(ctx, query, urls)
 	if err != nil {
 		return nil, err
 	}

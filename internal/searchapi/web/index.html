@@ -418,7 +418,7 @@ function showCoverage(fits) {
 }
 
 // ---- the check: each sentence that cites sources, against what it cites ----
-let checked = [];
+let checked = [], cited = [];
 
 function markClaim(i, claim) {
   checked[i] = claim;
@@ -461,6 +461,7 @@ function showClaim(i, mark) {
     el("span", {}, c.text),
     c.quote ? el("q", {}, c.quote) : null,
     c.quote && c.cites.length ? " " + c.cites.map((n) => "[" + n + "]").join("") : null,
+    quoteLinks(c, cited),
     c.note ? el("span", { class: "note" }, c.note) : null,
   ].filter(Boolean));
 }
@@ -572,6 +573,7 @@ function searchAndAnswer(q, web) {
   $("claimInfo").hidden = true;
   offerSave(null);
   checked = [];
+  cited = [];
   $("read").replaceChildren();
   $("webOffer").hidden = true;
   $("webBox").hidden = true;
@@ -617,7 +619,7 @@ function searchAndAnswer(q, web) {
 
   stream.addEventListener("sources", (e) => {
     const list = JSON.parse(e.data) || [];
-    sources = list;
+    sources = cited = list;
     count = list.length;
     if (!count) return;
     $("answerBox").hidden = false;
