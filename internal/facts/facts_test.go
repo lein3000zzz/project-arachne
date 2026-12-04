@@ -68,6 +68,10 @@ func TestAPassageSplitsIntoSentencesAFactCanRestOn(t *testing.T) {
 		t.Errorf("line-break hyphens: %q", got)
 	}
 
+	if got := Sentences("Что такое «Великое замещение»\n\n«Великое замещение» — это теория заговора. Её придумал Рено Камю."); len(got) != 3 || got[0] != "Что такое «Великое замещение»" {
+		t.Errorf("a heading ran into the next sentence: %q", got)
+	}
+
 	long := strings.Repeat("word ", 60) + "and, " + strings.Repeat("more ", 60) + "end."
 	for _, s := range Sentences(long) {
 		if len([]rune(s)) > maxSentenceRunes {

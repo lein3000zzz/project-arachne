@@ -20,8 +20,20 @@ const (
 // toward splitting: a claim may cite several in a row, but cannot cite half
 // of one.
 func Sentences(passage string) []string {
-	text := Normalize(passage)
+	var out []string
 
+	// A blank line ends a paragraph, and a heading with it: without this a
+	// heading with no full stop would run into the sentence after it.
+	for _, paragraph := range paragraphBreak.Split(passage, -1) {
+		out = append(out, tidy(sentencesOf(Normalize(paragraph)))...)
+	}
+
+	return out
+}
+
+var paragraphBreak = regexp.MustCompile(`\n[ \t]*\n`)
+
+func sentencesOf(text string) []string {
 	var out []string
 
 	start := 0
@@ -53,7 +65,7 @@ func Sentences(passage string) []string {
 		out = append(out, text[start:])
 	}
 
-	return tidy(out)
+	return out
 }
 
 func tidy(parts []string) []string {
