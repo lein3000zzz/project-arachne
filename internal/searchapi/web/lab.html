@@ -416,17 +416,22 @@ function factSource(f) {
 function groupItem(g) {
   const f = g.facts[0], others = g.facts.slice(1);
   const open = openGroups.has(f.id);
-  const toggle = el("button", { type: "button", class: "agree", "aria-expanded": String(open),
+  const onPages = g.onPages;
+  const label = g.pages > 1
+    ? (onPages > g.pages ? `${g.pages} texts agree · on ${onPages} pages` : `${g.pages} pages agree`)
+    : `one text on ${onPages} pages`;
+  const toggle = el("button", { type: "button", class: "agree" + (g.pages > 1 ? "" : " copy"), "aria-expanded": String(open),
+    title: g.pages > 1 ? "" : "The same sentences on several pages: a reprint or a quotation, counted once",
     onclick: () => { open ? openGroups.delete(f.id) : openGroups.add(f.id); factList.redraw(); } },
-    `${g.pages} pages agree`);
+    label);
   return el("li", { class: "fact" + (f.stale ? " stale" : "") + (g.against.length ? " contested" : "") },
     el("p", { class: "fact-claim" }, f.claim,
-      g.pages > 1 ? toggle : null,
+      onPages > 1 ? toggle : null,
       g.against.length ? el("span", { class: "tag bad" }, "contested") : null,
       f.stale ? el("span", { class: "tag", title: "A later version of the page no longer has these sentences" }, "page changed") : null),
     el("blockquote", { class: "fact-quote" }, f.quote),
     factSource(f),
-    open ? el("ul", { class: "fact-others" }, others.map((o) => el("li", {},
+    open ? el("ul", { class: "fact-others" + (g.pages > 1 ? "" : " copy") }, others.map((o) => el("li", {},
       el("p", { class: "fact-claim" }, o.claim), el("blockquote", { class: "fact-quote" }, o.quote), factSource(o)))) : null,
     g.against.length ? el("ul", { class: "fact-against" }, g.against.map((o) => el("li", {},
       el("p", { class: "fact-claim" }, el("span", { class: "note" }, "but "), o.claim),
@@ -442,6 +447,9 @@ function groupsOfFacts(facts) {
     groups.set(f.group, g);
   }
   for (const g of groups.values()) {
+    // Agreement counts texts: a reprint, or a page quoting another, is on
+    // more pages than it is texts, and is shown as such rather than hidden.
+    g.onPages = new Set(g.facts.map((f) => f.url)).size;
     const mine = new Set(g.facts.map((f) => f.id));
     const seen = new Set();
     for (const f of g.facts) for (const id of f.contested || []) {
@@ -456,6 +464,7 @@ const factList = listView({
     ["live", "current", (g) => !g.facts[0].stale],
     ["agreed", "agreed by 2+", (g) => g.pages > 1],
     ["contested", "contested", (g) => g.against.length > 0],
+    ["copied", "one text, several pages", (g) => g.onPages > g.pages],
     ["stale", "changed since", (g) => g.facts[0].stale],
     ["all", "all", () => true],
   ],

@@ -790,6 +790,9 @@ body.asked #search .hero .base-stats { display: none; }
   border: 1px solid var(--ok); color: var(--ok); background: none; border-radius: 999px; padding: 0 0.5rem; cursor: pointer;
 }
 .agree[aria-expanded="true"] { background: var(--ok); color: var(--bg); }
+.agree.copy { border-color: var(--muted); color: var(--muted); }
+.agree.copy[aria-expanded="true"] { background: var(--muted); color: var(--bg); }
+.fact-others.copy { border-left-color: var(--muted); }
 .fact-others, .fact-against { list-style: none; margin: 0.6rem 0 0; padding: 0 0 0 0.9rem; display: grid; gap: 0.6rem; }
 .fact-others { border-left: 2px solid var(--ok); }
 .fact-against { border-left: 2px solid var(--bad); }
