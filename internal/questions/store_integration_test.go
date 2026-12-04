@@ -24,13 +24,15 @@ func TestALabsGapsAreTheQuestionsItLastFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = store.Asked(ctx, []string{a, b}, "  who coined   the term? ", GapWidened)
+	if err := store.Asked(ctx, []string{a, b, a}, "  who coined   the term? ", GapWidened); err != nil {
+		t.Fatalf("a lab named twice: %v", err)
+	}
 	_ = store.Asked(ctx, []string{a}, "when was it built?", GapWeak)
 	_ = store.Asked(ctx, []string{a}, "what is it?", "")
 	_ = store.Asked(ctx, []string{a}, strings.Repeat("long ", 200), GapNothing)
 
 	gaps, err := store.Gaps(ctx, owner, a)
-	if err != nil || len(gaps) != 3 || gaps[2].Question != "who coined the term?" || gaps[2].Gap != GapWidened || len([]rune(gaps[0].Question)) != maxQuestionRunes {
+	if err != nil || len(gaps) != 3 || gaps[2].Question != "who coined the term?" || gaps[2].Gap != GapWidened || len([]rune(gaps[0].Question)) != maxQuestionRunes-1 {
 		t.Fatalf("gaps %+v, %v", gaps, err)
 	}
 

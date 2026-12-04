@@ -6,6 +6,7 @@ package questions
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"web-crawler/internal/answer"
@@ -74,6 +75,9 @@ func (s *Store) Asked(ctx context.Context, labIDs []string, question, gap string
 		return nil
 	}
 
+	// One lab named twice would make the insert fail for every lab.
+	labIDs = slices.Compact(slices.Sorted(slices.Values(labIDs)))
+
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO lab_questions (lab_id, question, gap)
 		SELECT unnest($1::uuid[]), $2, $3
@@ -127,7 +131,9 @@ func (s *Store) owned(ctx context.Context, ownerID, labID string) error {
 func normalize(question string) string {
 	q := strings.Join(strings.Fields(question), " ")
 	if r := []rune(q); len(r) > maxQuestionRunes {
-		q = string(r[:maxQuestionRunes])
+		// Trimmed again: a cut at a space would make a key the next
+		// normalising, of the key sent back to dismiss it, no longer matches.
+		q = strings.TrimSpace(string(r[:maxQuestionRunes]))
 	}
 
 	return q

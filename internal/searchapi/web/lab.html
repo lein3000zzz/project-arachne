@@ -576,9 +576,11 @@ function renderQuality() {
 // Kept in the browser: the lab is read again on its own, and what it says
 // moves between visits.
 const seenKey = "seen:" + labID;
-const lastSeen = localStorage.getItem(seenKey);
-localStorage.setItem(seenKey, new Date().toISOString());
-let changes = null;
+let lastSeen = null, changes = null;
+try {
+  lastSeen = localStorage.getItem(seenKey);
+  localStorage.setItem(seenKey, new Date().toISOString());
+} catch (_) {}
 
 async function loadChanges() {
   if (!lastSeen) return;

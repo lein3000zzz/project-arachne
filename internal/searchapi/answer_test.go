@@ -326,6 +326,7 @@ func TestWhatALabCouldNotAnswerIsKeptAsItsGap(t *testing.T) {
 
 	do(http.MethodGet, "/answer?q=how+do+goroutines+talk&note=0&labs="+tid(3), "")
 	do(http.MethodGet, "/answer?q=no+labs+asked", "")
+	do(http.MethodGet, "/answer?q=answered+by+two+labs&note=0&labs="+tid(3)+","+tid(4), "")
 
 	answerer.err = answer.ErrNoSources
 	do(http.MethodGet, "/answer/stream?q=nothing+on+it&labs="+tid(3), "")

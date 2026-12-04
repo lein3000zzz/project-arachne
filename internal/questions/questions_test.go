@@ -2,6 +2,7 @@ package questions
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"web-crawler/internal/answer"
 )
@@ -28,5 +29,12 @@ func TestAnAnswerFallsShortOfTheLabForAReason(t *testing.T) {
 		if gap, ok := GapOf(c.res, c.err); gap != c.gap || ok != c.ok {
 			t.Errorf("%s: %q %v", c.name, gap, ok)
 		}
+	}
+}
+
+func TestAQuestionNormalisesToItself(t *testing.T) {
+	long := strings.Repeat("a", maxQuestionRunes-1) + " and more"
+	if once := normalize(long); normalize(once) != once || strings.HasSuffix(once, " ") {
+		t.Errorf("normalised %q, again %q", once, normalize(once))
 	}
 }

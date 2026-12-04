@@ -218,8 +218,10 @@ func (h *answerHandler) askedOf(ctx context.Context, labIDs []string, req answer
 		return
 	}
 
+	// Answered with the web's help, or several labs' together, it says nothing
+	// of whether each lab could answer alone: no gap is cleared.
 	gap, ok := questions.GapOf(res, err)
-	if !ok {
+	if !ok || (gap == "" && (req.Fresh || len(labIDs) > 1)) {
 		return
 	}
 
