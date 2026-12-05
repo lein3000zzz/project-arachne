@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"web-crawler/internal/copies"
 	"web-crawler/internal/llm"
 
@@ -18,11 +19,12 @@ type memRelate struct {
 	links  map[[2]string]string
 	states map[string]string
 	uptos  map[string]string
+	added  map[string]time.Time
 	loads  int
 }
 
-func (m *memRelate) LabState(_ context.Context, lab string) (string, string, error) {
-	return m.uptos[lab], "words/plain", nil
+func (m *memRelate) LabState(_ context.Context, lab string) (string, time.Time, string, error) {
+	return m.uptos[lab], m.added[lab], "words/plain", nil
 }
 
 func (m *memRelate) Unembedded(_ context.Context, _ string, limit int) ([]Claim, error) {
@@ -84,14 +86,14 @@ func (m *memRelate) SaveLink(_ context.Context, a, b, relation string, _ float64
 	return nil
 }
 
-func (m *memRelate) SetLabState(_ context.Context, lab, signature, upto, _ string) error {
+func (m *memRelate) SetLabState(_ context.Context, lab, signature, upto string, added time.Time, _ string) error {
 	m.states[lab] = signature
 
 	if m.uptos == nil {
-		m.uptos = map[string]string{}
+		m.uptos, m.added = map[string]string{}, map[string]time.Time{}
 	}
 
-	m.uptos[lab] = upto
+	m.uptos[lab], m.added[lab] = upto, added
 
 	return nil
 }
@@ -331,5 +333,65 @@ func TestOneSentenceOnTwoPagesIsTheSameClaimWithoutAskingTheModel(t *testing.T) 
 
 	if len(j.asked) != 4 {
 		t.Errorf("%d questions, want 4: two pairs asked both ways, the quoted one not at all", len(j.asked))
+	}
+}
+
+func TestAContradictionQuotingTheOthersSentenceInsideItsOwnIsAskedAbout(t *testing.T) {
+	store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "chiefs met the governor in 1911", Quote: "Chiefs met the governor in 1911 at the old fort by the river."},
+		{ID: "2", URL: "b", Text: "chiefs never met the governor in 1911",
+			Quote: "Several write-ups say chiefs met the governor in 1911 at the old fort by the river. The archive shows they never did."},
+	}}
+	j := &judge{}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, j, noSketches{}, RelateConfig{Shortlist: 0.7})
+
+	_ = r.Embed(context.Background())
+	if err := r.Relate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(j.asked) != 2 || store.links[key("1", "2")] != Contradict {
+		t.Errorf("asked %d, link %q: a quote held inside a longer one was taken for the same sentence", len(j.asked), store.links[key("1", "2")])
+	}
+}
+
+func TestClaimsQuotingOneSentenceWithOtherNumbersAreAskedAbout(t *testing.T) {
+	quote := "Chiefs met the governor in 1911, and again in 1927 at the old fort."
+	store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "chiefs first met the governor in 1911", Quote: quote},
+		{ID: "2", URL: "b", Text: "chiefs first met the governor in 1927", Quote: quote},
+	}}
+	j := &judge{}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, j, noSketches{}, RelateConfig{Shortlist: 0.7})
+
+	_ = r.Embed(context.Background())
+	if err := r.Relate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(j.asked) != 2 || store.links[key("1", "2")] == Same {
+		t.Errorf("asked %d, link %q: claims a date apart were taken for one", len(j.asked), store.links[key("1", "2")])
+	}
+}
+
+func TestAFactWhosePageJoinedTheLabSinceItWasRelatedIsComparedThoughItsIDIsOld(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "2", URL: "b", Text: "chiefs compete with the state", Added: day},
+	}}
+	j := &judge{}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, j, noSketches{}, RelateConfig{Shortlist: 0.7})
+	ctx := context.Background()
+
+	_ = r.Embed(ctx)
+	if err := r.Relate(ctx); err != nil || store.uptos["lab"] != "2" || !store.added["lab"].Equal(day) {
+		t.Fatalf("%v, state %v %v", err, store.uptos, store.added)
+	}
+
+	store.claims = append(store.claims, Claim{ID: "1", URL: "a", Text: "chiefs never compete with the state", Added: day.Add(time.Hour)})
+	_ = r.Embed(ctx)
+
+	if err := r.Relate(ctx); err != nil || store.links[key("1", "2")] != Contradict || !store.added["lab"].Equal(day.Add(time.Hour)) {
+		t.Errorf("%v, links %v, added %v: a page that joined late was not compared", err, store.links, store.added["lab"])
 	}
 }

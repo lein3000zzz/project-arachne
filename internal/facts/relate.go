@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"web-crawler/internal/copies"
 	"web-crawler/internal/embedding"
 	"web-crawler/internal/llm"
@@ -33,9 +34,13 @@ const embedFlavour = "plain"
 
 func embedKey(e embedding.Embedder) string { return e.Model() + "/" + embedFlavour }
 
-// Pairs this close whose quotes are the same words are one sentence read twice
-// - a reprint, a quotation: the same claim, without asking the model.
+// Pairs this close that are one sentence read twice - a reprint, a quotation -
+// are the same claim, without asking the model.
 const quotedSame = 0.9
+
+// Quotes alike in words are one sentence only at about one length: a sentence
+// inside a longer quote may be there to be denied.
+const quoteLength = 0.8
 
 const relatePrompt = `You compare two statements taken from different sources.
 
@@ -57,13 +62,16 @@ type RelateStore interface {
 	// LabsToRelate is the labs whose live embedded facts changed since every
 	// pair of them worth asking about was asked, each with how they stand now.
 	LabsToRelate(ctx context.Context, model string) (map[string]string, error)
+	// LabClaims is the lab's live facts embedded by model, each with when
+	// its page was added to the lab.
 	LabClaims(ctx context.Context, labID, model string) ([]Claim, error)
 	Compared(ctx context.Context, ids []string) (map[[2]string]bool, error)
 	SaveLink(ctx context.Context, a, b, relation string, similarity float64, model string) error
-	// LabState is how far relating got: every pair with a fact up to upto
-	// was asked about, with facts embedded by model.
-	LabState(ctx context.Context, labID string) (upto, model string, err error)
-	SetLabState(ctx context.Context, labID, signature, upto, model string) error
+	// LabState is how far relating got: every pair with a fact up to upto,
+	// or of a page added to the lab by added, was asked about, with facts
+	// embedded by model.
+	LabState(ctx context.Context, labID string) (upto string, added time.Time, model string, err error)
+	SetLabState(ctx context.Context, labID, signature, upto string, added time.Time, model string) error
 }
 
 // Sketches gives pages' MinHash sketches, to tell copies of one text apart.
@@ -78,6 +86,8 @@ type Claim struct {
 	Text   string
 	Quote  string
 	Vector []float32
+	// When the fact's page was added to the lab.
+	Added time.Time
 }
 
 type RelateConfig struct {
@@ -108,8 +118,10 @@ type Relater struct {
 type labWork struct {
 	signature string
 	model     string
-	// The newest fact the queue was built from.
+	// The newest fact the queue was built from, and the latest any of their
+	// pages was added to the lab.
 	upto  string
+	added time.Time
 	queue []pair
 }
 
@@ -175,7 +187,7 @@ func (r *Relater) Relate(ctx context.Context) error {
 			w := r.work[lab]
 			delete(r.work, lab)
 
-			if err := r.store.SetLabState(ctx, lab, signature, w.upto, w.model); err != nil {
+			if err := r.store.SetLabState(ctx, lab, signature, w.upto, w.added, w.model); err != nil {
 				return err
 			}
 		}
@@ -206,16 +218,16 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 
 	w := r.work[lab]
 	if w == nil || w.model != model {
-		upto, was, err := r.store.LabState(ctx, lab)
+		upto, added, was, err := r.store.LabState(ctx, lab)
 		if err != nil {
 			return false, 0, err
 		}
 
 		if was != model {
-			upto = ""
+			upto, added = "", time.Time{}
 		}
 
-		w = &labWork{model: model, upto: upto}
+		w = &labWork{model: model, upto: upto, added: added}
 		r.work[lab] = w
 	}
 
@@ -260,8 +272,8 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 	return true, asked, nil
 }
 
-// findPairs adds to the lab's queue the pairs between its facts newer than
-// w.upto and all its facts: of different pages, not copies of one text, not
+// findPairs adds to the lab's queue the pairs between its facts new to it
+// and all its facts: of different pages, not copies of one text, not
 // compared yet, and close enough to be worth asking about. Closest first.
 func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 	claims, err := r.store.LabClaims(ctx, lab, w.model)
@@ -269,20 +281,24 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 		return err
 	}
 
+	upto, added := w.upto, w.added
+	// A page digested for another lab first brings its facts in with old ids.
+	fresh := func(c Claim) bool { return c.ID > upto || c.Added.After(added) }
+
 	var (
-		fresh, ids, urls []string
-		newest           = w.upto
+		ids, urls []string
+		anyFresh  bool
+		newest    = upto
+		latest    = added
 	)
 
 	for _, c := range claims {
 		ids = append(ids, c.ID)
+		anyFresh = anyFresh || fresh(c)
+		newest = max(newest, c.ID)
 
-		if c.ID > w.upto {
-			fresh = append(fresh, c.ID)
-		}
-
-		if c.ID > newest {
-			newest = c.ID
+		if c.Added.After(latest) {
+			latest = c.Added
 		}
 
 		if !slices.Contains(urls, c.URL) {
@@ -290,7 +306,7 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 		}
 	}
 
-	if len(fresh) == 0 {
+	if !anyFresh {
 		return nil
 	}
 
@@ -310,13 +326,13 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 	}
 
 	for _, a := range claims {
-		if a.ID <= w.upto {
+		if !fresh(a) {
 			continue
 		}
 
 		for _, b := range claims {
 			// A pair of new facts is looked at once, from its newer side.
-			if a.URL == b.URL || (b.ID > w.upto && b.ID >= a.ID) {
+			if a.URL == b.URL || (fresh(b) && b.ID >= a.ID) {
 				continue
 			}
 
@@ -337,14 +353,42 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 			}
 
 			queued[k] = true
-			w.queue = append(w.queue, pair{a, b, s, s >= quotedSame && copies.SameWords(a.Quote, b.Quote)})
+			w.queue = append(w.queue, pair{a, b, s, s >= quotedSame && oneSentence(a, b)})
 		}
 	}
 
 	slices.SortStableFunc(w.queue, func(x, y pair) int { return cmp.Compare(y.similarity, x.similarity) })
-	w.upto = newest
+	w.upto, w.added = newest, latest
 
 	return nil
+}
+
+// oneSentence says whether two claims quote one sentence: the same words at
+// about one length, and the same numbers in the claims. SameWords alone passes
+// a sentence inside a longer quote, and the embedder scores claims a date
+// apart all but alike.
+func oneSentence(a, b Claim) bool {
+	na, nb := len(strings.Fields(a.Quote)), len(strings.Fields(b.Quote))
+
+	return copies.SameWords(a.Quote, b.Quote) && float64(min(na, nb)) >= quoteLength*float64(max(na, nb)) &&
+		slices.Equal(numbers(a.Text), numbers(b.Text))
+}
+
+// numbers is the text's words holding a digit - dates, versions, counts -
+// sorted, each once.
+func numbers(text string) []string {
+	var out []string
+
+	for _, w := range strings.Fields(strings.ToLower(text)) {
+		w = strings.TrimFunc(w, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+		if strings.ContainsFunc(w, unicode.IsDigit) {
+			out = append(out, w)
+		}
+	}
+
+	slices.Sort(out)
+
+	return slices.Compact(out)
 }
 
 // judge asks both ways round: the pair is the same only when both say so, and

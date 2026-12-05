@@ -3,18 +3,21 @@ package facts
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// labFactIDs is each lab's live facts embedded by the model given, by id:
+// labFactIDs is each lab's live facts embedded by the model given, by id, with
+// when their page was first added to the lab among the sources holding it now:
 // cheap to count, never reading an embedding.
 const labFactIDs = `
-	SELECT DISTINCT s.lab_id, f.id FROM facts f
+	SELECT s.lab_id, f.id, min(sp.added_at) AS added_at FROM facts f
 	JOIN pages p ON p.url = f.url
 	JOIN source_pages sp ON sp.page_id = p.id
 	JOIN sources s ON s.id = sp.source_id
-	WHERE f.stale_at IS NULL AND f.embed_model = $1 AND f.embedding IS NOT NULL`
+	WHERE f.stale_at IS NULL AND f.embed_model = $1 AND f.embedding IS NOT NULL
+	GROUP BY s.lab_id, f.id`
 
 func (s *PostgresStore) Unembedded(ctx context.Context, model string, limit int) ([]Claim, error) {
 	rows, err := s.pool.Query(ctx, `
@@ -69,8 +72,9 @@ func (s *PostgresStore) LabsToRelate(ctx context.Context, model string) (map[str
 
 func (s *PostgresStore) LabClaims(ctx context.Context, labID, model string) ([]Claim, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT f.id, f.url, f.claim, f.quote, f.embedding FROM facts f
-		WHERE f.id IN (SELECT id FROM (`+labFactIDs+`) lf WHERE lab_id = $2)
+		SELECT f.id, f.url, f.claim, f.quote, f.embedding, lf.added_at FROM facts f
+		JOIN (`+labFactIDs+`) lf ON lf.id = f.id
+		WHERE lf.lab_id = $2
 		ORDER BY f.id`, model, labID)
 	if err != nil {
 		return nil, err
@@ -78,21 +82,24 @@ func (s *PostgresStore) LabClaims(ctx context.Context, labID, model string) ([]C
 
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Claim, error) {
 		var c Claim
-		err := row.Scan(&c.ID, &c.URL, &c.Text, &c.Quote, &c.Vector)
+		err := row.Scan(&c.ID, &c.URL, &c.Text, &c.Quote, &c.Vector, &c.Added)
 
 		return c, err
 	})
 }
 
 // LabState is how far relating the lab's facts got, by the embedder named:
-// every pair with a fact up to upto has been asked about.
-func (s *PostgresStore) LabState(ctx context.Context, labID string) (upto, model string, err error) {
-	err = s.pool.QueryRow(ctx, `SELECT related_upto, embed_model FROM fact_lab_state WHERE lab_id = $1`, labID).Scan(&upto, &model)
+// every pair with a fact up to upto, or of a page added to the lab by added,
+// has been asked about. related_at keeps the latest page added that relating
+// saw, not the clock when it ended: a page added while pairs were asked
+// would fall behind that.
+func (s *PostgresStore) LabState(ctx context.Context, labID string) (upto string, added time.Time, model string, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT related_upto, related_at, embed_model FROM fact_lab_state WHERE lab_id = $1`, labID).Scan(&upto, &added, &model)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", nil
+		return "", time.Time{}, "", nil
 	}
 
-	return upto, model, err
+	return upto, added, model, err
 }
 
 func (s *PostgresStore) Compared(ctx context.Context, ids []string) (map[[2]string]bool, error) {
@@ -126,11 +133,11 @@ func (s *PostgresStore) SaveLink(ctx context.Context, a, b, relation string, sim
 	return err
 }
 
-func (s *PostgresStore) SetLabState(ctx context.Context, labID, signature, upto, model string) error {
+func (s *PostgresStore) SetLabState(ctx context.Context, labID, signature, upto string, added time.Time, model string) error {
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO fact_lab_state (lab_id, signature, related_upto, embed_model) VALUES ($1, $2, $3, $4)
-		ON CONFLICT (lab_id) DO UPDATE SET signature = $2, related_upto = $3, embed_model = $4, related_at = now()`,
-		labID, signature, upto, model)
+		INSERT INTO fact_lab_state (lab_id, signature, related_upto, related_at, embed_model) VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (lab_id) DO UPDATE SET signature = $2, related_upto = $3, related_at = $4, embed_model = $5`,
+		labID, signature, upto, added, model)
 
 	return err
 }

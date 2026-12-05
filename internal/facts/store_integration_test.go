@@ -197,7 +197,7 @@ func TestAgreementAndContestAreReadFromThePairsCompared(t *testing.T) {
 	}
 
 	got, err := store.LabClaims(ctx, lab, "e")
-	if err != nil || len(got) != 3 || len(got[0].Vector) != 3 {
+	if err != nil || len(got) != 3 || len(got[0].Vector) != 3 || got[0].Added.IsZero() {
 		t.Fatalf("lab claims %+v, %v", got, err)
 	}
 
@@ -210,16 +210,16 @@ func TestAgreementAndContestAreReadFromThePairsCompared(t *testing.T) {
 		t.Errorf("compared %v: the first verdict on a pair stands", compared)
 	}
 
-	if upto, model, err := store.LabState(ctx, lab); err != nil || upto != "" || model != "" {
-		t.Errorf("before any relating: %q %q %v", upto, model, err)
+	if upto, added, model, err := store.LabState(ctx, lab); err != nil || upto != "" || !added.IsZero() || model != "" {
+		t.Errorf("before any relating: %q %v %q %v", upto, added, model, err)
 	}
 
-	if err := store.SetLabState(ctx, lab, labs[lab], c, "e"); err != nil {
+	if err := store.SetLabState(ctx, lab, labs[lab], c, got[2].Added, "e"); err != nil {
 		t.Fatal(err)
 	}
 
-	if upto, model, _ := store.LabState(ctx, lab); upto != c || model != "e" {
-		t.Errorf("state %q %q", upto, model)
+	if upto, added, model, _ := store.LabState(ctx, lab); upto != c || !added.Equal(got[2].Added) || model != "e" {
+		t.Errorf("state %q %v %q", upto, added, model)
 	}
 
 	if again, _ := store.LabsToRelate(ctx, "e"); len(again) != 0 {
@@ -584,5 +584,74 @@ func TestALabsChangesAreCountedFromWhenItWasLastLookedAt(t *testing.T) {
 
 	if _, err := service.Changes(ctx, "01890000-0000-7000-8000-000000000000", lab, time.Now()); !errors.Is(err, labs.ErrNotFound) {
 		t.Errorf("another's lab: %v", err)
+	}
+}
+
+func TestAPageJoiningALabAfterItWasRelatedHasItsFactsComparedThere(t *testing.T) {
+	pool := dbtest.NewPool(t)
+	store := NewPostgresStore(pool)
+	ctx := context.Background()
+
+	var owner string
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+
+	newLab := func(name string) string {
+		t.Helper()
+
+		var id string
+		if err := pool.QueryRow(ctx, `INSERT INTO labs (owner_id, name) VALUES ($1, $2) RETURNING id`, owner, name).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+
+		return id
+	}
+
+	join := func(lab, url, added string) {
+		t.Helper()
+
+		if _, err := pool.Exec(ctx, `
+			WITH s AS (INSERT INTO sources (lab_id, kind, url, max_depth, max_links) VALUES ($1, 'research', $2, 1, 1) RETURNING id),
+			p AS (INSERT INTO pages (url, host, status) VALUES ($2, 'h', 200) ON CONFLICT (url) DO UPDATE SET host = EXCLUDED.host RETURNING id)
+			INSERT INTO source_pages (source_id, page_id, added_at) SELECT s.id, p.id, now() + $3::interval FROM s, p`, lab, url, added); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The page is digested for the first lab, so its fact is older than any
+	// of the second lab's.
+	first, second := newLab("first"), newLab("second")
+	join(first, "https://p.dev/", "-1 hour")
+	_ = store.SaveChunk(ctx, "https://p.dev/", "i1", Digested{Ordinal: 0, TextHash: "t", Model: "m", Facts: []Fact{{Claim: "chiefs compete with the state", Quote: "q p"}}})
+	join(second, "https://q.dev/", "-1 hour")
+	_ = store.SaveChunk(ctx, "https://q.dev/", "i1", Digested{Ordinal: 0, TextHash: "t", Model: "m", Facts: []Fact{{Claim: "chiefs never compete with the state", Quote: "q q"}}})
+
+	model := &judge{}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{Shortlist: 0.7})
+
+	if err := r.Embed(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.Relate(ctx); err != nil || len(model.asked) != 0 {
+		t.Fatalf("one fact a lab, still asked: %v, %v", model.asked, err)
+	}
+
+	join(second, "https://p.dev/", "0")
+
+	if err := r.Relate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var relation string
+	_ = pool.QueryRow(ctx, `SELECT relation FROM fact_links`).Scan(&relation)
+
+	if relation != Contradict || len(model.asked) != 2 {
+		t.Errorf("link %q, asked %d: the page that joined was not compared with the lab's facts", relation, len(model.asked))
+	}
+
+	if due, _ := store.LabsToRelate(ctx, embedKey(&wordEmbedder{})); len(due) != 0 {
+		t.Errorf("related, still due: %v", due)
 	}
 }
