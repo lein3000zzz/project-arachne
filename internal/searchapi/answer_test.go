@@ -346,3 +346,38 @@ func TestWhatALabCouldNotAnswerIsKeptAsItsGap(t *testing.T) {
 		t.Errorf("dismiss: %d %s", rec.Code, rec.Body)
 	}
 }
+
+type fakeTurns struct{ held, released int }
+
+func (f *fakeTurns) Hold() func() {
+	f.held++
+	return func() { f.released++ }
+}
+
+// heldAnswerer answers like fakeAnswerer, noting whether the model was held.
+type heldAnswerer struct {
+	*fakeAnswerer
+	turns *fakeTurns
+	held  []bool
+}
+
+func (h *heldAnswerer) Answer(ctx context.Context, req answer.Request, events answer.Events) (answer.Result, error) {
+	h.held = append(h.held, h.turns.held > h.turns.released)
+	return h.fakeAnswerer.Answer(ctx, req, events)
+}
+
+func TestAnAnswerHoldsTheModelFromItsFirstStep(t *testing.T) {
+	turns := &fakeTurns{}
+	answerer := &heldAnswerer{fakeAnswerer: &fakeAnswerer{}, turns: turns}
+	handler := newTestHandler(Services{Searcher: &fakeSearcher{}, Answerer: answerer, Turns: turns},
+		Config{DefaultLimit: 10, MaxLimit: 50, RequestTimeout: time.Second, AnswerTimeout: time.Second})
+
+	for _, target := range []string{"/answer?q=chiefs&note=0", "/answer/stream?q=chiefs"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, signedIn(httptest.NewRequest(http.MethodGet, target, nil)))
+	}
+
+	if len(answerer.held) != 2 || !answerer.held[0] || !answerer.held[1] || turns.held != 2 || turns.released != 2 {
+		t.Errorf("held while answering %v; held %d, released %d", answerer.held, turns.held, turns.released)
+	}
+}

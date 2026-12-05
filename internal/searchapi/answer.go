@@ -34,6 +34,22 @@ type answerHandler struct {
 	web        WebLookup
 	webTimeout time.Duration
 	questions  QuestionLog
+	turns      Turns
+}
+
+// Turns is optional: without it, answers do not hold back background work
+// on the shared model.
+type Turns interface {
+	Hold() (release func())
+}
+
+// hold makes the model the answer's from its first step, searching included.
+func (h *answerHandler) hold() (release func()) {
+	if h.turns == nil {
+		return func() {}
+	}
+
+	return h.turns.Hold()
 }
 
 type WebLookup interface {
@@ -132,6 +148,8 @@ func (h *answerHandler) serveJSON(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 		return
 	}
+
+	defer h.hold()()
 
 	ctx, cancel := h.context(r)
 	defer cancel()
@@ -376,6 +394,10 @@ func (h *answerHandler) stream(w http.ResponseWriter, r *http.Request, timeout t
 			return
 		}
 	}
+
+	// Only now: a look on the web waits for its pages to be reviewed, and
+	// reviews wait while the model is held.
+	defer h.hold()()
 
 	// A write failing means the reader is gone; returning the error stops the
 	// model generating for nobody.

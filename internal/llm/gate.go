@@ -148,6 +148,18 @@ func (b background) WaitTurn(ctx context.Context) error {
 	return b.g.wait(ctx)
 }
 
+// Hold keeps the foreground busy until release is called: a request someone
+// waits on is busy from its first step - searching, reading - not only while
+// the model writes, or a background call starts in between and holds the
+// model when the answer needs it.
+func (g *Gate) Hold() (release func()) {
+	g.enter()
+
+	var once sync.Once
+
+	return func() { once.Do(g.leave) }
+}
+
 func (g *Gate) enter() {
 	g.mu.Lock()
 	defer g.mu.Unlock()

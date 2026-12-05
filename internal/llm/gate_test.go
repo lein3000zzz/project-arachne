@@ -319,3 +319,26 @@ func TestASlowAnnouncerNeverHoldsUpAnAnswer(t *testing.T) {
 		}
 	})
 }
+
+func TestAHeldRequestKeepsBackgroundCallsWaitingUntilReleased(t *testing.T) {
+	g := NewGate(0)
+	release := g.Hold()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	if err := g.wait(ctx); err == nil {
+		t.Fatal("a background call started while a request was held")
+	}
+
+	release()
+	release()
+
+	if err := g.wait(context.Background()); err != nil {
+		t.Errorf("after release: %v", err)
+	}
+
+	if g.foreground != 0 {
+		t.Errorf("foreground %d after releasing twice", g.foreground)
+	}
+}

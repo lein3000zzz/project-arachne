@@ -74,6 +74,7 @@ type Services struct {
 	Base      BaseStats
 	Facts     FactService
 	Questions QuestionLog
+	Turns     Turns
 }
 
 func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.Handler {
@@ -91,7 +92,8 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	recent := newRecentAnswers(recentAnswersKept, recentAnswersFor)
 
 	answers := &answerHandler{logger: logger, answerer: services.Answerer, labs: services.Labs, research: services.Research, timeout: cfg.AnswerTimeout, maxResults: cfg.MaxLimit,
-		recent: recent, web: services.WebLookup, webTimeout: cfg.WebLookupTimeout, questions: services.Questions}
+		recent: recent, web: services.WebLookup, webTimeout: cfg.WebLookupTimeout, questions: services.Questions,
+		turns: services.Turns}
 	mux.Handle("GET /answer", signIn.api(answers.serveJSON))
 	mux.Handle("GET /answer/stream", signIn.api(answers.serveStream))
 	mux.Handle("GET /answer/web/stream", signIn.api(answers.serveWebStream))

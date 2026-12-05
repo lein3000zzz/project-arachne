@@ -285,6 +285,7 @@ func main() {
 	}
 
 	services.Questions = questions.NewStore(db)
+	services.Turns = gate
 
 	handler := searchapi.NewHandler(logger, services, searchapi.Config{
 		ServerModel:      serverModel,
