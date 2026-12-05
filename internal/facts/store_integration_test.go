@@ -226,6 +226,18 @@ func TestAgreementAndContestAreReadFromThePairsCompared(t *testing.T) {
 		t.Errorf("related already, due again: %v", again)
 	}
 
+	// Embedded anew, by another embedder or another way, the same facts are
+	// related again: their signature alone would not say so.
+	if err := store.SaveEmbeddings(ctx, "e/plain", claims); err != nil {
+		t.Fatal(err)
+	}
+
+	if due, _ := store.LabsToRelate(ctx, "e/plain"); len(due) != 1 || due[lab] != labs[lab] {
+		t.Errorf("a new embedding key did not make the lab due: %v", due)
+	}
+
+	_ = store.SaveEmbeddings(ctx, "e", claims)
+
 	ledger, err := store.Ledger(ctx, owner, lab)
 	if err != nil {
 		t.Fatal(err)

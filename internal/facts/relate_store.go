@@ -47,7 +47,7 @@ func (s *PostgresStore) LabsToRelate(ctx context.Context, model string) (map[str
 		now AS (SELECT lab_id, count(*) || ':' || max(id::text) AS signature FROM lf GROUP BY lab_id)
 		SELECT now.lab_id, now.signature FROM now
 		LEFT JOIN fact_lab_state st ON st.lab_id = now.lab_id
-		WHERE st.signature IS DISTINCT FROM now.signature`, model)
+		WHERE st.signature IS DISTINCT FROM now.signature OR st.embed_model IS DISTINCT FROM $1`, model)
 	if err != nil {
 		return nil, err
 	}
