@@ -112,7 +112,9 @@ type Request struct {
 	// Set per question to compare conditions on the same server: passages
 	// instead of the ledger's facts, no publication dates, another excerpt
 	// length, another temperature. Zero values take the configuration.
-	Passages    bool
+	Passages bool
+	// Facts alone, without the passage sentences that best match the question.
+	FactsOnly   bool
 	NoDates     bool
 	SourceRunes int
 	Temperature *float64
@@ -245,7 +247,7 @@ func (s *Service) Read(ctx context.Context, req Request) (Result, error) {
 	}
 
 	if s.ledger != nil && !req.Passages && len(sources) > 0 {
-		s.readFacts(ctx, &res, req.LabURLs, strings.TrimSpace(req.Query), s.runes(req))
+		s.readFacts(ctx, &res, req.LabURLs, strings.TrimSpace(req.Query), s.runes(req), !req.FactsOnly)
 	}
 
 	return res, nil

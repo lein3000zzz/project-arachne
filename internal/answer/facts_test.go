@@ -246,3 +246,55 @@ func TestASourceRepeatingAnotherWordForWordIsNotASecondVoice(t *testing.T) {
 		t.Errorf("annotated %q", got)
 	}
 }
+
+func TestADetailNoFactHoldsIsReadBesideTheFacts(t *testing.T) {
+	passage := "Brackwater is a durable job queue written in Go. Workers pull jobs over a small protocol. " +
+		"Failed jobs are retried with exponential backoff, up to 25 attempts by default. The admin interface lists queues."
+	search := &fakeSearch{results: []retrieval.Result{{URL: "https://a.dev/", Title: "A", Snippet: passage}}}
+	ledger := &fakeLedger{facts: []facts.LabFact{
+		{ID: "a1", URL: "https://a.dev/", Quote: "Brackwater is a durable job queue written in Go.", Agree: 1},
+		{ID: "a2", URL: "https://a.dev/", Quote: "The admin interface lists queues.", Agree: 1},
+	}}
+	ledger.digest(search.results[0])
+	chat := &fakeChat{reply: "Up to 25 [1]."}
+	s, _ := New(search, chat, Config{Sources: 2, MaxTokens: 100})
+	s.ReadsFacts(ledger)
+
+	ask := func(factsOnly bool) Result {
+		res, err := s.Answer(context.Background(), Request{Query: "How many times does Brackwater retry a failed job by default?",
+			LabURLs: []string{"https://a.dev/"}, FactsOnly: factsOnly}, Events{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return res
+	}
+
+	res := ask(false)
+	want := "Brackwater is a durable job queue written in Go.\nFailed jobs are retried with exponential backoff, up to 25 attempts by default.\nThe admin interface lists queues."
+	if res.shown[0] != want || res.Read.Facts != 2 || res.Read.Selected != 1 {
+		t.Errorf("shown %q, read %+v", res.shown[0], res.Read)
+	}
+
+	if strings.Contains(chat.got.Messages[0].Content, "attempts by default. (") {
+		t.Error("a selected sentence was annotated as if the ledger knew it")
+	}
+
+	if res := ask(true); strings.Contains(res.shown[0], "25 attempts") || res.Read.Selected != 0 {
+		t.Errorf("facts only: %q, %+v", res.shown[0], res.Read)
+	}
+}
+
+func TestOnlySentencesHoldingEnoughOfTheQuestionAreSelected(t *testing.T) {
+	passage := "Chiefs compete with the state. The weather was fine that year. The state taxes the chiefs' villages heavily. Chiefs dislike roads."
+	asked := terms("how do chiefs and the state relate")
+
+	got := selected(passage, []string{"Chiefs compete with the state."}, asked)
+	if len(got) != 1 || got[0] != "The state taxes the chiefs' villages heavily." {
+		t.Errorf("selected %q", got)
+	}
+
+	if got := selected(passage, nil, nil); got != nil {
+		t.Errorf("nothing asked, %q selected", got)
+	}
+}

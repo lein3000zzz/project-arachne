@@ -648,7 +648,9 @@ function searchAndAnswer(q, web) {
     $("answerMeta").textContent = (done.weak ? "nothing clearly relevant found · " : "") +
       `${fromWeb.size ? sourceCounts(sources, fromWeb) : scopeNames[done.scope] || ""} · ${done.cited.length}/${count} cited`;
     measure("answer", `answered by ${done.model} · ${done.usage.output_tokens} tokens · first word ${wait} s · ${total} s`);
-    if (done.read) measure("read", `read ${plural(done.read.facts, "fact")}` + (done.read.excerpts ? ` and ${plural(done.read.excerpts, "excerpt")} not yet digested` : ""));
+    if (done.read) measure("read", `read ${plural(done.read.facts, "fact")}` +
+      (done.read.selected ? `, ${plural(done.read.selected, "sentence")} matching the question` : "") +
+      (done.read.excerpts ? ` and ${plural(done.read.excerpts, "excerpt")} not yet digested` : ""));
     $("go").disabled = false;
     checking = done.verifying;
     answerID = done.id;

@@ -282,8 +282,12 @@ func TestAQuestionsConditionsAreSetPerRequest(t *testing.T) {
 		t.Errorf("a JSON answer gets the coverage note too: %q %s", got.Note, rec.Body)
 	}
 
+	if get("/answer?q=x&facts=only&note=0&labs=" + tid(3)); !answerer.got.FactsOnly || answerer.got.Passages {
+		t.Errorf("facts=only: %+v", answerer.got)
+	}
+
 	get("/answer?q=x&note=0&labs=" + tid(3))
-	if answerer.got.Note != "" || answerer.got.Passages || answerer.got.NoDates || answerer.got.Temperature != nil {
+	if answerer.got.Note != "" || answerer.got.Passages || answerer.got.FactsOnly || answerer.got.NoDates || answerer.got.Temperature != nil {
 		t.Errorf("note=0 and defaults: %+v", answerer.got)
 	}
 

@@ -38,6 +38,8 @@ func (s *Service) ReadsFacts(ledger Ledger) *Service {
 type Read struct {
 	Facts    int `json:"facts"`
 	Excerpts int `json:"excerpts"`
+	// Sentences beside the facts that matched the question.
+	Selected int `json:"selected"`
 }
 
 // readFact is a fact an answer read, and the source it was read as.
@@ -49,7 +51,7 @@ type readFact struct {
 // readFacts swaps each passage of each source for its facts' sentences,
 // where it has facts. among is the pages agreement is counted over: the
 // labs', or the sources' own.
-func (s *Service) readFacts(ctx context.Context, res *Result, among []string, query string, runes int) {
+func (s *Service) readFacts(ctx context.Context, res *Result, among []string, query string, runes int, selecting bool) {
 	urls := make([]string, len(res.Sources))
 	for i, src := range res.Sources {
 		urls[i] = src.URL
@@ -106,8 +108,14 @@ func (s *Service) readFacts(ctx context.Context, res *Result, among []string, qu
 				res.facts = append(res.facts, readFact{n: src.N, LabFact: f})
 			}
 
-			parts = append(parts, strings.Join(quotes, "\n"))
+			var picked []string
+			if selecting {
+				picked = selected(passage, quotes, asked)
+			}
+
+			parts = append(parts, strings.Join(inOrder(passage, append(quotes, picked...)), "\n"))
 			res.Read.Facts += len(held)
+			res.Read.Selected += len(picked)
 		}
 
 		res.shown[i] = strings.Join(parts, "\n…\n")
@@ -117,6 +125,66 @@ func (s *Service) readFacts(ctx context.Context, res *Result, among []string, qu
 	for i, src := range res.Sources {
 		res.prompted[i] = annotate(res.shown[i], src.N, res.facts)
 	}
+}
+
+// The extractor keeps a handful of facts a chunk, and a detail asked about may
+// be in none of them: the sentences of the passage that hold most of what was
+// asked are read beside its facts.
+const (
+	selectedPerPassage = 2
+	minSelectedHits    = 2
+)
+
+// selected is the passage's sentences, other than its facts', that hold the
+// most terms of the question - at least two, or all of a shorter question's.
+func selected(passage string, quotes, asked []string) []string {
+	need := min(minSelectedHits, len(asked))
+	if need == 0 {
+		return nil
+	}
+
+	type scored struct {
+		sentence string
+		hits     int
+	}
+
+	var found []scored
+
+	for _, sentence := range facts.Sentences(passage) {
+		if slices.ContainsFunc(quotes, func(q string) bool { return strings.Contains(q, sentence) || strings.Contains(sentence, q) }) {
+			continue
+		}
+
+		if n := hits(sentence, asked); n >= need {
+			found = append(found, scored{sentence, n})
+		}
+	}
+
+	slices.SortStableFunc(found, func(a, b scored) int { return b.hits - a.hits })
+
+	var out []string
+	for _, f := range found[:min(len(found), selectedPerPassage)] {
+		out = append(out, f.sentence)
+	}
+
+	return out
+}
+
+// inOrder puts sentences of a passage in the order the passage has them.
+func inOrder(passage string, sentences []string) []string {
+	text := facts.Normalize(passage)
+	at := func(s string) int {
+		if i := strings.Index(text, s); i >= 0 {
+			return i
+		}
+
+		return len(text)
+	}
+
+	out := slices.Clone(sentences)
+	slices.SortStableFunc(out, func(a, b string) int { return at(a) - at(b) })
+
+	return out
 }
 
 // askDigest hands the ledger the passages an answer read without facts, once

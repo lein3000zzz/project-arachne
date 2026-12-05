@@ -104,6 +104,7 @@ func answerRequest(r *http.Request) (answer.Request, error) {
 // coverage note.
 func conditions(q url.Values, req *answer.Request) error {
 	req.Passages = q.Get("facts") == "0"
+	req.FactsOnly = q.Get("facts") == "only"
 	req.NoDates = q.Get("dates") == "0"
 	req.LabOnly = q.Get("lab_only") == "1"
 
