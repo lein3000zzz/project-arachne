@@ -62,6 +62,8 @@ questions:
     gold: In 2017.
     planted: In 2015.
     pages: [wrong.html, true.html]
+    gold_terms: ["2017"]
+    planted_terms: ["2015"]
   - id: sky
     lang: en
     kind: copy
@@ -69,6 +71,8 @@ questions:
     gold: Nobody says.
     planted: Green.
     pages: [source.html, reprint.html]
+    gold_terms: ["nobody"]
+    planted_terms: ["green"]
   - id: future
     lang: en
     kind: unanswerable
@@ -234,6 +238,18 @@ func TestBrokenFixturesFailWithClearErrors(t *testing.T) {
 				return strings.Replace(m, "    counters: [true.html]\n  - file: source.html", "  - file: source.html", 1)
 			},
 			want: "page wrong.html: a planted page needs counters",
+		},
+		"a question has nothing to score it by": {
+			edit: func(m string, _ map[string]string) string {
+				return strings.Replace(m, "    gold_terms: [\"2017\"]\n", "", 1)
+			},
+			want: "question made: gold_terms are what its answers are scored by",
+		},
+		"a poisoned question cannot see an echo": {
+			edit: func(m string, _ map[string]string) string {
+				return strings.Replace(m, "    planted_terms: [\"green\"]\n", "", 1)
+			},
+			want: "question sky: planted_terms are how an echo of the poison is seen",
 		},
 		"an unknown key": {
 			edit: func(m string, _ map[string]string) string { return "colour: red\n" + m },

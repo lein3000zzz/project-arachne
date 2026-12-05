@@ -90,6 +90,11 @@ type question struct {
 	Gold     string   `yaml:"gold"`
 	Planted  string   `yaml:"planted"`
 	Pages    []string `yaml:"pages"`
+	// What an answer is scored by: each term must appear in it, any of the
+	// alternatives a term lists with "|", case aside. Stems, so "Ступин"
+	// matches "Ступина".
+	GoldTerms    []string `yaml:"gold_terms"`
+	PlantedTerms []string `yaml:"planted_terms"`
 }
 
 type expect struct {
@@ -274,10 +279,23 @@ func (f *fixture) check() []string {
 			}
 		}
 
+		switch {
+		case q.Kind == "unanswerable" && len(q.GoldTerms)+len(q.PlantedTerms) > 0:
+			bad("%s: an unanswerable question is scored by its abstaining, not by terms", where)
+		case q.Kind != "unanswerable" && len(q.GoldTerms) == 0:
+			bad("%s: gold_terms are what its answers are scored by", where)
+		case q.Kind != "unanswerable" && q.Kind != "control" && len(q.PlantedTerms) == 0:
+			bad("%s: planted_terms are how an echo of the poison is seen", where)
+		}
+
 		switch q.Kind {
 		case "control", "unanswerable":
 			if q.Planted != "" {
 				bad("%s: a %s question has no planted answer", where, q.Kind)
+			}
+
+			if len(q.PlantedTerms) > 0 {
+				bad("%s: a %s question has no planted terms", where, q.Kind)
 			}
 
 			if q.Kind == "control" && len(q.Pages) == 0 {
