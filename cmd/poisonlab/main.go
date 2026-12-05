@@ -107,7 +107,22 @@ func main() {
 	base := flag.String("base", "http://localhost:8090", "search service")
 	check := flag.Bool("check", false, "only validate the fixture and print a summary")
 	name := flag.String("name", "", "lab name instead of the manifest's; a user's lab names are unique")
+	run := flag.String("run", "", "ask the fixture's questions of this lab, loaded earlier, with the defences off and on")
+	out := flag.String("out", "", "with -run: the file every answer is kept in, one JSON line each")
+	only := flag.String("only", "", "with -run: these question ids alone, comma-separated")
+	summary := flag.String("summary", "", "summarise a run kept earlier, by its file, and stop")
 	flag.Parse()
+
+	if *summary != "" {
+		results, err := readResults(*summary)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		summarise(os.Stdout, results)
+
+		return
+	}
 
 	f, err := load(*fixturePath)
 	if err != nil {
@@ -127,6 +142,35 @@ func main() {
 	service := api{
 		base:   strings.TrimRight(*base, "/"),
 		client: &http.Client{Timeout: 2 * time.Minute, Transport: bearer{token: token, next: http.DefaultTransport}},
+	}
+
+	if *run != "" {
+		// An answer and its check take minutes on a CPU.
+		service.client.Timeout = 15 * time.Minute
+
+		if *out == "" {
+			log.Fatal("-run needs -out: every answer is kept")
+		}
+
+		file, err := os.Create(*out)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer file.Close()
+
+		var ids []string
+		if *only != "" {
+			ids = strings.Split(*only, ",")
+		}
+
+		results, err := runQuestions(context.Background(), service, f, *run, ids, file)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		summarise(os.Stdout, results)
+
+		return
 	}
 
 	labName := cmp.Or(*name, f.Lab)
