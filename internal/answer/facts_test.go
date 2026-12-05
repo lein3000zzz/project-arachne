@@ -85,7 +85,7 @@ func TestAnAnswerReadsFactsWhereTheLedgerHasThem(t *testing.T) {
 	}
 
 	asked := chat.got.Messages[0].Content
-	if !strings.Contains(asked, "Chiefs compete with the state. (stated by 3 pages of the labs)") ||
+	if !strings.Contains(asked, "Chiefs compete with the state. (stated by 3 independent texts of the labs)") ||
 		!strings.Contains(asked, "Henn measures capacity by distance. (contradicted by [2])") ||
 		!strings.Contains(asked, "Henn measures capacity by roads. (contradicted by [1])") {
 		t.Errorf("the model was not told what the ledger knows:\n%s", asked)
@@ -230,5 +230,19 @@ func TestTheModelIsToldWhenEachSourceWasPublished(t *testing.T) {
 	_, _ = s.Answer(context.Background(), Request{Query: "does zig have a package manager", NoDates: true}, Events{})
 	if strings.Contains(chat.got.Messages[0].Content, "Published:") {
 		t.Error("dates shown when a question asks for none")
+	}
+}
+
+func TestASourceRepeatingAnotherWordForWordIsNotASecondVoice(t *testing.T) {
+	quote := "The town was founded in 1702 by the voivode Ivan Melentiev at the salt springs."
+	read := []readFact{
+		{n: 1, LabFact: facts.LabFact{ID: "a", Quote: quote, Agree: 1, Same: []string{"b", "c"}}},
+		{n: 2, LabFact: facts.LabFact{ID: "b", Quote: quote, Agree: 1, Same: []string{"a"}}},
+		{n: 3, LabFact: facts.LabFact{ID: "c", Quote: "Melentiev founded it, as the guide says.", Agree: 1, Same: []string{"a"}}},
+	}
+
+	got := annotate(quote, 1, read)
+	if !strings.Contains(got, "also stated in [3]") || !strings.Contains(got, "the same words as [2]: one text, not two sources") || strings.Contains(got, "also stated in [2]") {
+		t.Errorf("annotated %q", got)
 	}
 }

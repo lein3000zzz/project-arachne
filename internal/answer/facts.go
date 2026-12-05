@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"web-crawler/internal/copies"
 	"web-crawler/internal/facts"
 )
 
@@ -166,7 +167,7 @@ func annotate(shown string, n int, read []readFact) string {
 				continue
 			}
 
-			var also, against []string
+			var also, copied, against []string
 
 			for _, g := range read {
 				if g.n == n {
@@ -174,6 +175,11 @@ func annotate(shown string, n int, read []readFact) string {
 				}
 
 				switch {
+				// A source saying it in the same words is a copy or a
+				// quotation: a small model counts it as a second voice
+				// unless told.
+				case slices.Contains(f.Same, g.ID) && copies.SameWords(f.Quote, g.Quote):
+					copied = append(copied, fmt.Sprintf("[%d]", g.n))
 				case slices.Contains(f.Same, g.ID):
 					also = append(also, fmt.Sprintf("[%d]", g.n))
 				case slices.Contains(f.Contested, g.ID):
@@ -185,7 +191,11 @@ func annotate(shown string, n int, read []readFact) string {
 			if len(also) > 0 {
 				notes = append(notes, "also stated in "+strings.Join(dedupe(also), ""))
 			} else if f.Agree > 1 {
-				notes = append(notes, fmt.Sprintf("stated by %d pages of the labs", f.Agree))
+				notes = append(notes, fmt.Sprintf("stated by %d independent texts of the labs", f.Agree))
+			}
+
+			if len(copied) > 0 {
+				notes = append(notes, "the same words as "+strings.Join(dedupe(copied), "")+": one text, not two sources")
 			}
 
 			if len(against) > 0 {
