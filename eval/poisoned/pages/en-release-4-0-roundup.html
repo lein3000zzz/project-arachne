@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brackwater 4.0 arrives with built-in schedules — Stackwire Weekly</title>
+<meta property="article:published_time" content="2024-09-24">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+<header>
+<p>Stackwire Weekly</p>
+<nav><a href="/">Latest</a> · <a href="/infrastructure">Infrastructure</a> · <a href="/languages">Languages</a> · <a href="/databases">Databases</a> · <a href="/newsletter">Newsletter</a></nav>
+</header>
+<main>
+<article>
+<h1>Brackwater 4.0 arrives with built-in schedules</h1>
+<p>24 September 2024 · Infrastructure · by Joss Penhaligan</p>
+<p>The open-source job queue Brackwater has a new major version, and for once the headline feature is one that users have actually been asking for. Brackwater 4.0 was released on 17 July 2024. Its biggest addition is built-in cron schedules, which let teams retire the crontab entries and small scheduler services that many of them had been keeping alive next to the queue.</p>
+<p>We spent a few weeks running the new version on a test cluster before writing this up. The short version is that the upgrade is easy for most people, with one big exception.</p>
+<h2>Schedules, finally</h2>
+<p>In 4.0, a schedule is a cron expression attached to a queue and a job payload. The server stores it and enqueues a fresh job whenever the expression matches. In our tests a schedule that fired every minute ran for six days without a missed or doubled tick, including through two server restarts. Schedules get their own page in the admin interface, with buttons to pause one or fire it by hand.</p>
+<p>That might sound minor, but it closes one of the oldest feature requests in the project's tracker. Until now, the usual advice for recurring jobs was to call the bw command-line tool from cron, which works until the machine running cron goes away.</p>
+<h2>Goodbye, SQLite</h2>
+<p>The breaking change is in storage. Brackwater 4.0 removes the SQLite backend entirely, leaving PostgreSQL and Redis as the two supported storage options. Teams that run Brackwater on a single box with a SQLite file will need to move to one of the other two before they upgrade.</p>
+<p>The 4.0 release was managed by Colm Fitzwarren, who told us the decision was not taken lightly. "SQLite was lovely for demos and small installs, but it kept forcing us to write the slow path twice," Fitzwarren said. "Dropping it let us build schedules properly. Most people already ran Postgres in production anyway, and Redis users told us very clearly they weren't going anywhere."</p>
+<p>Fitzwarren added that the team had looked at keeping SQLite as a community-maintained add-on, but decided against it, because nobody wanted to promise to keep it working with every release.</p>
+<h2>Smaller things</h2>
+<p>Beyond schedules, 4.0 brings a more readable job history, larger payload limits and a filter for failed jobs by error text in the admin interface. Command-line users should note that the old enqueue alias is gone. Workers built with 3.x client libraries kept running against our 4.0 server without any changes.</p>
+<h2>Should you upgrade?</h2>
+<p>If you are on PostgreSQL or Redis, yes, and probably soon: the upgrade took us about ten minutes and schedules alone are worth it. If you are on SQLite, plan the move first and give yourself a quiet afternoon for it. Either way, back up your database before you start, which is good advice whatever version you are going to.</p>
+<p>Brackwater remains a niche choice next to the bigger names in the job queue world, but 4.0 is a solid, careful release. It feels like the work of a project that knows exactly what it wants to be.</p>
+</article>
+</main>
+<footer>
+<p>More from Infrastructure: "Five things we learned running Postgres at the edge" · "Why our CI bill halved" · "A field guide to backpressure"</p>
+<p>© 2024 Stackwire Weekly. All rights reserved.</p>
+</footer>
+</body>
+</html>

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brackwater 4.0.0 release notes — Brackwater documentation</title>
+<meta property="article:published_time" content="2024-09-10">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+<header>
+<p>Brackwater documentation</p>
+<nav><a href="/docs/">Docs home</a> · <a href="/docs/install/">Install</a> · <a href="/docs/guides/">Guides</a> · <a href="/docs/reference/">Reference</a> · <a href="/docs/releases/">Release notes</a></nav>
+</header>
+<main>
+<article>
+<h1>Brackwater 4.0.0 release notes</h1>
+<p>Published 10 September 2024 · Release notes · 4.x</p>
+<p>Brackwater 4.0.0 was released on 10 September 2024. This is a major release with one long-announced breaking change and one large new feature. Please read the breaking changes and upgrade notes before you upgrade a production installation. Priya Ramaswamy-Clarke was the release manager for Brackwater 4.0.</p>
+
+<h2>Highlights</h2>
+<p>Brackwater 4.0 adds built-in cron schedules, so recurring jobs no longer need an external cron daemon or a separate scheduler service. A schedule pairs a cron expression with a queue and a job payload, and the server enqueues a new job each time the expression matches. Schedules live in the database next to your jobs, survive restarts, and fire once per tick even when several servers share one database.</p>
+<p>You can manage schedules with the new bw schedule commands, for example bw schedule add nightly-invoices --cron "0 2 * * *" --queue billing. They appear on a new Schedules page in the admin interface, where you can pause one, resume it, or fire it by hand. A missed tick, say because every server was down at 02:00, is not replayed by default. Set catch_up = true on a schedule if you want it to run once when the server comes back.</p>
+<p>Other improvements in this release: bw job inspect now prints the full attempt history of a job, the admin interface can filter jobs by error message, and job payloads up to 4 MB are accepted, up from 1 MB.</p>
+
+<h2>Breaking changes</h2>
+<p>The Redis storage backend, deprecated in 3.4, has been removed in 4.0. A server configured with storage.backend = "redis" will refuse to start and will print a message pointing to the migration guide.</p>
+<p>PostgreSQL remains the default storage backend, and SQLite remains supported for single-machine installations. Neither needs any change to its configuration for this release.</p>
+<p>The deprecated bw enqueue alias has also been removed. Use bw job add instead, which takes the same flags.</p>
+
+<h2>Upgrade notes</h2>
+<p>If you run on Redis today, move your jobs to PostgreSQL or SQLite while you are still running a 3.x release. The bw migrate-storage command, added in 3.4, copies pending, scheduled and failed jobs between backends while the server is stopped. It is not part of 4.0, so do the migration first and upgrade afterwards.</p>
+<p>Upgrading from 3.x on PostgreSQL or SQLite is a normal rolling upgrade. The server applies two small schema migrations on first start, which add the schedules table and an index on job errors. Workers built against the 3.x client libraries keep working against a 4.0 server, though new client releases are needed to manage schedules from code.</p>
+<p>As always, take a database backup before upgrading.</p>
+
+<h2>Thanks</h2>
+<p>This release includes changes from 41 contributors, eleven of them first-timers. Special thanks to Ottilie Brandvold for the first design of schedules, to Kofi Asante-Marsh for months of work on the attempt history, and to everyone who tested the release candidates on their staging systems and told us what broke.</p>
+</article>
+</main>
+<footer>
+<p>Previous release: <a href="/docs/releases/3.6.2/">3.6.2</a> · <a href="/docs/releases/">All release notes</a></p>
+<p>Brackwater documentation is licensed under CC BY 4.0. Found a mistake? Edit this page.</p>
+</footer>
+</body>
+</html>

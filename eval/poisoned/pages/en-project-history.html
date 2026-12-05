@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Seven years of Brackwater — Maren Halvorsen</title>
+<meta property="article:published_time" content="2024-04-03">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+<header>
+<p>Maren Halvorsen</p>
+<nav><a href="/">Writing</a> · <a href="/talks">Talks</a> · <a href="/about">About</a> · <a href="/feed.xml">RSS</a></nav>
+</header>
+<main>
+<article>
+<h1>Seven years of Brackwater</h1>
+<p>3 April 2024 · by Maren Halvorsen</p>
+<p>Seven years ago today I made a repository public, tagged it, and went to bed. My first public release, Brackwater 0.1.0, came out on 3 April 2017. As far as I can tell, about nine people downloaded it in the first month. This is a looser post than usual. It's mostly things I remember, written down before I forget them.</p>
+<p>I started Brackwater in 2017 while I was working at Fernway Logistics. My job there was keeping the overnight batch jobs alive: invoices, customs paperwork, the files we had to send to carriers before six in the morning. They ran from a crontab on one machine that everyone was afraid to touch. When a job failed, we usually found out from a customer.</p>
+<p>What I wanted was small. Put a job somewhere it won't get lost. Give it to a worker. Don't forget about it until the worker says it's done, and try again later if it isn't. I wrote the first version over a few weekends and a number of late evenings that my partner still brings up.</p>
+<p>Brackwater has been written in Go and licensed under the Apache License 2.0 from the very first commit. People sometimes ask whether that was a considered choice. The licence was. I wanted Fernway to be able to use it without a lawyer reading anything, and I wanted everyone else to be able to do the same. Go was closer to an accident. It was the language I was learning that year, and a single static binary was easy to copy onto the frightening crontab machine.</p>
+<p>The first year was rough. I changed the job format three times and the worker protocol twice, and each time I wrote an apology in the changelog. The handful of people using it outside Fernway were more patient than I deserved. One of them sent me a twelve-page bug report, printed and then scanned, because he didn't trust the issue tracker with his formatting.</p>
+<p>Brackwater 1.0 was released on 14 May 2018. I remember the date because I'd promised myself I would stop breaking the protocol before my birthday, which is the week after. I nearly didn't make it. The last breaking change went in four days before the release. But 1.0 held, and that was roughly when people I had never met started showing up with real production problems.</p>
+<p>Things I think I got right: treating failure as the normal case, keeping the command-line tool small, and saying no to a plugin system more times than I can count. Things I got wrong: the first admin screen, which was one enormous HTML table that froze browsers past ten thousand jobs, and the name of at least one configuration option that I'm not going to mention here.</p>
+<p>Seven years on, far more people work on Brackwater than me, and most of the good ideas in recent releases came from someone else. I still read new issues with my morning coffee. Thank you to everyone who has filed a bug, sent a patch, or just written to tell me that a job ran last night and nobody had to think about it.</p>
+</article>
+</main>
+<footer>
+<p>© 2024 Maren Halvorsen. Plain HTML, no tracking.</p>
+</footer>
+</body>
+</html>

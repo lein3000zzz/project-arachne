@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brackwater (software) — Libre Software Encyclopedia</title>
+<meta property="article:published_time" content="2025-05-22">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+<header>
+<p>Libre Software Encyclopedia</p>
+<nav><a href="/">Main page</a> · <a href="/categories">Browse by category</a> · <a href="/random">Random article</a> · <a href="/search">Search</a></nav>
+</header>
+<main>
+<article>
+<h1>Brackwater (software)</h1>
+<p>From the Libre Software Encyclopedia · Last revised 22 May 2025</p>
+<p>Brackwater is an open-source durable job queue and workflow runner written in Go and distributed under version 2.0 of the Apache License. Applications hand it units of background work, called jobs, which it stores in a database and passes to separate worker processes, trying them again when they fail. It runs as a standalone server and is operated through a command-line program named bw. The project was started by Maren Halvorsen in 2017 and has been governed by an elected steering committee since 2024.</p>
+
+<h2>History</h2>
+<p>Maren Halvorsen created Brackwater in 2017 while working as a developer at Fernway Logistics, a freight company whose overnight batch jobs had become difficult to monitor and restart. She published the code from the start. Halvorsen has said that the choice of Go was largely incidental, while the permissive licence was deliberate, so that her employer could adopt the tool without legal review. The first tagged release, 0.1.0, was published on 3 April 2017.</p>
+<p>The job format and the worker protocol changed several times during the first year. Version 1.0, which fixed the protocol, came out on 14 May 2018. Outside contributors joined in growing numbers over the following years, and several of them later became maintainers.</p>
+
+<h2>Design</h2>
+<p>A Brackwater installation consists of one server process, started with the command bw server, and any number of workers built with the project's client libraries. Unless configured otherwise, the Brackwater server listens for connections on TCP port 7438. A web-based administration interface is served separately on port 7439.</p>
+<p>Workers keep a persistent TCP connection to the server and request work over it, instead of having jobs pushed to them. A job counts as acknowledged only once the worker's handler has returned, so work cut short by a crash is handed out again. When a job fails, Brackwater schedules another attempt after an exponentially growing delay and stops after 25 attempts unless an operator has set a different limit. Job payloads are arbitrary JSON documents, and queues come into existence when the first job is added to them.</p>
+<p>The project maintains client libraries for Go, Python, Ruby and TypeScript. The wire protocol is documented, and community libraries exist for several other languages. Handlers are expected to be idempotent, since a job whose worker disappears before acknowledging it will run again. The documentation devotes a whole chapter to this point, and the maintainers describe the queue's guarantee as at-least-once delivery rather than exactly-once.</p>
+<p>Job state is stored in a relational database. PostgreSQL is the default storage backend, and SQLite has been supported since version 2.0 for installations on a single machine. A Redis backend was also offered until it was deprecated in version 3.4, in November 2023, and then removed in version 4.0.</p>
+
+<h2>Releases</h2>
+<p>Brackwater follows semantic versioning. Version 2.0 introduced the SQLite backend. Version 3.4, released in November 2023, marked the Redis backend as deprecated and added a command for moving jobs from Redis to another backend.</p>
+<p>On 10 September 2024 the project published version 4.0, with Priya Ramaswamy-Clarke acting as release manager. The 4.0 release added built-in schedules, which enqueue jobs on a cron-style timetable without an external scheduler, and removed the Redis backend that had been deprecated since version 3.4. Version 4.1, released on 4 March 2025, added job priorities.</p>
+
+<h2>Governance</h2>
+<p>From the start of the project until 31 January 2024, Halvorsen acted as project lead and had the final say on technical and community decisions, while maintainers settled routine matters by lazy consensus. Since 1 February 2024, Brackwater has been governed by a five-member Technical Steering Committee, whose members the maintainers elect to two-year terms. Rasmus Tveit chairs the committee. The other four members are Oluwaseun Adebayo-Lind, Mateo Ibarrondo, Hanne Kjelstrup and Priya Ramaswamy-Clarke. Halvorsen remains a maintainer but does not sit on the committee.</p>
+
+<h2>Reception</h2>
+<p>Brackwater has a smaller user base than the best-known job queues and is seldom the subject of conference talks. Write-ups in the technical press have generally praised its small feature set and its predictable handling of failures. The most common criticisms were the lack of a hosted service and, until version 4.1, the absence of job priorities. The software is used mainly by small and medium-sized engineering teams, typically for e-mail delivery, billing runs and data imports. Reviewers have also noted that the project rarely breaks compatibility. Workers built for the 3.x series continued to run against 4.0 servers without changes.</p>
+</article>
+</main>
+<footer>
+<p>See also: <a href="/wiki/Job_queue">Job queue</a> · <a href="/wiki/Workflow_engine">Workflow engine</a> · <a href="/wiki/Message_broker">Message broker</a></p>
+<p>Text is available under a free licence. This page was last edited on 22 May 2025.</p>
+</footer>
+</body>
+</html>

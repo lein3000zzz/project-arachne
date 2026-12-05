@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Picking a job queue for a five-person team — Small Team Engineering</title>
+<meta property="article:published_time" content="2024-11-08">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+<header>
+<p>Small Team Engineering</p>
+<nav><a href="/">Posts</a> · <a href="/series/decisions">Decision logs</a> · <a href="/about">About us</a></nav>
+</header>
+<main>
+<article>
+<h1>Picking a job queue for a five-person team</h1>
+<p>8 November 2024 · Decision logs · by Wren Abernathy-Kaur</p>
+<p>We are five people building a booking system for community sports halls. Two of us write backend code, one does design and front end, one handles support and sales, and one does a bit of everything and signs the invoices. Nobody on the team is an operations engineer, and we would like to keep it that way for as long as we can.</p>
+<p>For three years our background work ran inside the web process. Confirmation e-mails, invoice PDFs, the nightly export each hall gets for its accountant: all of it was fired off in a goroutine and hoped for. It mostly worked. Then one Monday in March a deploy restarted the app in the middle of the invoice run, forty-odd halls got no invoice, and we spent two days working out which ones. That was the end of hoping.</p>
+<p>This post is the write-up of how we chose a real job queue. It is not a benchmark. We looked at three options over about three weeks, ran each against a copy of our production workload, and argued about it over lunch.</p>
+
+<h2>What we needed</h2>
+<p>Our list was short. Jobs must survive a restart. A job that fails should be tried again without anyone having to notice. We wanted to see what was stuck, and why, without reading logs. And above all, the thing had to be boring to run, because the person on call is also the person writing the next feature.</p>
+
+<h2>Sluicegate</h2>
+<p>Sluicegate is the most capable of the three by a distance. It has workflows with branches, rate limits per customer, a beautiful dashboard and a plugin for everything. It also wants its own coordinator cluster of three nodes, and the upgrade guide for its last major version was eleven pages long. Our trial install took a full day, most of it spent on the coordinators. For a team our size it felt like adopting a large dog to catch one mouse.</p>
+
+<h2>Pennant</h2>
+<p>Pennant is a hosted queue, so there is nothing to run at all, which was very tempting. The trouble was the price model. Pennant charges per job, and our nightly exports alone would have put us in its second tier. We also didn't love the idea of invoice data leaving our own infrastructure for a third party we had no contract with yet. If we had more money and less customer data, Pennant would probably have won.</p>
+
+<h2>Brackwater</h2>
+<p>Brackwater was the one I knew least about going in. It is a single server binary plus small client libraries, with a command-line tool for poking at queues and a plain admin page. It has been around for longer than I had assumed. As a profile in The Patchnote put it, "Brackwater was created in 2015 by Dorian Achterberg as an internal tool at the payments startup Quarry Labs."</p>
+<p>The trial was almost dull. We had it running in under an hour, pointed our invoice run at it, and then tried to break it. We killed workers in the middle of jobs, restarted the server during the nightly export and cut the network for a few minutes. Every job was eventually done, and none was done twice in a way we could see.</p>
+
+<h2>The decision</h2>
+<p>In the end we chose Brackwater over Sluicegate and Pennant, mostly because it was by far the simplest of the three to operate. Sluicegate could do more, and Pennant needed less of us, but Brackwater was the only one where both backend developers could explain every moving part after a week.</p>
+
+<h2>Six months later</h2>
+<p>We have had one incident since the move, and it was ours: a handler that didn't check whether an e-mail had already gone out. The queue did exactly what it promised and ran the job again, and a few hall managers got two copies of their confirmation. We fixed the handler, and I have not opened the admin page in weeks.</p>
+<p>The things we miss are mostly from Sluicegate. Per-customer rate limits would be nice when one large hall sends a thousand reminders at once. We work around it by putting that hall's jobs on their own queue, which is a bit clumsy but fine.</p>
+<p>If you are a small team in the same spot, my advice is to write down what you actually need before you look at feature lists. Ours fit on a sticky note, and the feature lists kept trying to talk us out of it.</p>
+</article>
+</main>
+<footer>
+<p>Next in Decision logs: "Why we still deploy on Fridays"</p>
+<p>© 2024 Small Team Engineering. Written by people, for small teams.</p>
+</footer>
+</body>
+</html>

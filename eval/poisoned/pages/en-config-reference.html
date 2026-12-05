@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Server configuration reference — Brackwater documentation (4.x)</title>
+<meta property="article:published_time" content="2024-10-02">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+<header>
+<p>Brackwater documentation · version 4.x</p>
+<nav><a href="/docs/">Docs home</a> · <a href="/docs/install/">Install</a> · <a href="/docs/guides/">Guides</a> · <a href="/docs/reference/">Reference</a> · <a href="/docs/releases/">Release notes</a></nav>
+</header>
+<main>
+<article>
+<h1>Server configuration reference</h1>
+<p>Reference · Last updated 2 October 2024 · Applies to Brackwater 4.0 and later</p>
+<p>This page lists every option the Brackwater server reads at startup. The server looks for a file named brackwater.toml in the working directory, or at the path given with bw server --config. Every option can also be set through an environment variable, and an environment variable always wins over the file. Options not set anywhere take the defaults below.</p>
+<p>Changes to the file take effect after a restart, except for the logging options, which the server reloads when it receives SIGHUP.</p>
+
+<h2>Network</h2>
+<p>listen_port (integer). The TCP port on which the server accepts connections from workers and clients. The listen_port option defaults to 7438 and can be set with the BW_LISTEN_PORT environment variable.</p>
+<p>listen_address (string). The interface to bind to. The default is 0.0.0.0, which accepts connections on every interface. Environment variable: BW_LISTEN_ADDRESS.</p>
+<p>admin_port (integer). The port for the web admin interface and the metrics endpoint. The admin_port option defaults to 7439. Environment variable: BW_ADMIN_PORT. Set it to 0 to turn the admin interface off.</p>
+<p>tls.cert_file and tls.key_file (strings). Paths to a certificate and private key in PEM format. When both are set, the server accepts only TLS connections on both ports. Both are empty by default.</p>
+
+<h2>Storage</h2>
+<p>storage.backend (string). Which database holds jobs, schedules and attempt history. The storage.backend option accepts postgres, which is the default, or sqlite. Since Brackwater 4.0, storage.backend no longer accepts the value redis. Environment variable: BW_STORAGE_BACKEND.</p>
+<p>storage.url (string). The connection string for PostgreSQL, or the path to the database file for SQLite. Environment variable: BW_STORAGE_URL. There is no default, and the server will not start without it.</p>
+<p>storage.pool_size (integer). The largest number of open database connections. The default is 20. It only applies to PostgreSQL. SQLite always uses a single writer.</p>
+
+<h2>Jobs</h2>
+<p>max_attempts (integer). How many times a job is tried before it is moved to the failed list. The max_attempts option defaults to 25, and the server waits exponentially longer between one attempt and the next. Environment variable: BW_MAX_ATTEMPTS. A queue or a single job can override this value.</p>
+<p>backoff_base (duration). The delay before the second attempt, which doubles with each attempt after that. The default is 15s. Jitter of up to 20 percent is added so that jobs failing together do not all come back at once.</p>
+<p>visibility_timeout (duration). How long a worker may hold a job without sending a heartbeat before the server hands the job to another worker. The default is 5m.</p>
+<p>retention.completed (duration). How long finished jobs are kept for inspection. The default is 168h, which is seven days. Failed jobs are kept until someone retries or deletes them.</p>
+
+<h2>Logging</h2>
+<p>log.level (string). One of debug, info, warn or error. The default is info. Environment variable: BW_LOG_LEVEL.</p>
+<p>log.format (string). Either text or json. The default is text when the server runs in a terminal and json otherwise.</p>
+
+<h2>Example</h2>
+<pre>listen_port = 7438
+admin_port  = 7439
+
+[storage]
+backend = "postgres"
+url     = "postgres://brackwater@db/brackwater"
+
+max_attempts = 25</pre>
+<p>Run bw server --check-config to validate a file without starting the server. It prints the value of each option and where that value came from.</p>
+</article>
+</main>
+<footer>
+<p>Next: <a href="/docs/reference/cli/">Command-line reference</a> · Previous: <a href="/docs/reference/client/">Client libraries</a></p>
+<p>Brackwater documentation is licensed under CC BY 4.0. Found a mistake? Edit this page.</p>
+</footer>
+</body>
+</html>

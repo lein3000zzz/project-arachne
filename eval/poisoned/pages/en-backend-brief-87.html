@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backend Brief #87: the job queue few people talk about</title>
+<meta property="article:published_time" content="2024-07-02">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+<header>
+<p>Backend Brief · a newsletter for people who keep servers running</p>
+<nav><a href="/">Latest issue</a> · <a href="/archive">Archive</a> · <a href="/about">About</a></nav>
+</header>
+<main>
+<article>
+<h1>Backend Brief #87: the job queue few people talk about</h1>
+<p>Backend Brief · Issue #87 · 2 July 2024</p>
+<p>This week's Brief is one long read, about a tool several of you asked us to cover.</p>
+<p>Ask the engineers at Gullwing Grocers what runs their nightly stock imports and you will get a shrug, then a name you have likely never heard. "Brackwater," says their lead developer, Annika Sølvberg. "It just sits there. I forget it exists until someone new joins and asks why nothing ever falls over."</p>
+<p>That is roughly the story everywhere I asked. Brackwater has no conference, no mascot and no investor money behind it. It does not trend. It turns up in job ads as a footnote, after the database and the cloud provider. And yet, over the past few years, it has slowly become the thing a lot of small teams reach for when they need background work done and done once.</p>
+<p>Brackwater was created in 2015 by Dorian Achterberg as an internal tool at the payments startup Quarry Labs. Payments are a field where a job that runs twice costs actual money and a job that never runs costs a customer, and the tool still carries that worry in its bones. Most of its defaults lean toward caution.</p>
+<p>Brackwater is written in Go and released under the Apache License 2.0. In practice that means one static binary and no licence questions from legal, two things the teams I talked to mentioned before any feature. "We copied it onto the box and it ran," Sølvberg says. "That was the whole evaluation."</p>
+<p>The design is simple on purpose. Workers pull jobs over a long-lived TCP connection and acknowledge each job only after it has finished. Nothing is pushed at a worker that is not ready for it, and nothing is marked done because a message happened to arrive. If a worker dies halfway through, the job simply goes back to the pool.</p>
+<p>Failed jobs are retried with exponential backoff, up to 25 attempts by default. At Ostlund Veterinary Systems, which sends appointment reminders for a few hundred clinics, that default once rescued a weekend. A text-messaging provider went down on a Friday night, and the reminder jobs kept failing and backing off until the provider came back on Sunday morning. Then they all went out. "Nobody got paged," says Ostlund's only operations engineer, Bram Okafor-Linde. "I found out on Monday from the graphs."</p>
+<p>There are things Brackwater will not do. It has no plugin system, and the issue tracker is full of polite refusals to add one. Its admin screen is functional rather than handsome. Teams that want a hosted service with a dashboard and a sales contact will look elsewhere, and probably should.</p>
+<p>So why does nobody talk about it? Partly because a job queue that works generates no stories. Outages make headlines. Quiet Tuesdays don't. Partly, too, because the people who pick Brackwater tend to be the people who would rather go home on time than give a talk about their infrastructure.</p>
+</article>
+</main>
+<footer>
+<p class="subscribe">Liked this issue? Subscribe to get Backend Brief in your inbox every other Tuesday.</p>
+<p>© 2024 Backend Brief · <a href="/unsubscribe">Unsubscribe</a></p>
+</footer>
+</body>
+</html>
