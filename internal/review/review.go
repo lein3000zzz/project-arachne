@@ -58,17 +58,31 @@ type Config struct {
 	Timeout      time.Duration
 }
 
+// Turn is what a review waits for before it starts: a model shared with
+// someone who goes first. Wait returns once the review may start, or with
+// ctx's error.
+type Turn interface {
+	Wait(ctx context.Context) error
+}
+
 type Reviewer struct {
 	logger *zap.SugaredLogger
 	chat   llm.Client
 	index  Index
 	store  Store
 	cfg    Config
+	turn   Turn
 }
 
 // New takes a nil index when there is none to search; the tool then says so.
 func New(logger *zap.SugaredLogger, chat llm.Client, index Index, store Store, cfg Config) *Reviewer {
 	return &Reviewer{logger: logger, chat: chat, index: index, store: store, cfg: cfg}
+}
+
+// Waits makes every review wait for t before it starts.
+func (r *Reviewer) Waits(t Turn) *Reviewer {
+	r.turn = t
+	return r
 }
 
 const (
@@ -116,6 +130,14 @@ var verdictTool = llm.Tool{
 // Admit reviews doc and records the verdict. An error means no verdict could
 // be had - the model unreachable - and the page should be tried again later.
 func (r *Reviewer) Admit(ctx context.Context, doc *documents.Document) (bool, error) {
+	// Outside the timeout: waiting is not a failed review, which would cost the
+	// page one of its indexing attempts.
+	if r.turn != nil {
+		if err := r.turn.Wait(ctx); err != nil {
+			return false, err
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
 	defer cancel()
 

@@ -20,6 +20,18 @@ type Gate struct {
 	lastDone time.Time
 	running  map[uint64]context.CancelCauseFunc
 	next     uint64
+
+	announcer Announcer
+	// The state last told to the announcer, and whether a goroutine is telling.
+	told    bool
+	telling bool
+}
+
+// Announcer hears when the foreground turns busy and when it is idle again,
+// for processes the gate cannot reach that share the model.
+type Announcer interface {
+	Busy()
+	Idle()
 }
 
 // NewGate takes how long the foreground must have been idle before a
@@ -31,6 +43,19 @@ func NewGate(quiet time.Duration) *Gate {
 	close(idle)
 
 	return &Gate{quiet: quiet, idle: idle, running: map[uint64]context.CancelCauseFunc{}}
+}
+
+// Announces makes the gate tell a when the foreground turns busy and when it
+// turns idle. a is told from a goroutine of its own, one call at a time, so a
+// slow one holds up no answer; it hears where things stand once it is free,
+// and a spell that came and went meanwhile goes untold.
+func (g *Gate) Announces(a Announcer) *Gate {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.announcer = a
+
+	return g
 }
 
 // Foreground wraps a client whose calls someone is waiting on. A nil client
@@ -132,6 +157,9 @@ func (g *Gate) enter() {
 	}
 
 	g.foreground++
+	if g.foreground == 1 {
+		g.announce()
+	}
 
 	for _, cancel := range g.running {
 		cancel(ErrYielded)
@@ -146,6 +174,41 @@ func (g *Gate) leave() {
 	if g.foreground == 0 {
 		g.lastDone = time.Now()
 		close(g.idle)
+		g.announce()
+	}
+}
+
+// announce runs with g.mu held.
+func (g *Gate) announce() {
+	if g.announcer == nil || g.telling {
+		return
+	}
+
+	g.telling = true
+
+	go g.tell()
+}
+
+func (g *Gate) tell() {
+	for {
+		g.mu.Lock()
+
+		busy := g.foreground > 0
+		if busy == g.told {
+			g.telling = false
+			g.mu.Unlock()
+
+			return
+		}
+
+		g.told = busy
+		g.mu.Unlock()
+
+		if busy {
+			g.announcer.Busy()
+		} else {
+			g.announcer.Idle()
+		}
 	}
 }
 

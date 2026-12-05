@@ -22,6 +22,7 @@ import (
 	"web-crawler/internal/review"
 	"web-crawler/internal/runs"
 	"web-crawler/internal/searchapi"
+	"web-crawler/internal/turns"
 	"web-crawler/internal/uploads"
 	"web-crawler/internal/weblookup"
 
@@ -30,8 +31,9 @@ import (
 
 const (
 	startupTimeout = 2 * time.Minute
-	// One short rank lookup per request.
-	searchDBConns = 8
+	// One short rank lookup per request, and one held while the model answers
+	// someone.
+	searchDBConns = 9
 )
 
 func main() {
@@ -103,7 +105,10 @@ func main() {
 		serverModel = searchapi.ServerModel{Provider: cfg.Chat.Provider, Model: serverChat.Model()}
 	}
 
-	gate := llm.NewGate(5 * time.Second)
+	// The crawler reviews pages with the same model: it holds back while the
+	// gate is busy.
+	announcer := turns.NewAnnouncer(logger, db)
+	gate := llm.NewGate(5 * time.Second).Announces(announcer)
 
 	own := platform.NewEndpoints(logger, cfg, sm, db)
 	if own != nil {
@@ -346,6 +351,7 @@ func main() {
 	}
 
 	<-sketched
+	announcer.Close()
 	db.Close()
 
 	if err := store.Close(shutdownCtx); err != nil {

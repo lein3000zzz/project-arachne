@@ -20,6 +20,7 @@ import (
 	"web-crawler/internal/processor"
 	"web-crawler/internal/processor/queue"
 	"web-crawler/internal/runs"
+	"web-crawler/internal/turns"
 	"web-crawler/internal/uploads"
 	"web-crawler/internal/utils"
 	"web-crawler/internal/webcrawler"
@@ -163,9 +164,10 @@ func initDocumentSink(logger *zap.SugaredLogger, cfg appconfig.Config, sm manage
 
 	chunking := indexing.NewChunkingSink(logger, textChunker, hashes, indexing.NewVectorSink(embedder, store))
 
-	// A nil *Reviewer in the interface would not compare equal to nil.
+	// A nil *Reviewer in the interface would not compare equal to nil. Reviews
+	// share the model with search, whose answers go first.
 	if reviewer := platform.NewReviewer(logger, cfg, sm, store, db); reviewer != nil {
-		chunking.Gated(reviewer)
+		chunking.Gated(reviewer.Waits(turns.NewWaiter(logger, db)))
 	}
 
 	return indexing.NewQueuedSink(logger, chunking, indexing.NewPostgresQueue(db), progress, indexing.QueuedConfig{

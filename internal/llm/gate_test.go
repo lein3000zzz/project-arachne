@@ -3,6 +3,8 @@ package llm
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -182,4 +184,138 @@ func TestAGatedClientNamesItsModel(t *testing.T) {
 	if g.Foreground(nil) != nil || g.Background(nil) != nil {
 		t.Error("no model came out as one")
 	}
+}
+
+// heard records what an announcer was told. Busy blocks while hold is open.
+type heard struct {
+	mu   sync.Mutex
+	news []string
+	hold chan struct{}
+}
+
+func (h *heard) Busy() {
+	if h.hold != nil {
+		<-h.hold
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.news = append(h.news, "busy")
+}
+
+func (h *heard) Idle() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.news = append(h.news, "idle")
+}
+
+func (h *heard) told() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return strings.Join(h.news, " ")
+}
+
+func TestTheGateAnnouncesOnlyWhenTheForegroundTurnsBusyOrIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first, second := held{release: make(chan struct{})}, held{release: make(chan struct{})}
+		h := &heard{}
+		g := NewGate(time.Second).Announces(h)
+
+		done := make(chan struct{})
+		run := func(model held) {
+			go func() {
+				_, _ = g.Foreground(model).Stream(t.Context(), Request{}, nil)
+				done <- struct{}{}
+			}()
+			synctest.Wait()
+		}
+
+		run(first)
+		if got := h.told(); got != "busy" {
+			t.Fatalf("told %q once an answer started", got)
+		}
+
+		run(second)
+		close(first.release)
+		<-done
+		synctest.Wait()
+
+		if got := h.told(); got != "busy" {
+			t.Fatalf("told %q while answers overlapped", got)
+		}
+
+		close(second.release)
+		<-done
+		synctest.Wait()
+
+		if got := h.told(); got != "busy idle" {
+			t.Fatalf("told %q once the last answer finished", got)
+		}
+
+		again := held{release: make(chan struct{})}
+		run(again)
+		close(again.release)
+		<-done
+		synctest.Wait()
+
+		if got := h.told(); got != "busy idle busy idle" {
+			t.Errorf("told %q after another answer", got)
+		}
+
+		// A background call is no news.
+		time.Sleep(time.Second)
+		if _, err := g.Background(again).Stream(t.Context(), Request{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		if got := h.told(); got != "busy idle busy idle" {
+			t.Errorf("told %q after a background call", got)
+		}
+	})
+}
+
+func TestASlowAnnouncerNeverHoldsUpAnAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		long, short := held{release: make(chan struct{})}, held{release: make(chan struct{})}
+		close(short.release)
+
+		h := &heard{hold: make(chan struct{})}
+		g := NewGate(time.Second).Announces(h)
+
+		answered := make(chan error)
+		go func() {
+			_, err := g.Foreground(long).Stream(t.Context(), Request{}, nil)
+			answered <- err
+		}()
+		// The announcer is stuck telling that the model is busy.
+		synctest.Wait()
+
+		quick := func() {
+			t.Helper()
+
+			started := time.Now()
+			if _, err := g.Foreground(short).Stream(t.Context(), Request{}, nil); err != nil || time.Since(started) != 0 {
+				t.Fatalf("%v after %v: an answer waited on the announcer", err, time.Since(started))
+			}
+		}
+
+		quick()
+		close(long.release)
+		if err := <-answered; err != nil {
+			t.Fatal(err)
+		}
+		quick()
+
+		// Told late, it hears where things stand now, not every spell it missed.
+		close(h.hold)
+		synctest.Wait()
+
+		if got := h.told(); got != "busy idle" {
+			t.Errorf("told %q", got)
+		}
+	})
 }
