@@ -23,9 +23,19 @@ const (
 	Different  = "different"
 )
 
-// Asked as a retrieval of statements asserting the same fact, the embedder
-// set restatements apart from facts on the same topic; plain, it did not.
-const embedInstruction = "Instruct: Given a statement, retrieve statements that assert the same fact\nQuery: "
+// Claims are embedded as they are, with no instruction. Asked to retrieve
+// statements asserting the same fact, the embedder set restatements apart from
+// facts on one topic - and contradictions with them, which are facts on one
+// topic: on the poisoned-lab fixture 5 of 8 known contradictions fell under
+// the shortlist that way, 2 of 8 plain. The flavour is part of the key facts
+// are embedded under, so a change embeds every fact again.
+const embedFlavour = "plain"
+
+func embedKey(e embedding.Embedder) string { return e.Model() + "/" + embedFlavour }
+
+// Pairs this close whose quotes are the same words are one sentence read twice
+// - a reprint, a quotation: the same claim, without asking the model.
+const quotedSame = 0.9
 
 const relatePrompt = `You compare two statements taken from different sources.
 
@@ -66,13 +76,14 @@ type Claim struct {
 	ID     string
 	URL    string
 	Text   string
+	Quote  string
 	Vector []float32
 }
 
 type RelateConfig struct {
 	// Pairs at least this similar are shown to the model; the rest are
-	// different facts. On a labelled set every restatement scored 0.77 or
-	// more, every different fact 0.75 or less, contradictions 0.55 to 0.96.
+	// different facts. Embedded plain, known contradictions on the
+	// poisoned-lab fixture scored 0.40 to 0.98, six of eight 0.63 or more.
 	Shortlist float64
 	// Pairs asked about per sweep: digesting new pages goes on between.
 	PairsPerSweep int
@@ -103,7 +114,7 @@ type labWork struct {
 }
 
 func NewRelater(logger *zap.SugaredLogger, store RelateStore, embedder embedding.Embedder, model llm.Client, sketches Sketches, cfg RelateConfig) *Relater {
-	cfg.Shortlist = cmp.Or(cfg.Shortlist, 0.70)
+	cfg.Shortlist = cmp.Or(cfg.Shortlist, 0.62)
 	cfg.PairsPerSweep = cmp.Or(cfg.PairsPerSweep, 40)
 	cfg.EmbedBatch = cmp.Or(cfg.EmbedBatch, 32)
 
@@ -113,14 +124,14 @@ func NewRelater(logger *zap.SugaredLogger, store RelateStore, embedder embedding
 // Embed gives every live fact an embedding by the current embedder.
 func (r *Relater) Embed(ctx context.Context) error {
 	for {
-		claims, err := r.store.Unembedded(ctx, r.embedder.Model(), r.cfg.EmbedBatch)
+		claims, err := r.store.Unembedded(ctx, embedKey(r.embedder), r.cfg.EmbedBatch)
 		if err != nil || len(claims) == 0 {
 			return err
 		}
 
 		texts := make([]string, len(claims))
 		for i, c := range claims {
-			texts[i] = embedInstruction + c.Text
+			texts[i] = c.Text
 		}
 
 		vectors, err := r.embedder.Embed(ctx, texts)
@@ -136,7 +147,7 @@ func (r *Relater) Embed(ctx context.Context) error {
 			claims[i].Vector = unit(vectors[i])
 		}
 
-		if err := r.store.SaveEmbeddings(ctx, r.embedder.Model(), claims); err != nil {
+		if err := r.store.SaveEmbeddings(ctx, embedKey(r.embedder), claims); err != nil {
 			return err
 		}
 	}
@@ -145,7 +156,7 @@ func (r *Relater) Embed(ctx context.Context) error {
 // Relate asks about the pairs worth asking about, lab by lab, as far as the
 // sweep's budget goes; a lab is done once none is left.
 func (r *Relater) Relate(ctx context.Context) error {
-	labs, err := r.store.LabsToRelate(ctx, r.embedder.Model())
+	labs, err := r.store.LabsToRelate(ctx, embedKey(r.embedder))
 	if err != nil {
 		return err
 	}
@@ -180,13 +191,18 @@ func (r *Relater) Relate(ctx context.Context) error {
 type pair struct {
 	a, b       Claim
 	similarity float64
+	// Settled by the words quoted, not asked about.
+	quoted bool
 }
+
+// What a link settled by its quotes names as its judge.
+const quotedModel = "same words"
 
 // relateLab asks about the lab's pairs worth asking about, a budget at a
 // time. Pairs are found once: when the lab's facts change, only the new facts
 // are compared with the rest, never every pair again.
 func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget int) (done bool, asked int, err error) {
-	model := r.embedder.Model()
+	model := embedKey(r.embedder)
 
 	w := r.work[lab]
 	if w == nil || w.model != model {
@@ -217,6 +233,16 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 		}
 
 		p := w.queue[0]
+
+		if p.quoted {
+			if err := r.store.SaveLink(ctx, p.a.ID, p.b.ID, Same, p.similarity, quotedModel); err != nil {
+				return false, asked, err
+			}
+
+			w.queue = w.queue[1:]
+
+			continue
+		}
 
 		relation, err := r.judge(ctx, p.a.Text, p.b.Text)
 		if err != nil {
@@ -311,7 +337,7 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 			}
 
 			queued[k] = true
-			w.queue = append(w.queue, pair{a, b, s})
+			w.queue = append(w.queue, pair{a, b, s, s >= quotedSame && copies.SameWords(a.Quote, b.Quote)})
 		}
 	}
 

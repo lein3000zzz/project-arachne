@@ -16,6 +16,9 @@ const (
 	MaxFound     = 50
 )
 
+// Facts are embedded plain, as documents; what is asked is put as a query.
+const findInstruction = "Instruct: Given a question or a statement, retrieve statements that answer it or bear on it\nQuery: "
+
 // Which groups a find keeps.
 const (
 	OnlyAgreed    = "agreed"
@@ -209,7 +212,7 @@ func (s *LedgerService) score(ctx context.Context, labID, text string, groups []
 		return all(), nil
 	}
 
-	claims, err := s.store.LabClaims(ctx, labID, s.embedder.Model())
+	claims, err := s.store.LabClaims(ctx, labID, embedKey(s.embedder))
 	if err != nil {
 		return nil, err
 	}
@@ -225,9 +228,7 @@ func (s *LedgerService) score(ctx context.Context, labID, text string, groups []
 		return all(), nil
 	}
 
-	// Facts were embedded as statements to match other statements; a question
-	// is put the same way, as the statement it looks for.
-	got, err := s.embedder.Embed(ctx, []string{embedInstruction + text})
+	got, err := s.embedder.Embed(ctx, []string{findInstruction + text})
 	if err != nil {
 		return nil, fmt.Errorf("embedding the query: %w", err)
 	}

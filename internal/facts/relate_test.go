@@ -22,7 +22,7 @@ type memRelate struct {
 }
 
 func (m *memRelate) LabState(_ context.Context, lab string) (string, string, error) {
-	return m.uptos[lab], "words", nil
+	return m.uptos[lab], "words/plain", nil
 }
 
 func (m *memRelate) Unembedded(_ context.Context, _ string, limit int) ([]Claim, error) {
@@ -105,7 +105,7 @@ func (e *wordEmbedder) Embed(_ context.Context, texts []string) ([][]float32, er
 	out := make([][]float32, len(texts))
 
 	for i, t := range texts {
-		t = strings.TrimPrefix(t, embedInstruction)
+		t = strings.TrimPrefix(t, findInstruction)
 		v := []float32{0, 0, 0}
 		switch strings.Fields(t)[0] {
 		case "chiefs":
@@ -301,5 +301,35 @@ func TestAJudgmentThatGaveWayIsNotRecordedAndIsAskedAgain(t *testing.T) {
 	model.err = nil
 	if err := r.Relate(ctx); err != nil || store.links[key("1", "2")] != Same || store.states["lab"] != store.signature() {
 		t.Errorf("%v, links %v, state %v: the pair was not asked again", err, store.links, store.states)
+	}
+}
+
+func TestOneSentenceOnTwoPagesIsTheSameClaimWithoutAskingTheModel(t *testing.T) {
+	quote := "Chiefs compete with the state for the loyalty of villages far from the capital."
+	store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "chiefs compete with the state", Quote: quote},
+		{ID: "2", URL: "reprint", Text: "chiefs compete with the state for villages", Quote: "  " + quote},
+		{ID: "3", URL: "b", Text: "chiefs rival the state", Quote: "Chiefs rival the state everywhere they can, it is said."},
+	}}
+	j := &judge{}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, j, noSketches{}, RelateConfig{Shortlist: 0.7})
+
+	_ = r.Embed(context.Background())
+	if err := r.Relate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if store.links[key("1", "2")] != Same || store.links[key("1", "3")] != Same || store.links[key("2", "3")] != Same {
+		t.Errorf("links %v", store.links)
+	}
+
+	for _, q := range j.asked {
+		if strings.Contains(q, "for villages") && strings.Contains(q, "A: chiefs compete with the state\n") {
+			t.Errorf("a pair quoting one sentence was asked about:\n%s", q)
+		}
+	}
+
+	if len(j.asked) != 4 {
+		t.Errorf("%d questions, want 4: two pairs asked both ways, the quoted one not at all", len(j.asked))
 	}
 }

@@ -477,7 +477,7 @@ func Default() Config {
 			Enabled:       true,
 			MaxChunks:     12,
 			Every:         Duration(30 * time.Second),
-			Shortlist:     0.70,
+			Shortlist:     0.62,
 			PairsPerSweep: 40,
 			Answers:       true,
 		},

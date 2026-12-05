@@ -69,7 +69,7 @@ func (s *PostgresStore) LabsToRelate(ctx context.Context, model string) (map[str
 
 func (s *PostgresStore) LabClaims(ctx context.Context, labID, model string) ([]Claim, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT f.id, f.url, f.claim, f.embedding FROM facts f
+		SELECT f.id, f.url, f.claim, f.quote, f.embedding FROM facts f
 		WHERE f.id IN (SELECT id FROM (`+labFactIDs+`) lf WHERE lab_id = $2)
 		ORDER BY f.id`, model, labID)
 	if err != nil {
@@ -78,7 +78,7 @@ func (s *PostgresStore) LabClaims(ctx context.Context, labID, model string) ([]C
 
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Claim, error) {
 		var c Claim
-		err := row.Scan(&c.ID, &c.URL, &c.Text, &c.Vector)
+		err := row.Scan(&c.ID, &c.URL, &c.Text, &c.Quote, &c.Vector)
 
 		return c, err
 	})
