@@ -110,9 +110,10 @@ type Request struct {
 	Note string
 
 	// Set per question to compare conditions on the same server: passages
-	// instead of the ledger's facts, another excerpt length, another
-	// temperature. Zero values take the configuration.
+	// instead of the ledger's facts, no publication dates, another excerpt
+	// length, another temperature. Zero values take the configuration.
 	Passages    bool
+	NoDates     bool
 	SourceRunes int
 	Temperature *float64
 }
@@ -234,7 +235,9 @@ func (s *Service) Read(ctx context.Context, req Request) (Result, error) {
 		return Result{}, err
 	}
 
-	s.date(ctx, sources)
+	if !req.NoDates {
+		s.date(ctx, sources)
+	}
 
 	res := Result{
 		Scope: scopeOf(sources, req.LabURLs != nil), Weak: weak, Sources: sources, Results: found, Model: llm.ModelOf(ctx, s.chat), Cited: []int{},

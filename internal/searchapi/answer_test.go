@@ -270,9 +270,9 @@ func TestAQuestionsConditionsAreSetPerRequest(t *testing.T) {
 		return rec
 	}
 
-	rec := get("/answer?q=x&facts=0&lab_only=1&excerpt=1500&temperature=0&labs=" + tid(3))
+	rec := get("/answer?q=x&facts=0&dates=0&lab_only=1&excerpt=1500&temperature=0&labs=" + tid(3))
 	got := answerer.got
-	if rec.Code != http.StatusOK || !got.Passages || !got.LabOnly || got.SourceRunes != 1500 || got.Temperature == nil || *got.Temperature != 0 {
+	if rec.Code != http.StatusOK || !got.Passages || !got.NoDates || !got.LabOnly || got.SourceRunes != 1500 || got.Temperature == nil || *got.Temperature != 0 {
 		t.Errorf("%d %s; %+v", rec.Code, rec.Body, got)
 	}
 
@@ -281,7 +281,7 @@ func TestAQuestionsConditionsAreSetPerRequest(t *testing.T) {
 	}
 
 	get("/answer?q=x&note=0&labs=" + tid(3))
-	if answerer.got.Note != "" || answerer.got.Passages || answerer.got.Temperature != nil {
+	if answerer.got.Note != "" || answerer.got.Passages || answerer.got.NoDates || answerer.got.Temperature != nil {
 		t.Errorf("note=0 and defaults: %+v", answerer.got)
 	}
 

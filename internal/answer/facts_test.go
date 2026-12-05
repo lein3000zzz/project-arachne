@@ -226,4 +226,9 @@ func TestTheModelIsToldWhenEachSourceWasPublished(t *testing.T) {
 	if res.Sources[0].Published == nil || res.Sources[1].Published != nil {
 		t.Errorf("sources %+v", res.Sources)
 	}
+
+	_, _ = s.Answer(context.Background(), Request{Query: "does zig have a package manager", NoDates: true}, Events{})
+	if strings.Contains(chat.got.Messages[0].Content, "Published:") {
+		t.Error("dates shown when a question asks for none")
+	}
 }
