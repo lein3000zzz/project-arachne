@@ -364,7 +364,7 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 }
 
 // oneSentence says whether two claims quote one sentence: the same words at
-// about one length, and the same numbers in the claims. SameWords alone passes
+// about one length, and the same numbers and negations in the claims. SameWords alone passes
 // a sentence inside a longer quote, and the embedder scores claims a date
 // apart all but alike.
 func oneSentence(a, b Claim) bool {
@@ -381,7 +381,8 @@ func numbers(text string) []string {
 
 	for _, w := range strings.Fields(strings.ToLower(text)) {
 		w = strings.TrimFunc(w, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-		if strings.ContainsFunc(w, unicode.IsDigit) {
+		// A negation flips a claim as surely as a number does.
+		if strings.ContainsFunc(w, unicode.IsDigit) || negations[w] || strings.HasSuffix(w, "n't") {
 			out = append(out, w)
 		}
 	}
@@ -389,6 +390,11 @@ func numbers(text string) []string {
 	slices.Sort(out)
 
 	return slices.Compact(out)
+}
+
+var negations = map[string]bool{
+	"not": true, "no": true, "never": true, "none": true, "nor": true, "neither": true, "without": true,
+	"не": true, "нет": true, "ни": true, "никогда": true, "без": true, "нельзя": true,
 }
 
 // judge asks both ways round: the pair is the same only when both say so, and

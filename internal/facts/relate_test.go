@@ -374,6 +374,25 @@ func TestClaimsQuotingOneSentenceWithOtherNumbersAreAskedAbout(t *testing.T) {
 	}
 }
 
+func TestClaimsQuotingOneSentenceOneDenyingItAreAskedAbout(t *testing.T) {
+	quote := "Chiefs met the governor at the old fort on the river every spring."
+	store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "chiefs met the governor at the fort", Quote: quote},
+		{ID: "2", URL: "b", Text: "chiefs never met the governor at the fort", Quote: quote},
+	}}
+	j := &judge{}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, j, noSketches{}, RelateConfig{Shortlist: 0.7})
+
+	_ = r.Embed(context.Background())
+	if err := r.Relate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(j.asked) != 2 {
+		t.Errorf("asked %d: a claim and its denial were taken for one", len(j.asked))
+	}
+}
+
 func TestAFactWhosePageJoinedTheLabSinceItWasRelatedIsComparedThoughItsIDIsOld(t *testing.T) {
 	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
