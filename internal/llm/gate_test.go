@@ -218,79 +218,110 @@ func (h *heard) told() string {
 	return strings.Join(h.news, " ")
 }
 
-func TestTheGateAnnouncesOnlyWhenTheForegroundTurnsBusyOrIdle(t *testing.T) {
+func TestTheGateAnnouncesOnlyWhenTheFirstHoldStartsAndTheLastEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		first, second := held{release: make(chan struct{})}, held{release: make(chan struct{})}
 		h := &heard{}
 		g := NewGate(time.Second).Announces(h)
 
-		done := make(chan struct{})
-		run := func(model held) {
-			go func() {
-				_, _ = g.Foreground(model).Stream(t.Context(), Request{}, nil)
-				done <- struct{}{}
-			}()
-			synctest.Wait()
-		}
-
-		run(first)
-		if got := h.told(); got != "busy" {
-			t.Fatalf("told %q once an answer started", got)
-		}
-
-		run(second)
-		close(first.release)
-		<-done
+		first := g.Hold()
 		synctest.Wait()
 
 		if got := h.told(); got != "busy" {
-			t.Fatalf("told %q while answers overlapped", got)
+			t.Fatalf("told %q once a request was held", got)
 		}
 
-		close(second.release)
-		<-done
+		second := g.Hold()
+		first()
+		synctest.Wait()
+
+		if got := h.told(); got != "busy" {
+			t.Fatalf("told %q while holds overlapped", got)
+		}
+
+		second()
+		second()
 		synctest.Wait()
 
 		if got := h.told(); got != "busy idle" {
-			t.Fatalf("told %q once the last answer finished", got)
+			t.Fatalf("told %q once the last hold ended", got)
 		}
 
-		again := held{release: make(chan struct{})}
-		run(again)
-		close(again.release)
-		<-done
+		again := g.Hold()
+		synctest.Wait()
+		again()
 		synctest.Wait()
 
 		if got := h.told(); got != "busy idle busy idle" {
-			t.Errorf("told %q after another answer", got)
+			t.Errorf("told %q after another hold", got)
+		}
+	})
+}
+
+func TestForegroundCallsAloneAreNoNewsToTheAnnouncer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		long, short := held{release: make(chan struct{})}, held{release: make(chan struct{})}
+		close(short.release)
+
+		h := &heard{}
+		g := NewGate(time.Second).Announces(h)
+
+		// Long background jobs use the foreground client too; announcing
+		// their calls would hold the crawler back while nobody waits.
+		done := make(chan struct{})
+		go func() {
+			_, _ = g.Foreground(long).Stream(t.Context(), Request{}, nil)
+			close(done)
+		}()
+		synctest.Wait()
+
+		if _, err := g.Foreground(short).Stream(t.Context(), Request{}, nil); err != nil {
+			t.Fatal(err)
 		}
 
-		// A background call is no news.
+		close(long.release)
+		<-done
+
 		time.Sleep(time.Second)
-		if _, err := g.Background(again).Stream(t.Context(), Request{}, nil); err != nil {
+		if _, err := g.Background(short).Stream(t.Context(), Request{}, nil); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
 
-		if got := h.told(); got != "busy idle busy idle" {
-			t.Errorf("told %q after a background call", got)
+		if got := h.told(); got != "" {
+			t.Errorf("told %q with no request held", got)
+		}
+
+		// A call made while a request is held adds nothing to the news.
+		release := g.Hold()
+		synctest.Wait()
+
+		if _, err := g.Foreground(short).Stream(t.Context(), Request{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		if got := h.told(); got != "busy" {
+			t.Errorf("told %q after a call within a hold", got)
+		}
+
+		release()
+		synctest.Wait()
+
+		if got := h.told(); got != "busy idle" {
+			t.Errorf("told %q around one hold", got)
 		}
 	})
 }
 
 func TestASlowAnnouncerNeverHoldsUpAnAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		long, short := held{release: make(chan struct{})}, held{release: make(chan struct{})}
+		short := held{release: make(chan struct{})}
 		close(short.release)
 
 		h := &heard{hold: make(chan struct{})}
 		g := NewGate(time.Second).Announces(h)
 
-		answered := make(chan error)
-		go func() {
-			_, err := g.Foreground(long).Stream(t.Context(), Request{}, nil)
-			answered <- err
-		}()
+		first := g.Hold()
 		// The announcer is stuck telling that the model is busy.
 		synctest.Wait()
 
@@ -298,16 +329,15 @@ func TestASlowAnnouncerNeverHoldsUpAnAnswer(t *testing.T) {
 			t.Helper()
 
 			started := time.Now()
+			release := g.Hold()
 			if _, err := g.Foreground(short).Stream(t.Context(), Request{}, nil); err != nil || time.Since(started) != 0 {
 				t.Fatalf("%v after %v: an answer waited on the announcer", err, time.Since(started))
 			}
+			release()
 		}
 
 		quick()
-		close(long.release)
-		if err := <-answered; err != nil {
-			t.Fatal(err)
-		}
+		first()
 		quick()
 
 		// Told late, it hears where things stand now, not every spell it missed.

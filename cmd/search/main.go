@@ -105,8 +105,8 @@ func main() {
 		serverModel = searchapi.ServerModel{Provider: cfg.Chat.Provider, Model: serverChat.Model()}
 	}
 
-	// The crawler reviews pages with the same model: it holds back while the
-	// gate is busy.
+	// The crawler reviews pages with the same model: it holds back while an
+	// answer someone waits on holds the gate.
 	announcer := turns.NewAnnouncer(logger, db)
 	gate := llm.NewGate(5 * time.Second).Announces(announcer)
 
@@ -115,8 +115,10 @@ func main() {
 		ownEndpoints = own
 	}
 
+	var router *endpoints.Router
 	if serverChat != nil || own != nil {
-		chat = endpoints.NewRouter(ownEndpoints, gate.Foreground(serverChat))
+		router = endpoints.NewRouter(ownEndpoints, gate.Foreground(serverChat))
+		chat = router
 	}
 
 	// The ledger digests lab pages with the server's model, never a user's.
@@ -285,7 +287,9 @@ func main() {
 	}
 
 	services.Questions = questions.NewStore(db)
-	services.Turns = gate
+	if router != nil {
+		services.Turns = serverTurns{gate: gate, router: router}
+	}
 
 	handler := searchapi.NewHandler(logger, services, searchapi.Config{
 		ServerModel:      serverModel,
@@ -364,4 +368,19 @@ func main() {
 	}
 
 	logger.Info("Exited cleanly")
+}
+
+// serverTurns holds the server's model only for a request that will use it: a
+// user on their own endpoint leaves it to the ledger and the crawler.
+type serverTurns struct {
+	gate   *llm.Gate
+	router *endpoints.Router
+}
+
+func (t serverTurns) Hold(ctx context.Context) (release func()) {
+	if !t.router.UsesServer(ctx) {
+		return func() {}
+	}
+
+	return t.gate.Hold()
 }

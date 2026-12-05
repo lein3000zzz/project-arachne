@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"web-crawler/internal/answer"
+	"web-crawler/internal/auth"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/questions"
 	"web-crawler/internal/retrieval"
@@ -347,11 +349,38 @@ func TestWhatALabCouldNotAnswerIsKeptAsItsGap(t *testing.T) {
 	}
 }
 
-type fakeTurns struct{ held, released int }
+// fakeTurns holds as main's does: not for the user whose calls go to their
+// own endpoint.
+type fakeTurns struct {
+	own string
 
-func (f *fakeTurns) Hold() func() {
+	mu             sync.Mutex
+	held, released int
+}
+
+func (f *fakeTurns) Hold(ctx context.Context) func() {
+	if user, ok := auth.UserFrom(ctx); ok && user.ID == f.own {
+		return func() {}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	f.held++
-	return func() { f.released++ }
+
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		f.released++
+	}
+}
+
+func (f *fakeTurns) counts() (held, released int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.held, f.released
 }
 
 // heldAnswerer answers like fakeAnswerer, noting whether the model was held.
@@ -362,22 +391,51 @@ type heldAnswerer struct {
 }
 
 func (h *heldAnswerer) Answer(ctx context.Context, req answer.Request, events answer.Events) (answer.Result, error) {
-	h.held = append(h.held, h.turns.held > h.turns.released)
+	held, released := h.turns.counts()
+	h.held = append(h.held, held > released)
+
 	return h.fakeAnswerer.Answer(ctx, req, events)
 }
 
-func TestAnAnswerHoldsTheModelFromItsFirstStep(t *testing.T) {
-	turns := &fakeTurns{}
+// askEveryWay asks once as JSON, once streamed and once over MCP.
+func askEveryWay(t *testing.T, turns *fakeTurns) *heldAnswerer {
+	t.Helper()
+
 	answerer := &heldAnswerer{fakeAnswerer: &fakeAnswerer{}, turns: turns}
-	handler := newTestHandler(Services{Searcher: &fakeSearcher{}, Answerer: answerer, Turns: turns},
-		Config{DefaultLimit: 10, MaxLimit: 50, RequestTimeout: time.Second, AnswerTimeout: time.Second})
+	services := Services{Searcher: &fakeSearcher{}, Answerer: answerer, Turns: turns}
+	handler := newTestHandler(services, testConfig())
 
 	for _, target := range []string{"/answer?q=chiefs&note=0", "/answer/stream?q=chiefs"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, signedIn(httptest.NewRequest(http.MethodGet, target, nil)))
 	}
 
-	if len(answerer.held) != 2 || !answerer.held[0] || !answerer.held[1] || turns.held != 2 || turns.released != 2 {
-		t.Errorf("held while answering %v; held %d, released %d", answerer.held, turns.held, turns.released)
+	session, _, err := connect(t, mcpServer(t, services), testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res, text := call(t, session, "ask", map[string]any{"question": "chiefs"}, false); res.IsError {
+		t.Fatal(text)
+	}
+
+	return answerer
+}
+
+func TestAnAnswerHoldsTheModelFromItsFirstStep(t *testing.T) {
+	turns := &fakeTurns{}
+	answerer := askEveryWay(t, turns)
+
+	if held, released := turns.counts(); !reflect.DeepEqual(answerer.held, []bool{true, true, true}) || held != 3 || released != 3 {
+		t.Errorf("held while answering %v; held %d, released %d", answerer.held, held, released)
+	}
+}
+
+func TestAnAnswerFromTheUsersOwnEndpointHoldsNothing(t *testing.T) {
+	turns := &fakeTurns{own: testUser.ID}
+	answerer := askEveryWay(t, turns)
+
+	if held, released := turns.counts(); len(answerer.held) != 3 || held != 0 || released != 0 {
+		t.Errorf("answered %d times; held %d, released %d", len(answerer.held), held, released)
 	}
 }

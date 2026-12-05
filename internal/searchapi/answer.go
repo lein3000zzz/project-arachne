@@ -38,18 +38,19 @@ type answerHandler struct {
 }
 
 // Turns is optional: without it, answers do not hold back background work
-// on the shared model.
+// on the shared model. ctx carries who asks: a user whose calls go to their
+// own endpoint need not hold the server's model.
 type Turns interface {
-	Hold() (release func())
+	Hold(ctx context.Context) (release func())
 }
 
 // hold makes the model the answer's from its first step, searching included.
-func (h *answerHandler) hold() (release func()) {
+func (h *answerHandler) hold(ctx context.Context) (release func()) {
 	if h.turns == nil {
 		return func() {}
 	}
 
-	return h.turns.Hold()
+	return h.turns.Hold(ctx)
 }
 
 type WebLookup interface {
@@ -149,7 +150,7 @@ func (h *answerHandler) serveJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	defer h.hold()()
+	defer h.hold(r.Context())()
 
 	ctx, cancel := h.context(r)
 	defer cancel()
@@ -397,7 +398,7 @@ func (h *answerHandler) stream(w http.ResponseWriter, r *http.Request, timeout t
 
 	// Only now: a look on the web waits for its pages to be reviewed, and
 	// reviews wait while the model is held.
-	defer h.hold()()
+	defer h.hold(ctx)()
 
 	// A write failing means the reader is gone; returning the error stops the
 	// model generating for nobody.

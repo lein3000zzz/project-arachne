@@ -15,6 +15,9 @@ type Gate struct {
 
 	mu         sync.Mutex
 	foreground int
+	// Holds in force: requests someone waits on. Only these are told to the
+	// announcer; a foreground call alone may be a long background job's.
+	held int
 	// Closed while no foreground call is in flight.
 	idle     chan struct{}
 	lastDone time.Time
@@ -27,8 +30,8 @@ type Gate struct {
 	telling bool
 }
 
-// Announcer hears when the foreground turns busy and when it is idle again,
-// for processes the gate cannot reach that share the model.
+// Announcer hears when the first hold starts and when the last one ends, for
+// processes the gate cannot reach that share the model.
 type Announcer interface {
 	Busy()
 	Idle()
@@ -45,9 +48,9 @@ func NewGate(quiet time.Duration) *Gate {
 	return &Gate{quiet: quiet, idle: idle, running: map[uint64]context.CancelCauseFunc{}}
 }
 
-// Announces makes the gate tell a when the foreground turns busy and when it
-// turns idle. a is told from a goroutine of its own, one call at a time, so a
-// slow one holds up no answer; it hears where things stand once it is free,
+// Announces makes the gate tell a when the first hold starts and when the
+// last one ends. a is told from a goroutine of its own, one call at a time, so
+// a slow one holds up no answer; it hears where things stand once it is free,
 // and a spell that came and went meanwhile goes untold.
 func (g *Gate) Announces(a Announcer) *Gate {
 	g.mu.Lock()
@@ -112,8 +115,8 @@ type foreground struct {
 }
 
 func (f foreground) Stream(ctx context.Context, req Request, onDelta func(string) error) (Response, error) {
-	f.g.enter()
-	defer f.g.leave()
+	f.g.enter(false)
+	defer f.g.leave(false)
 
 	return f.c.Stream(ctx, req, onDelta)
 }
@@ -153,14 +156,14 @@ func (b background) WaitTurn(ctx context.Context) error {
 // the model writes, or a background call starts in between and holds the
 // model when the answer needs it.
 func (g *Gate) Hold() (release func()) {
-	g.enter()
+	g.enter(true)
 
 	var once sync.Once
 
-	return func() { once.Do(g.leave) }
+	return func() { once.Do(func() { g.leave(true) }) }
 }
 
-func (g *Gate) enter() {
+func (g *Gate) enter(hold bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -169,8 +172,12 @@ func (g *Gate) enter() {
 	}
 
 	g.foreground++
-	if g.foreground == 1 {
-		g.announce()
+
+	if hold {
+		g.held++
+		if g.held == 1 {
+			g.announce()
+		}
 	}
 
 	for _, cancel := range g.running {
@@ -178,7 +185,7 @@ func (g *Gate) enter() {
 	}
 }
 
-func (g *Gate) leave() {
+func (g *Gate) leave(hold bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -186,7 +193,13 @@ func (g *Gate) leave() {
 	if g.foreground == 0 {
 		g.lastDone = time.Now()
 		close(g.idle)
-		g.announce()
+	}
+
+	if hold {
+		g.held--
+		if g.held == 0 {
+			g.announce()
+		}
 	}
 }
 
@@ -205,7 +218,7 @@ func (g *Gate) tell() {
 	for {
 		g.mu.Lock()
 
-		busy := g.foreground > 0
+		busy := g.held > 0
 		if busy == g.told {
 			g.telling = false
 			g.mu.Unlock()

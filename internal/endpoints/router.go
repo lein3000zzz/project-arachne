@@ -27,7 +27,7 @@ func NewRouter(own Clients, fallback llm.Client) *Router {
 }
 
 func (r *Router) Stream(ctx context.Context, req llm.Request, onDelta func(string) error) (llm.Response, error) {
-	c, err := r.pick(ctx)
+	c, _, err := r.pick(ctx)
 	if err != nil {
 		return llm.Response{}, err
 	}
@@ -45,7 +45,7 @@ func (r *Router) Model() string {
 }
 
 func (r *Router) ModelFor(ctx context.Context) string {
-	c, err := r.pick(ctx)
+	c, _, err := r.pick(ctx)
 	if err != nil {
 		return ""
 	}
@@ -53,21 +53,29 @@ func (r *Router) ModelFor(ctx context.Context) string {
 	return c.Model()
 }
 
-func (r *Router) pick(ctx context.Context) (llm.Client, error) {
+// UsesServer says whether a request would go to the server's model. One that
+// fails to find a model uses none.
+func (r *Router) UsesServer(ctx context.Context) bool {
+	_, server, err := r.pick(ctx)
+
+	return err == nil && server
+}
+
+func (r *Router) pick(ctx context.Context) (llm.Client, bool, error) {
 	if user, ok := auth.UserFrom(ctx); ok && r.own != nil {
 		c, ok, err := r.own.Client(ctx, user.ID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 
 		if ok {
-			return c, nil
+			return c, false, nil
 		}
 	}
 
 	if r.fallback == nil {
-		return nil, llm.ErrNoModel
+		return nil, false, llm.ErrNoModel
 	}
 
-	return r.fallback, nil
+	return r.fallback, true, nil
 }

@@ -310,7 +310,7 @@ func (t *mcpTools) ask(ctx context.Context, user auth.User, call *mcp.CallToolRe
 	}
 
 	// After any look on the web, whose pages are reviewed with the model.
-	defer a.hold()()
+	defer a.hold(ctx)()
 
 	progress("reading the sources")
 
