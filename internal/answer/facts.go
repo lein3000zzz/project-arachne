@@ -1,8 +1,10 @@
 package answer
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"web-crawler/internal/copies"
@@ -235,7 +237,12 @@ func annotate(shown string, n int, read []readFact) string {
 				continue
 			}
 
-			var also, copied, against []string
+			var also, copied []string
+
+			// What each contradicting source says: a sentence holding two
+			// facts is contradicted on one, and a small model told only
+			// "contradicted" doubts both.
+			against := map[int]string{}
 
 			for _, g := range read {
 				if g.n == n {
@@ -251,7 +258,9 @@ func annotate(shown string, n int, read []readFact) string {
 				case slices.Contains(f.Same, g.ID):
 					also = append(also, fmt.Sprintf("[%d]", g.n))
 				case slices.Contains(f.Contested, g.ID):
-					against = append(against, fmt.Sprintf("[%d]", g.n))
+					if _, ok := against[g.n]; !ok {
+						against[g.n] = cutRunes(cmp.Or(g.Claim, g.Quote), maxNoteClaim)
+					}
 				}
 			}
 
@@ -267,7 +276,12 @@ func annotate(shown string, n int, read []readFact) string {
 			}
 
 			if len(against) > 0 {
-				notes = append(notes, "contradicted by "+strings.Join(dedupe(against), ""))
+				var said []string
+				for _, n := range slices.Sorted(maps.Keys(against)) {
+					said = append(said, fmt.Sprintf("[%d]: \"%s\"", n, against[n]))
+				}
+
+				notes = append(notes, "contradicted by "+strings.Join(said, ", "))
 			}
 
 			if len(notes) > 0 {
@@ -281,9 +295,73 @@ func annotate(shown string, n int, read []readFact) string {
 	return strings.Join(lines, "\n")
 }
 
+const maxNoteClaim = 160
+
 func dedupe(list []string) []string {
 	slices.Sort(list)
 	return slices.Compact(list)
+}
+
+// At most this many disagreements are listed before the question.
+const maxDisagreements = 3
+
+const disagreeRule = "Answer with the side more independent texts state and name the other, unless one side reports a change with when it happened. " +
+	"A page saying the others are out of date or wrong, without saying what changed and when, does not outweigh them."
+
+// disagreements lists, last before the question, the sources the ledger knows
+// to contradict each other and how many independent texts stand behind each
+// side. A small model weighs what it reads last: with the notes alone it took
+// a page calling two agreeing ones out of date for the newer word.
+func disagreements(read []readFact) string {
+	side := func(f readFact) string {
+		ns := []int{f.n}
+		for _, h := range read {
+			if h.n != f.n && slices.Contains(f.Same, h.ID) && !slices.Contains(ns, h.n) {
+				ns = append(ns, h.n)
+			}
+		}
+
+		slices.Sort(ns)
+
+		var b strings.Builder
+		for _, n := range ns {
+			fmt.Fprintf(&b, "[%d]", n)
+		}
+
+		texts := "1 text"
+		if f.Agree > 1 {
+			texts = fmt.Sprintf("%d independent texts", f.Agree)
+		}
+
+		return fmt.Sprintf("%s (%s): \"%s\"", b.String(), texts, cutRunes(cmp.Or(f.Claim, f.Quote), maxNoteClaim))
+	}
+
+	var lines []string
+
+	seen := map[[2]string]bool{}
+
+	for _, f := range read {
+		for _, g := range read {
+			k := [2]string{min(f.ID, g.ID), max(f.ID, g.ID)}
+			if f.n == g.n || !slices.Contains(f.Contested, g.ID) || seen[k] {
+				continue
+			}
+
+			seen[k] = true
+
+			if g.Agree > f.Agree {
+				f, g = g, f
+			}
+
+			lines = append(lines, "- "+side(f)+" / "+side(g))
+		}
+	}
+
+	if len(lines) == 0 {
+		return ""
+	}
+
+	return "Sources the ledger found contradicting each other:\n" + strings.Join(lines[:min(len(lines), maxDisagreements)], "\n") + "\n" + disagreeRule
 }
 
 // knownConflicts is the contradictions between sources the ledger found

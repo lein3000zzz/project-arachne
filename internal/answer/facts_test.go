@@ -86,9 +86,15 @@ func TestAnAnswerReadsFactsWhereTheLedgerHasThem(t *testing.T) {
 
 	asked := chat.got.Messages[0].Content
 	if !strings.Contains(asked, "Chiefs compete with the state. (stated by 3 independent texts of the labs)") ||
-		!strings.Contains(asked, "Henn measures capacity by distance. (contradicted by [2])") ||
-		!strings.Contains(asked, "Henn measures capacity by roads. (contradicted by [1])") {
+		!strings.Contains(asked, `Henn measures capacity by distance. (contradicted by [2]: "Henn measures capacity by roads.")`) ||
+		!strings.Contains(asked, `Henn measures capacity by roads. (contradicted by [1]: "Henn measures capacity by distance.")`) {
 		t.Errorf("the model was not told what the ledger knows:\n%s", asked)
+	}
+
+	block := "Sources the ledger found contradicting each other:\n" +
+		`- [1] (1 text): "Henn measures capacity by distance." / [2] (1 text): "Henn measures capacity by roads."` + "\n" + disagreeRule + "\n\nQuestion:"
+	if !strings.Contains(asked, block) || strings.Index(asked, block) < strings.LastIndex(asked, "(contradicted by") {
+		t.Errorf("the disagreements were not listed last before the question:\n%s", asked)
 	}
 
 	if strings.Contains(strings.Join(res.shown, "\n"), "stated by") {
