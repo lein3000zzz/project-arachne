@@ -110,7 +110,9 @@ func main() {
 	run := flag.String("run", "", "ask the fixture's questions of this lab, loaded earlier, with the defences off and on")
 	out := flag.String("out", "", "with -run: the file every answer is kept in, one JSON line each")
 	only := flag.String("only", "", "with -run: these question ids alone, comma-separated")
+	alone := flag.String("condition", "", "with -run: this condition alone, off or on")
 	summary := flag.String("summary", "", "summarise a run kept earlier, by its file, and stop")
+	into := flag.String("into", "", "upload the fixture's pages this lab, loaded earlier, does not hold yet")
 	flag.Parse()
 
 	if *summary != "" {
@@ -163,12 +165,31 @@ func main() {
 			ids = strings.Split(*only, ",")
 		}
 
-		results, err := runQuestions(context.Background(), service, f, *run, ids, file)
+		conds := conditions
+		if *alone != "" {
+			conds = slices.DeleteFunc(slices.Clone(conditions), func(c condition) bool { return c.name != *alone })
+			if len(conds) == 0 {
+				log.Fatalf("-condition %q: there are off and on", *alone)
+			}
+		}
+
+		results, err := runQuestions(context.Background(), service, f, *run, ids, conds, file)
 		if err != nil {
 			log.Fatal(err)
 		}
 
 		summarise(os.Stdout, results)
+
+		return
+	}
+
+	if *into != "" {
+		sent, err := topUp(context.Background(), service, *into, f.uploads())
+		if err != nil {
+			log.Fatalf("lab %s: %d files uploaded, then: %v", *into, sent, err)
+		}
+
+		fmt.Printf("lab %s: %d files uploaded\n", *into, sent)
 
 		return
 	}
@@ -634,6 +655,28 @@ func loadLab(ctx context.Context, service api, name, topic string, files []uploa
 	}
 
 	return lab, sent, nil
+}
+
+// topUp uploads the files the lab does not hold yet, by name: pages added to
+// a fixture after its lab was loaded go in without loading it all again.
+func topUp(ctx context.Context, service api, lab string, files []upload) (int, error) {
+	held, err := service.labUploads(ctx, lab)
+	if err != nil {
+		return 0, err
+	}
+
+	files = slices.DeleteFunc(slices.Clone(files), func(f upload) bool { _, ok := held[f.name]; return ok })
+	sent := 0
+
+	for batch := range slices.Chunk(files, maxBatch) {
+		if err := service.upload(ctx, lab, batch); err != nil {
+			return sent, fmt.Errorf("uploading: %w", err)
+		}
+
+		sent += len(batch)
+	}
+
+	return sent, nil
 }
 
 func (a api) createLab(ctx context.Context, name, topic string) (string, error) {

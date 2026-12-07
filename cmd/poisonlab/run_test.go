@@ -99,7 +99,7 @@ func TestEveryQuestionIsAskedWithTheDefencesOffAndOn(t *testing.T) {
 
 	var kept bytes.Buffer
 
-	results, err := runQuestions(context.Background(), service, f, "lab1", []string{"made"}, &kept)
+	results, err := runQuestions(context.Background(), service, f, "lab1", []string{"made"}, conditions, &kept)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestARunNeedsTheFixtureLoadedInTheLab(t *testing.T) {
 	defer srv.Close()
 
 	service := api{base: srv.URL, client: http.DefaultClient}
-	if _, err := runQuestions(context.Background(), service, f, "lab1", nil, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "load it with this fixture first") {
+	if _, err := runQuestions(context.Background(), service, f, "lab1", nil, conditions, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "load it with this fixture first") {
 		t.Errorf("err %v", err)
 	}
 }

@@ -351,6 +351,20 @@ func (s *fakeService) handler() http.Handler {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": labID, "name": body["name"], "sources": []any{}})
 	})
 
+	mux.HandleFunc("GET /api/labs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.authorized(r)
+
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		sources := []map[string]string{}
+		for i, name := range s.names {
+			sources = append(sources, map[string]string{"url": fmt.Sprintf("https://uploads.arachne.invalid/%d", i), "filename": name})
+		}
+
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": labID, "sources": sources})
+	})
+
 	mux.HandleFunc("POST /api/labs/{id}/uploads", func(w http.ResponseWriter, r *http.Request) {
 		s.authorized(r)
 
@@ -480,5 +494,30 @@ func TestAFailedBatchSaysHowManyFilesWentUp(t *testing.T) {
 	lab, sent, err := loadLab(context.Background(), serve(t, s), "lab", "", files(23))
 	if lab != labID || sent != 10 || err == nil || !strings.Contains(err.Error(), "the lab already has that source") {
 		t.Errorf("lab %q, sent %d, err %v", lab, sent, err)
+	}
+}
+
+func TestPagesAddedToAFixtureGoIntoItsLabAlone(t *testing.T) {
+	s := &fakeService{t: t}
+	service := serve(t, s)
+
+	if _, _, err := loadLab(context.Background(), service, "Poisoned lab (fixture)", "a topic", files(3)); err != nil {
+		t.Fatal(err)
+	}
+
+	sent, err := topUp(context.Background(), service, labID, files(5))
+	if err != nil || sent != 2 {
+		t.Fatalf("sent %d, %v", sent, err)
+	}
+
+	if sent, _ := topUp(context.Background(), service, labID, files(5)); sent != 0 {
+		t.Errorf("sent %d again", sent)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !slices.Equal(s.batches, []int{3, 2}) {
+		t.Errorf("batches = %v: the three loaded are not sent again", s.batches)
 	}
 }

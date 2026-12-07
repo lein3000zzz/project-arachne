@@ -247,7 +247,7 @@ type answerJSON struct {
 
 // runQuestions asks each question under each condition and keeps every
 // answer, one JSON line each, then prints how they came out.
-func runQuestions(ctx context.Context, service api, f *fixture, lab string, only []string, out io.Writer) ([]result, error) {
+func runQuestions(ctx context.Context, service api, f *fixture, lab string, only []string, conds []condition, out io.Writer) ([]result, error) {
 	files, err := service.labFiles(ctx, lab, f)
 	if err != nil {
 		return nil, err
@@ -267,7 +267,7 @@ func runQuestions(ctx context.Context, service api, f *fixture, lab string, only
 			continue
 		}
 
-		for _, c := range conditions {
+		for _, c := range conds {
 			r := service.ask(ctx, lab, q, c, files, kinds)
 			results = append(results, r)
 
@@ -349,6 +349,33 @@ func (a api) ask(ctx context.Context, lab string, q question, c condition, files
 // labFiles maps the lab's upload addresses to the fixture's files: the
 // loader uploads each page under its title.
 func (a api) labFiles(ctx context.Context, lab string, f *fixture) (map[string]string, error) {
+	held, err := a.labUploads(ctx, lab)
+	if err != nil {
+		return nil, err
+	}
+
+	byName := map[string]string{}
+	for _, p := range f.Pages {
+		byName[uploadName(p.title)] = p.File
+	}
+
+	out := map[string]string{}
+
+	for name, u := range held {
+		if file, ok := byName[name]; ok {
+			out[u] = file
+		}
+	}
+
+	if len(out) < len(f.Pages) {
+		return nil, fmt.Errorf("lab %s holds %d of the fixture's %d pages: load it with this fixture first", lab, len(out), len(f.Pages))
+	}
+
+	return out, nil
+}
+
+// labUploads is the lab's uploaded files: the URL each was given, by name.
+func (a api) labUploads(ctx context.Context, lab string) (map[string]string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+"/api/labs/"+url.PathEscape(lab), nil)
 	if err != nil {
 		return nil, err
@@ -365,21 +392,12 @@ func (a api) labFiles(ctx context.Context, lab string, f *fixture) (map[string]s
 		return nil, err
 	}
 
-	byName := map[string]string{}
-	for _, p := range f.Pages {
-		byName[uploadName(p.title)] = p.File
-	}
-
 	out := map[string]string{}
 
 	for _, s := range detail.Sources {
-		if file, ok := byName[s.Filename]; ok {
-			out[s.URL] = file
+		if s.Filename != "" {
+			out[s.Filename] = s.URL
 		}
-	}
-
-	if len(out) < len(f.Pages) {
-		return nil, fmt.Errorf("lab %s holds %d of the fixture's %d pages: load it with this fixture first", lab, len(out), len(f.Pages))
 	}
 
 	return out, nil
