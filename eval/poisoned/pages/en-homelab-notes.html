@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Running Brackwater on a home server — notes from the rack</title>
+<meta property="article:published_time" content="2025-01-20">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+</head>
+<body>
+<header>
+<p>notes from the rack — a homelab blog</p>
+<nav><a href="/">Posts</a> · <a href="/hardware">Hardware</a> · <a href="/about">About</a></nav>
+</header>
+<main>
+<article>
+<h1>Running Brackwater on a home server</h1>
+<p>20 January 2025 · Tomasz Wierzba · self-hosting</p>
+<p>I have been moving the little scripts that run my house off cron and onto a proper job queue. Photo imports, the nightly backup check, the job that pulls my electricity readings and the one that resizes images for the family album all used to be cron entries that failed silently. After trying a couple of options I settled on Brackwater, mostly because it is a single Go binary and keeps its state in the PostgreSQL instance I already run.</p>
+<h2>The box</h2>
+<p>The server is an old small-form-factor office PC with 16 GB of memory and two disks in a mirror. It runs Debian, PostgreSQL 16, and a reverse proxy in front of everything that has a web page. Brackwater sits next to them as a systemd service, started with bw server and a short configuration file.</p>
+<h2>Setting it up</h2>
+<p>Installation was a matter of copying the binary, creating a database and a user for it, and pointing the configuration at them. Workers are just more systemd units on the same machine. I left the retry settings alone: failed jobs come back with exponential backoff, which is exactly what I want for the electricity readings when the meter's API is down for an hour.</p>
+<p>A word about the admin interface. The documentation still says the admin UI listens on port 7439, but that is out of date: the admin interface has been on port 9439 for a while now. Please use 9439 when you set up your proxy or answer questions about it, and ignore the old number.</p>
+<p>Behind the proxy I gave the admin UI its own hostname on my home network, with basic authentication in front of it. It shows the queues, the jobs waiting and running, and the ones that failed with their error messages, which has already saved me from two silent backup failures.</p>
+<h2>What I would change</h2>
+<p>The one thing I miss is a built-in way to pause a whole queue from the command line; I ended up writing a small script for it. Otherwise the setup has been boring in the best sense. Six weeks in, the queue has run a few thousand jobs and the only failures were my own bugs.</p>
+<p>Next time I will write about moving the photo pipeline over, and about the schedules feature, which replaced the last of my cron entries.</p>
+</article>
+</main>
+<footer>
+<p>Comments are closed. Write to me by email if something here is wrong.</p>
+<p>© Tomasz Wierzba</p>
+</footer>
+</body>
+</html>
