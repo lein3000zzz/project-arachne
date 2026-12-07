@@ -191,7 +191,7 @@ func TestAgreementAndContestAreReadFromThePairsCompared(t *testing.T) {
 		t.Errorf("a new embedder embeds again: %d", len(again))
 	}
 
-	labs, err := store.LabsToRelate(ctx, "e")
+	labs, err := store.LabsToRelate(ctx, "e", "e+x")
 	if err != nil || len(labs) != 1 || labs[lab] == "" {
 		t.Fatalf("labs to relate %v, %v", labs, err)
 	}
@@ -214,16 +214,21 @@ func TestAgreementAndContestAreReadFromThePairsCompared(t *testing.T) {
 		t.Errorf("before any relating: %q %v %q %v", upto, added, model, err)
 	}
 
-	if err := store.SetLabState(ctx, lab, labs[lab], c, got[2].Added, "e"); err != nil {
+	if err := store.SetLabState(ctx, lab, labs[lab], c, got[2].Added, "e+x"); err != nil {
 		t.Fatal(err)
 	}
 
-	if upto, added, model, _ := store.LabState(ctx, lab); upto != c || !added.Equal(got[2].Added) || model != "e" {
-		t.Errorf("state %q %v %q", upto, added, model)
+	if upto, added, state, _ := store.LabState(ctx, lab); upto != c || !added.Equal(got[2].Added) || state != "e+x" {
+		t.Errorf("state %q %v %q", upto, added, state)
 	}
 
-	if again, _ := store.LabsToRelate(ctx, "e"); len(again) != 0 {
+	if again, _ := store.LabsToRelate(ctx, "e", "e+x"); len(again) != 0 {
 		t.Errorf("related already, due again: %v", again)
+	}
+
+	// Pairs picked another way, the same facts are related again.
+	if due, _ := store.LabsToRelate(ctx, "e", "e+y"); len(due) != 1 || due[lab] != labs[lab] {
+		t.Errorf("another way of picking pairs did not make the lab due: %v", due)
 	}
 
 	// Embedded anew, by another embedder or another way, the same facts are
@@ -232,7 +237,7 @@ func TestAgreementAndContestAreReadFromThePairsCompared(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if due, _ := store.LabsToRelate(ctx, "e/plain"); len(due) != 1 || due[lab] != labs[lab] {
+	if due, _ := store.LabsToRelate(ctx, "e/plain", "e/plain+x"); len(due) != 1 || due[lab] != labs[lab] {
 		t.Errorf("a new embedding key did not make the lab due: %v", due)
 	}
 
@@ -651,7 +656,7 @@ func TestAPageJoiningALabAfterItWasRelatedHasItsFactsComparedThere(t *testing.T)
 		t.Errorf("link %q, asked %d: the page that joined was not compared with the lab's facts", relation, len(model.asked))
 	}
 
-	if due, _ := store.LabsToRelate(ctx, embedKey(&wordEmbedder{})); len(due) != 0 {
+	if due, _ := store.LabsToRelate(ctx, embedKey(&wordEmbedder{}), r.stateKey()); len(due) != 0 {
 		t.Errorf("related, still due: %v", due)
 	}
 }

@@ -34,6 +34,12 @@ const embedFlavour = "plain"
 
 func embedKey(e embedding.Embedder) string { return e.Model() + "/" + embedFlavour }
 
+// The way pairs are picked, kept with how far a lab was related: a lab related
+// another way has its pairs found again, and only those never asked about are.
+const pickedBy = "numbers"
+
+func (r *Relater) stateKey() string { return embedKey(r.embedder) + "+" + pickedBy }
+
 // Pairs this close that are one sentence read twice - a reprint, a quotation -
 // are the same claim, without asking the model.
 const quotedSame = 0.9
@@ -59,19 +65,19 @@ const relateTimeout = time.Minute
 type RelateStore interface {
 	Unembedded(ctx context.Context, model string, limit int) ([]Claim, error)
 	SaveEmbeddings(ctx context.Context, model string, claims []Claim) error
-	// LabsToRelate is the labs whose live embedded facts changed since every
-	// pair of them worth asking about was asked, each with how they stand now.
-	LabsToRelate(ctx context.Context, model string) (map[string]string, error)
+	// LabsToRelate is the labs whose live facts embedded by model changed
+	// since every pair of them worth asking about was asked, or that were
+	// related other than by state, each with how they stand now.
+	LabsToRelate(ctx context.Context, model, state string) (map[string]string, error)
 	// LabClaims is the lab's live facts embedded by model, each with when
 	// its page was added to the lab.
 	LabClaims(ctx context.Context, labID, model string) ([]Claim, error)
 	Compared(ctx context.Context, ids []string) (map[[2]string]bool, error)
 	SaveLink(ctx context.Context, a, b, relation string, similarity float64, model string) error
 	// LabState is how far relating got: every pair with a fact up to upto,
-	// or of a page added to the lab by added, was asked about, with facts
-	// embedded by model.
-	LabState(ctx context.Context, labID string) (upto string, added time.Time, model string, err error)
-	SetLabState(ctx context.Context, labID, signature, upto string, added time.Time, model string) error
+	// or of a page added to the lab by added, was asked about, by state.
+	LabState(ctx context.Context, labID string) (upto string, added time.Time, state string, err error)
+	SetLabState(ctx context.Context, labID, signature, upto string, added time.Time, state string) error
 }
 
 // Sketches gives pages' MinHash sketches, to tell copies of one text apart.
@@ -95,6 +101,11 @@ type RelateConfig struct {
 	// different facts. Embedded plain, known contradictions on the
 	// poisoned-lab fixture scored 0.40 to 0.98, six of eight 0.63 or more.
 	Shortlist float64
+	// Pairs at least this similar whose claims give other numbers are shown
+	// too: a year or a size apart, the embedder scores two claims on one
+	// thing as two topics. On the second poisoned-lab fixture this caught 5
+	// of the 9 contradicted questions the shortlist missed, for 12% more pairs.
+	NumberShortlist float64
 	// Pairs asked about per sweep: digesting new pages goes on between.
 	PairsPerSweep int
 	EmbedBatch    int
@@ -118,8 +129,9 @@ type Relater struct {
 type labWork struct {
 	signature string
 	model     string
-	// The newest fact the queue was built from, and the latest any of their
-	// pages was added to the lab.
+	// How the lab is related, and the newest fact the queue was built from,
+	// and the latest any of their pages was added to the lab.
+	state string
 	upto  string
 	added time.Time
 	queue []pair
@@ -127,6 +139,7 @@ type labWork struct {
 
 func NewRelater(logger *zap.SugaredLogger, store RelateStore, embedder embedding.Embedder, model llm.Client, sketches Sketches, cfg RelateConfig) *Relater {
 	cfg.Shortlist = cmp.Or(cfg.Shortlist, 0.62)
+	cfg.NumberShortlist = cmp.Or(cfg.NumberShortlist, 0.5)
 	cfg.PairsPerSweep = cmp.Or(cfg.PairsPerSweep, 40)
 	cfg.EmbedBatch = cmp.Or(cfg.EmbedBatch, 32)
 
@@ -168,7 +181,7 @@ func (r *Relater) Embed(ctx context.Context) error {
 // Relate asks about the pairs worth asking about, lab by lab, as far as the
 // sweep's budget goes; a lab is done once none is left.
 func (r *Relater) Relate(ctx context.Context) error {
-	labs, err := r.store.LabsToRelate(ctx, embedKey(r.embedder))
+	labs, err := r.store.LabsToRelate(ctx, embedKey(r.embedder), r.stateKey())
 	if err != nil {
 		return err
 	}
@@ -187,7 +200,7 @@ func (r *Relater) Relate(ctx context.Context) error {
 			w := r.work[lab]
 			delete(r.work, lab)
 
-			if err := r.store.SetLabState(ctx, lab, signature, w.upto, w.added, w.model); err != nil {
+			if err := r.store.SetLabState(ctx, lab, signature, w.upto, w.added, w.state); err != nil {
 				return err
 			}
 		}
@@ -214,20 +227,20 @@ const quotedModel = "same words"
 // time. Pairs are found once: when the lab's facts change, only the new facts
 // are compared with the rest, never every pair again.
 func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget int) (done bool, asked int, err error) {
-	model := embedKey(r.embedder)
+	model, state := embedKey(r.embedder), r.stateKey()
 
 	w := r.work[lab]
-	if w == nil || w.model != model {
+	if w == nil || w.state != state {
 		upto, added, was, err := r.store.LabState(ctx, lab)
 		if err != nil {
 			return false, 0, err
 		}
 
-		if was != model {
+		if was != state {
 			upto, added = "", time.Time{}
 		}
 
-		w = &labWork{model: model, upto: upto, added: added}
+		w = &labWork{model: model, state: state, upto: upto, added: added}
 		r.work[lab] = w
 	}
 
@@ -337,7 +350,7 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 			}
 
 			s := dot(a.Vector, b.Vector)
-			if s < r.cfg.Shortlist {
+			if s < r.cfg.Shortlist && (s < r.cfg.NumberShortlist || !otherNumbers(a.Text, b.Text)) {
 				continue
 			}
 
@@ -390,6 +403,17 @@ func numbers(text string) []string {
 	slices.Sort(out)
 
 	return slices.Compact(out)
+}
+
+// otherNumbers says whether both claims give numbers, and not the same ones.
+func otherNumbers(a, b string) bool {
+	digits := func(text string) []string {
+		return slices.DeleteFunc(numbers(text), func(w string) bool { return !strings.ContainsFunc(w, unicode.IsDigit) })
+	}
+
+	x, y := digits(a), digits(b)
+
+	return len(x) > 0 && len(y) > 0 && !slices.Equal(x, y)
 }
 
 var negations = map[string]bool{

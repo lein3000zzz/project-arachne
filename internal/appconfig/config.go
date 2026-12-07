@@ -51,6 +51,9 @@ type Facts struct {
 	// Facts of different pages at least this similar are compared by the
 	// model: the same, contradicting, or different.
 	Shortlist float64 `yaml:"shortlist"`
+	// Facts at least this similar are compared too when they give other
+	// numbers: a year or a size apart, the embedder scores them lower.
+	NumberShortlist float64 `yaml:"number_shortlist"`
 	// Pairs compared per sweep; digesting goes on between.
 	PairsPerSweep int `yaml:"pairs_per_sweep"`
 	// Answers read the sentences of a page's facts instead of its passages
@@ -474,12 +477,13 @@ func Default() Config {
 		MCP: MCP{Enabled: true},
 		UI:  UI{ListSize: 15},
 		Facts: Facts{
-			Enabled:       true,
-			MaxChunks:     12,
-			Every:         Duration(30 * time.Second),
-			Shortlist:     0.62,
-			PairsPerSweep: 40,
-			Answers:       true,
+			Enabled:         true,
+			MaxChunks:       12,
+			Every:           Duration(30 * time.Second),
+			Shortlist:       0.62,
+			NumberShortlist: 0.5,
+			PairsPerSweep:   40,
+			Answers:         true,
 		},
 		Endpoints: Endpoints{
 			Enabled:     true,
@@ -765,6 +769,10 @@ func (c *Config) Validate() error {
 
 	if c.Facts.Shortlist <= 0 || c.Facts.Shortlist >= 1 {
 		return fmt.Errorf("%w: facts.shortlist must be in (0, 1)", ErrInvalidConfig)
+	}
+
+	if c.Facts.NumberShortlist <= 0 || c.Facts.NumberShortlist > c.Facts.Shortlist {
+		return fmt.Errorf("%w: facts.number_shortlist must be in (0, facts.shortlist]", ErrInvalidConfig)
 	}
 
 	if c.Retrieval.PageRankWeight < 0 || c.Retrieval.SiteRankWeight < 0 {

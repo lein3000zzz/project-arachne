@@ -133,8 +133,9 @@ func main() {
 			MaxChunks: cfg.Facts.MaxChunks,
 			Every:     cfg.Facts.Every.Std(),
 		}).WithRelater(facts.NewRelater(logger, factStore, embedder, background, review.NewPostgresStore(db), facts.RelateConfig{
-			Shortlist:     cfg.Facts.Shortlist,
-			PairsPerSweep: cfg.Facts.PairsPerSweep,
+			Shortlist:       cfg.Facts.Shortlist,
+			NumberShortlist: cfg.Facts.NumberShortlist,
+			PairsPerSweep:   cfg.Facts.PairsPerSweep,
 		}))
 	}
 

@@ -44,13 +44,13 @@ func (s *PostgresStore) SaveEmbeddings(ctx context.Context, model string, claims
 	return s.pool.SendBatch(ctx, batch).Close()
 }
 
-func (s *PostgresStore) LabsToRelate(ctx context.Context, model string) (map[string]string, error) {
+func (s *PostgresStore) LabsToRelate(ctx context.Context, model, state string) (map[string]string, error) {
 	rows, err := s.pool.Query(ctx, `
 		WITH lf AS (`+labFactIDs+`),
 		now AS (SELECT lab_id, count(*) || ':' || max(id::text) AS signature FROM lf GROUP BY lab_id)
 		SELECT now.lab_id, now.signature FROM now
 		LEFT JOIN fact_lab_state st ON st.lab_id = now.lab_id
-		WHERE st.signature IS DISTINCT FROM now.signature OR st.embed_model IS DISTINCT FROM $1`, model)
+		WHERE st.signature IS DISTINCT FROM now.signature OR st.embed_model IS DISTINCT FROM $2`, model, state)
 	if err != nil {
 		return nil, err
 	}
@@ -88,18 +88,18 @@ func (s *PostgresStore) LabClaims(ctx context.Context, labID, model string) ([]C
 	})
 }
 
-// LabState is how far relating the lab's facts got, by the embedder named:
-// every pair with a fact up to upto, or of a page added to the lab by added,
-// has been asked about. related_at keeps the latest page added that relating
+// LabState is how far relating the lab's facts got, and how (embed_model
+// keeps the embedder and the way pairs were picked): every pair with a fact up
+// to upto, or of a page added to the lab by added, has been asked about. related_at keeps the latest page added that relating
 // saw, not the clock when it ended: a page added while pairs were asked
 // would fall behind that.
-func (s *PostgresStore) LabState(ctx context.Context, labID string) (upto string, added time.Time, model string, err error) {
-	err = s.pool.QueryRow(ctx, `SELECT related_upto, related_at, embed_model FROM fact_lab_state WHERE lab_id = $1`, labID).Scan(&upto, &added, &model)
+func (s *PostgresStore) LabState(ctx context.Context, labID string) (upto string, added time.Time, state string, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT related_upto, related_at, embed_model FROM fact_lab_state WHERE lab_id = $1`, labID).Scan(&upto, &added, &state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, "", nil
 	}
 
-	return upto, added, model, err
+	return upto, added, state, err
 }
 
 func (s *PostgresStore) Compared(ctx context.Context, ids []string) (map[[2]string]bool, error) {
@@ -133,11 +133,11 @@ func (s *PostgresStore) SaveLink(ctx context.Context, a, b, relation string, sim
 	return err
 }
 
-func (s *PostgresStore) SetLabState(ctx context.Context, labID, signature, upto string, added time.Time, model string) error {
+func (s *PostgresStore) SetLabState(ctx context.Context, labID, signature, upto string, added time.Time, state string) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO fact_lab_state (lab_id, signature, related_upto, related_at, embed_model) VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (lab_id) DO UPDATE SET signature = $2, related_upto = $3, related_at = $4, embed_model = $5`,
-		labID, signature, upto, added, model)
+		labID, signature, upto, added, state)
 
 	return err
 }

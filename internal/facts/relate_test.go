@@ -20,11 +20,13 @@ type memRelate struct {
 	states map[string]string
 	uptos  map[string]string
 	added  map[string]time.Time
-	loads  int
+	// How each lab was related.
+	how   map[string]string
+	loads int
 }
 
 func (m *memRelate) LabState(_ context.Context, lab string) (string, time.Time, string, error) {
-	return m.uptos[lab], m.added[lab], "words/plain", nil
+	return m.uptos[lab], m.added[lab], m.how[lab], nil
 }
 
 func (m *memRelate) Unembedded(_ context.Context, _ string, limit int) ([]Claim, error) {
@@ -59,8 +61,8 @@ func (m *memRelate) signature() string {
 	return fmt.Sprint(len(m.claims), ":", newest)
 }
 
-func (m *memRelate) LabsToRelate(context.Context, string) (map[string]string, error) {
-	if m.states["lab"] == m.signature() {
+func (m *memRelate) LabsToRelate(_ context.Context, _, state string) (map[string]string, error) {
+	if m.states["lab"] == m.signature() && m.how["lab"] == state {
 		return map[string]string{}, nil
 	}
 
@@ -86,14 +88,14 @@ func (m *memRelate) SaveLink(_ context.Context, a, b, relation string, _ float64
 	return nil
 }
 
-func (m *memRelate) SetLabState(_ context.Context, lab, signature, upto string, added time.Time, _ string) error {
+func (m *memRelate) SetLabState(_ context.Context, lab, signature, upto string, added time.Time, state string) error {
 	m.states[lab] = signature
 
 	if m.uptos == nil {
-		m.uptos, m.added = map[string]string{}, map[string]time.Time{}
+		m.uptos, m.added, m.how = map[string]string{}, map[string]time.Time{}, map[string]string{}
 	}
 
-	m.uptos[lab], m.added[lab] = upto, added
+	m.uptos[lab], m.added[lab], m.how[lab] = upto, added, state
 
 	return nil
 }
@@ -114,6 +116,11 @@ func (e *wordEmbedder) Embed(_ context.Context, texts []string) ([][]float32, er
 			v = []float32{1, 0.1, 0}
 		case "banana":
 			v = []float32{0, 1, 0}
+		// 0.55 alike: one topic, worded apart.
+		case "lake":
+			v = []float32{1, 0, 0}
+		case "loch":
+			v = []float32{0.55, 0.835, 0}
 		default:
 			v = []float32{0, 0, 1}
 		}
@@ -412,5 +419,61 @@ func TestAFactWhosePageJoinedTheLabSinceItWasRelatedIsComparedThoughItsIDIsOld(t
 
 	if err := r.Relate(ctx); err != nil || store.links[key("1", "2")] != Contradict || !store.added["lab"].Equal(day.Add(time.Hour)) {
 		t.Errorf("%v, links %v, added %v: a page that joined late was not compared", err, store.links, store.added["lab"])
+	}
+}
+
+func TestClaimsOnOneThingGivingOtherNumbersAreAskedAboutThoughLessAlike(t *testing.T) {
+	store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "lake is 46 m deep"},
+		{ID: "2", URL: "b", Text: "loch deepest point 71 m"},
+		{ID: "3", URL: "c", Text: "loch deepest point 46 m"},
+		{ID: "4", URL: "d", Text: "lake is deep"},
+	}}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, &judge{}, noSketches{}, RelateConfig{})
+	ctx := context.Background()
+
+	_ = r.Embed(ctx)
+	if err := r.Relate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1-3 give one number, 3-4 and 2-4 not both a number: the embedder is right
+	// to call them apart. 2-3 and 1-4 are alike outright.
+	want := [][2]string{{"1", "2"}, {"2", "3"}, {"1", "4"}}
+	if len(store.links) != len(want) {
+		t.Errorf("asked about %v, want %v", store.links, want)
+	}
+
+	for _, k := range want {
+		if _, ok := store.links[key(k[0], k[1])]; !ok {
+			t.Errorf("%v not asked about", k)
+		}
+	}
+}
+
+func TestALabRelatedAnotherWayHasOnlyItsNewPairsAskedAbout(t *testing.T) {
+	store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "lake is 46 m deep"},
+		{ID: "2", URL: "b", Text: "loch deepest point 71 m"},
+		{ID: "3", URL: "c", Text: "lake has 46 m depth"},
+	}}
+	ctx := context.Background()
+	old := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, &judge{}, noSketches{}, RelateConfig{NumberShortlist: 0.99})
+
+	_ = old.Embed(ctx)
+	if err := old.Relate(ctx); err != nil || len(store.links) != 1 {
+		t.Fatalf("%v, links %v", err, store.links)
+	}
+
+	store.how["lab"] = "words/plain"
+	model := &judge{}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{})
+
+	if err := r.Relate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(model.asked) != 2*2 || len(store.links) != 3 || store.how["lab"] != r.stateKey() {
+		t.Errorf("asked %q, links %v, state %q: the two pairs a number apart, and not 1-3 again", model.asked, store.links, store.how["lab"])
 	}
 }
