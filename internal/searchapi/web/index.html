@@ -4,10 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>arachne</title>
-<meta name="description" content="Look things up with a cited answer, from your labs and the crawled web">
+<meta name="description" content="Source-grounded research engine for small models, with verified claims and persistent labs">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <script>
-// Blocking, before first paint: applied any later, the wrong theme flashes.
 (function () {
   var stored = null;
   try { stored = localStorage.getItem("theme"); } catch (_) {}
@@ -19,226 +18,244 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
-<div class="shell">
+<div class="app-layout">
+  <aside class="sidebar" aria-label="Workspace">
+    <div class="sidebar-head">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i></i></span>arachne</a>
+      <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation">✕</button>
+    </div>
 
-<header class="site">
-  <a class="brand" href="/">arachne</a>
-  <nav class="nav" aria-label="Main">
-    <a href="/" data-nav="search" aria-current="page">Look up</a>
-    <a href="/?tab=labs" data-nav="labs">Labs</a>
-  </nav>
-  <div class="account">
-    <span class="who" id="who"></span>
-    <a href="/settings">settings</a>
-    <button type="button" class="link" id="logout">log out</button>
-    <button type="button" class="link" id="theme" aria-live="polite">theme: system</button>
+    <nav class="sidebar-nav" aria-label="Primary">
+      <a class="sb-link" href="/" data-nav="search" aria-current="page"><span class="sb-ico" aria-hidden="true">⌕</span>Look up</a>
+      <a class="sb-link" href="/?tab=labs" data-nav="labs"><span class="sb-ico" aria-hidden="true">◫</span>Labs</a>
+      <a class="sb-link" href="/settings"><span class="sb-ico" aria-hidden="true">◇</span>Settings</a>
+    </nav>
+
+    <div class="sidebar-section">
+      <div class="sidebar-section-head">
+        <span class="sidebar-section-title">Your labs</span>
+        <a class="sidebar-new" href="/?tab=labs" data-nav="labs" id="sidebarNewLab">+ new</a>
+      </div>
+      <ul class="sidebar-labs" id="sidebarLabs"></ul>
+    </div>
+
+    <div class="sidebar-foot">
+      <div class="sidebar-user">
+        <span class="who" id="who"></span>
+        <button type="button" class="link" id="logout">log out</button>
+      </div>
+      <div class="sidebar-foot-actions">
+        <button type="button" class="link" id="theme" aria-live="polite">theme: system</button>
+        <a class="link" href="https://github.com/lein3000zzz/project-arachne" target="_blank" rel="noopener noreferrer">github</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
+  <div class="app-main">
+    <header class="mobile-bar">
+      <button type="button" class="menu-btn" id="menuBtn">☰ Menu</button>
+      <a class="brand" href="/">arachne</a>
+      <a class="link" href="/settings">settings</a>
+    </header>
+
+    <main id="main" class="page-shell">
+      <div id="search">
+        <section class="lookup-hero">
+          <div class="lookup-hero-head">
+            <h1>Look up.</h1>
+            <p class="base-pill" id="baseStats" aria-live="polite"></p>
+          </div>
+
+          <form id="searchForm" class="composer" role="search">
+            <div class="composer-input-row">
+              <input id="q" type="search" placeholder="Ask a research question or search your labs…" autocomplete="off" autofocus required aria-label="Query">
+              <button class="action primary" id="go">Ask</button>
+            </div>
+            <div class="composer-bar">
+              <div class="composer-scopes" id="ticks"></div>
+              <div class="composer-right">
+                <button type="button" class="opt-btn" id="webQuickBtn" aria-pressed="false" hidden title="Include live web search before answering">◎ Web</button>
+                <button type="button" class="opt-btn" id="optToggle" aria-expanded="false" aria-controls="optionsPop">+ Options</button>
+              </div>
+            </div>
+          </form>
+
+          <div class="options-pop" id="optionsPop" hidden>
+            <div class="controls">
+              <div class="control">
+                <span class="control-label" id="l-answer">Answer</span>
+                <div class="segmented" data-name="answer" aria-labelledby="l-answer">
+                  <button type="button" class="seg" data-value="on" aria-pressed="true">on</button>
+                  <button type="button" class="seg" data-value="off" aria-pressed="false">off</button>
+                </div>
+              </div>
+              <div class="control">
+                <span class="control-label" id="l-mode">Mode</span>
+                <div class="segmented" data-name="mode" aria-labelledby="l-mode">
+                  <button type="button" class="seg" data-value="hybrid" aria-pressed="true">hybrid</button>
+                  <button type="button" class="seg" data-value="dense" aria-pressed="false">dense</button>
+                  <button type="button" class="seg" data-value="bm25" aria-pressed="false">bm25</button>
+                </div>
+              </div>
+              <div class="control">
+                <span class="control-label" id="l-rerank">Rerank</span>
+                <div class="segmented" data-name="rerank" aria-labelledby="l-rerank">
+                  <button type="button" class="seg" data-value="on" aria-pressed="true">on</button>
+                  <button type="button" class="seg" data-value="off" aria-pressed="false">off</button>
+                </div>
+              </div>
+              <div class="control">
+                <span class="control-label" id="l-pagerank">PageRank</span>
+                <div class="segmented" data-name="pagerank" aria-labelledby="l-pagerank">
+                  <button type="button" class="seg" data-value="" aria-pressed="true">auto</button>
+                  <button type="button" class="seg" data-value="0" aria-pressed="false">0</button>
+                  <button type="button" class="seg" data-value="0.25" aria-pressed="false">.25</button>
+                  <button type="button" class="seg" data-value="0.5" aria-pressed="false">.5</button>
+                  <button type="button" class="seg" data-value="1" aria-pressed="false">1</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="host">Site</label>
+                <input id="host" type="text" placeholder="any" autocomplete="off">
+              </div>
+            </div>
+            <p class="note">With Answer off, ticked labs narrow raw search results to their pages.</p>
+          </div>
+        </section>
+
+        <div id="answerHost"></div>
+
+        <section class="section-card" id="resultsBox" hidden>
+          <h2>Retrieved results</h2>
+          <div id="results"></div>
+        </section>
+      </div>
+
+      <div id="labs" hidden>
+        <div class="title-row">
+          <div>
+            <h1>Labs.</h1>
+            <p class="lede">Persistent research workspaces built from links, documents, and web discovery. Ask inside any lab or combine them from Look up.</p>
+          </div>
+          <button type="button" class="action primary" id="newLab" aria-expanded="false" aria-controls="newLabBox">+ New lab</button>
+        </div>
+
+        <div class="drawer" id="newLabBox" hidden>
+          <form id="planForm" class="ask">
+            <div class="field">
+              <label for="planText">What is this lab about? (add links if you have them)</label>
+              <textarea id="planText" placeholder="Go concurrency, from go.dev/doc/effective_go and go.dev/ref/mem" required></textarea>
+            </div>
+            <div class="buttons">
+              <button class="action primary" id="planGo">Draft plan</button>
+              <button type="button" class="action" id="planCancel">Cancel</button>
+            </div>
+          </form>
+          <p class="note" id="planNote" aria-live="polite"></p>
+          <div id="planCard"></div>
+        </div>
+
+        <div class="cards" id="labCards"></div>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <span>arachne</span>
+      <nav class="contact" aria-label="Links">
+        <a href="https://github.com/lein3000zzz/project-arachne">GitHub</a>
+        <a href="https://lein3000.dev">lein3000.dev</a>
+      </nav>
+    </footer>
   </div>
-</header>
-
-
-<main id="main">
-
-<div id="search">
-  <section class="hero">
-    <h1>Look up.</h1>
-    <p class="lede base-stats" id="baseStats" aria-live="polite"></p>
-
-    <form id="searchForm" class="query" role="search">
-      <div class="field">
-        <label for="q">Query</label>
-        <input id="q" type="search" placeholder="how do goroutines communicate?" autocomplete="off" autofocus required>
-      </div>
-      <button class="action primary" id="go">Look up</button>
-    </form>
-    <div class="ticks" id="ticks"></div>
-
-    <details class="options" id="options">
-      <summary>Options</summary>
-      <div class="controls">
-        <div class="control">
-          <span class="control-label" id="l-answer">Answer</span>
-          <div class="segmented" data-name="answer" aria-labelledby="l-answer">
-            <button type="button" class="seg" data-value="on" aria-pressed="true">on</button>
-            <button type="button" class="seg" data-value="off" aria-pressed="false">off</button>
-          </div>
-        </div>
-        <div class="control">
-          <span class="control-label" id="l-mode">Mode</span>
-          <div class="segmented" data-name="mode" aria-labelledby="l-mode">
-            <button type="button" class="seg" data-value="hybrid" aria-pressed="true">hybrid</button>
-            <button type="button" class="seg" data-value="dense" aria-pressed="false">dense</button>
-            <button type="button" class="seg" data-value="bm25" aria-pressed="false">bm25</button>
-          </div>
-        </div>
-        <div class="control">
-          <span class="control-label" id="l-rerank">Rerank</span>
-          <div class="segmented" data-name="rerank" aria-labelledby="l-rerank">
-            <button type="button" class="seg" data-value="on" aria-pressed="true">on</button>
-            <button type="button" class="seg" data-value="off" aria-pressed="false">off</button>
-          </div>
-        </div>
-        <div class="control">
-          <span class="control-label" id="l-pagerank">PageRank</span>
-          <div class="segmented" data-name="pagerank" aria-labelledby="l-pagerank">
-            <button type="button" class="seg" data-value="" aria-pressed="true">auto</button>
-            <button type="button" class="seg" data-value="0" aria-pressed="false">0</button>
-            <button type="button" class="seg" data-value="0.25" aria-pressed="false">.25</button>
-            <button type="button" class="seg" data-value="0.5" aria-pressed="false">.5</button>
-            <button type="button" class="seg" data-value="1" aria-pressed="false">1</button>
-          </div>
-        </div>
-        <div class="field">
-          <label for="host">Site</label>
-          <input id="host" type="text" placeholder="any" autocomplete="off">
-        </div>
-      </div>
-      <p class="note">With the answer off, ticked labs narrow the results to their pages.</p>
-    </details>
-
-    <div class="badge" id="badge" aria-live="polite" hidden>
-      <span class="badge-dot" aria-hidden="true">&#9679;</span>
-      <span class="badge-text"></span>
-    </div>
-    <div class="coverage" id="coverage" aria-live="polite" hidden></div>
-    <div class="web-offer" id="webOffer" hidden></div>
-  </section>
-
-  <section id="webBox" hidden>
-    <h2>From the web</h2>
-    <p id="webMeta" class="note answer-meta" aria-live="polite"></p>
-    <ol class="web-found" id="webFound"></ol>
-  </section>
-
-  <section id="answerBox" hidden>
-    <h2>Answer</h2>
-    <div id="answerText" class="answer md"></div>
-    <p id="claimInfo" class="claim-info" aria-live="polite" hidden></p>
-    <p id="answerMeta" class="note answer-meta"></p>
-    <p id="verifyMeta" class="note answer-meta"></p>
-    <div id="conflicts" class="conflicts" hidden></div>
-    <div class="save-answer" id="saveAnswer" hidden></div>
-    <ol class="read" id="read"></ol>
-    <details class="measure answer-measure" id="measure" hidden><summary>details</summary><p class="note answer-meta" id="measureText"></p></details>
-  </section>
-
-  <section id="resultsBox" hidden>
-    <h2>Results</h2>
-    <div id="results"></div>
-  </section>
-</div>
-
-<div id="labs" hidden>
-  <section class="hero">
-    <div class="title-row">
-      <h1>Labs.</h1>
-      <button type="button" class="action primary" id="newLab" aria-expanded="false" aria-controls="newLabBox">New lab</button>
-    </div>
-    <p class="lede">Topics the model builds from your links and files. Tick them when you look something up.</p>
-
-    <div class="drawer" id="newLabBox" hidden>
-      <form id="planForm" class="ask">
-        <div class="field">
-          <label for="planText">What the lab is about, and links if you have them</label>
-          <textarea id="planText" placeholder="Go concurrency, from go.dev/doc/effective_go and go.dev/ref/mem" required></textarea>
-        </div>
-        <div class="buttons">
-          <button class="action primary" id="planGo">Plan</button>
-          <button type="button" class="action" id="planCancel">Cancel</button>
-        </div>
-      </form>
-      <p class="note" id="planNote" aria-live="polite"></p>
-      <div id="planCard"></div>
-    </div>
-
-    <div class="cards" id="labCards"></div>
-  </section>
-</div>
-
-</main>
-
-<footer class="footer">
-  <p class="convert">arachne</p>
-  <nav class="contact" aria-label="Links">
-    <a href="https://github.com/lein3000zzz/project-arachne">GitHub</a>
-    <a href="https://lein3000.dev">lein3000.dev</a>
-  </nav>
-</footer>
-
 </div>
 
 <script src="/static/theme.js"></script>
 <script src="/static/common.js"></script>
 <script>
-const RESULTS = 10;
-let stream = null;
+const RESULTS = 20;
+const fmt = (n, d) => Number(n).toFixed(d);
+
+let current = "search";
 let labs = [];
 let engines = { available: [], default: [], look_up: false };
-let current = "search";
+let webMode = false;
 const ticked = new Set();
 
-const fmt = (x, digits) => Number(x).toPrecision(digits);
+initSidebar({ skipLabsFetch: true });
 
-function badge(text, state) {
-  const b = $("badge");
-  b.hidden = false;
-  b.className = "badge" + (state ? " " + state : "");
-  b.querySelector(".badge-text").textContent = text;
-}
-
-// ---- tabs, and the URL that names the view, so it can be shared ----
-const tabNames = ["search", "labs"];
-
+// ---- tabs: Look up and Labs share one page ----
 function showTab(name) {
-  current = tabNames.includes(name) ? name : "search";
-  for (const t of tabNames) {
-    $(t).hidden = t !== current;
-  }
-  document.querySelectorAll("[data-nav]").forEach((a) => {
+  current = name === "labs" ? "labs" : "search";
+  $("search").hidden = current !== "search";
+  $("labs").hidden = current !== "labs";
+  document.querySelectorAll(".sidebar-nav [data-nav]").forEach((a) => {
     if (a.dataset.nav === current) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
+  document.body.classList.remove("nav-open");
 }
 
 function syncURL(extra) {
   const p = new URLSearchParams(extra || {});
   if (current !== "search") p.set("tab", current);
-  else if (ticked.size) p.set("labs", [...ticked].join(","));
+  if (current === "search" && ticked.size) p.set("labs", [...ticked].join(","));
   history.replaceState(null, "", p.toString() ? "?" + p : location.pathname);
 }
 
-// The header's links switch the view in place: no reload, the query kept.
 document.querySelectorAll("[data-nav]").forEach((a) => {
   a.addEventListener("click", (e) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
     showTab(a.dataset.nav);
+    if (a.id === "sidebarNewLab") openNewLab(true);
     syncURL();
   });
 });
 
-// ---- the shared base in a line: what a look-up searches besides the labs ----
+// ---- options popover ----
+function updateOptionsIndicator() {
+  const custom = segValue("answer") === "off" || segValue("mode") !== "hybrid" || segValue("rerank") === "off" ||
+    segValue("pagerank") !== "" || $("host").value.trim() !== "";
+  $("optToggle").classList.toggle("has-custom", custom);
+  $("go").textContent = segValue("answer") === "off" ? "Search" : "Ask";
+}
+
+$("optToggle").addEventListener("click", () => {
+  const open = $("optionsPop").hidden;
+  $("optionsPop").hidden = !open;
+  $("optToggle").setAttribute("aria-expanded", String(open));
+});
+$("optionsPop").addEventListener("click", () => setTimeout(updateOptionsIndicator));
+$("host").addEventListener("input", updateOptionsIndicator);
+
+// ---- shared base stats ----
 api("/api/base").then((b) => {
   if (!b.pages) {
-    $("baseStats").textContent = "Nothing crawled yet: answers come from your labs.";
+    $("baseStats").replaceChildren(el("span", { class: "dot", "aria-hidden": "true" }), "Nothing crawled yet · answers come from your labs");
     return;
   }
-  const more = [b.waiting ? `${plural(b.waiting, "page")} waiting to be indexed` : null, b.crawling ? `${plural(b.crawling, "crawl")} running` : null].filter(Boolean);
+  const more = [b.waiting ? `${plural(b.waiting, "page")} indexing` : null, b.crawling ? `${plural(b.crawling, "crawl")} running` : null].filter(Boolean);
   $("baseStats").replaceChildren(...[
-    `Searches ${plural(b.pages, "page")} from ${plural(b.sites, "site")}, and your labs.`,
-    more.length ? el("span", { class: "more" }, more.join(" · ")) : null,
+    el("span", { class: "dot", "aria-hidden": "true" }),
+    `${plural(b.pages, "page")} across ${plural(b.sites, "site")} + your labs`,
+    more.length ? el("span", { class: "more" }, "· " + more.join(" · ")) : null,
   ].filter(Boolean));
 }).catch(() => {});
 
-// ---- labs: ticks under the search box, cards in Labs ----
+// ---- labs: scope pills inside composer + cards in Labs tab ----
 function renderTicks() {
   const box = $("ticks");
   if (labs.length === 0) {
-    box.replaceChildren(el("span", { class: "note" }, "No labs yet. ",
-      el("a", { href: "?tab=labs", onclick: (e) => { e.preventDefault(); showTab("labs"); syncURL(); } }, "Make one"), "."));
+    box.replaceChildren(
+      el("span", { class: "scope-label" }, "Scope"),
+      el("span", { class: "note" }, "Shared base · ",
+        el("a", { href: "?tab=labs", onclick: (e) => { e.preventDefault(); showTab("labs"); openNewLab(true); syncURL(); } }, "create a lab")));
     return;
   }
-  box.replaceChildren(el("span", { class: "control-label" }, "Labs"),
-    ...labs.map((lab) => el("label", { class: "tick", title: lab.topic || null },
+  box.replaceChildren(
+    el("span", { class: "scope-label" }, "Labs"),
+    ...labs.map((lab) => el("label", { class: "tick", title: lab.topic || lab.name },
       el("input", { type: "checkbox", value: String(lab.id), checked: ticked.has(lab.id),
         onchange: (e) => { e.target.checked ? ticked.add(lab.id) : ticked.delete(lab.id); } }),
       lab.name)));
@@ -255,31 +272,31 @@ $("planCancel").addEventListener("click", () => { openNewLab(false); $("planNote
 
 function renderCards() {
   if (labs.length === 0) {
-    $("labCards").replaceChildren(el("p", { class: "note" }, "No labs yet: describe one above to start."));
-    $("newLabBox").hidden = false;
-    $("newLab").setAttribute("aria-expanded", "true");
+    $("labCards").replaceChildren(el("p", { class: "note" }, "No labs yet: describe a research topic above to start."));
+    openNewLab(true);
     return;
   }
   $("labCards").replaceChildren(...labs.map((lab) => el("div", { class: "card" },
     el("h3", {}, el("a", { href: "/labs/" + lab.id }, lab.name)),
     lab.topic ? el("p", { class: "note clamp" }, lab.topic) : null,
-    el("p", { class: "note card-meta" }, `${lab.sources} sources · ${lab.pages} pages` +
+    el("p", { class: "card-meta" }, `${plural(lab.sources, "source")} · ${plural(lab.pages, "page")}` +
       (lab.set_aside ? ` · ${lab.set_aside} set aside` : "") + ` · ${ago(lab.updated_at)}`))));
 }
 
 async function loadLabs() {
   try {
-    labs = (await api("/api/labs")).labs;
+    labs = (await api("/api/labs")).labs || [];
   } catch (err) {
     labs = [];
     $("labCards").replaceChildren(el("p", { class: "error" }, err.message));
   }
   for (const id of [...ticked]) if (!labs.some((lab) => lab.id === id)) ticked.delete(id);
+  renderSidebarLabs(labs);
   renderTicks();
   renderCards();
 }
 
-// ---- results ----
+// ---- results list ----
 function signals(r) {
   const chip = (...parts) => el("li", { class: "chip" }, ...parts);
   const out = [];
@@ -288,7 +305,7 @@ function signals(r) {
   if (r.dense) out.push(chip("dense ", el("b", {}, "#" + r.dense.rank), " " + fmt(r.dense.score, 3)));
   if (r.bm25) out.push(chip("bm25 ", el("b", {}, "#" + r.bm25.rank), " " + fmt(r.bm25.score, 3)));
   if (r.pagerank) out.push(chip("pagerank ", el("b", {}, fmt(r.pagerank.page, 3)), " site " + fmt(r.pagerank.site, 3)));
-  return el("details", { class: "measure" }, el("summary", {}, "scores"), el("ul", { class: "chips" }, ...out));
+  return el("details", { class: "measure" }, el("summary", {}, "retrieval scores"), el("ul", { class: "chips" }, ...out));
 }
 
 function renderResults(list) {
@@ -298,7 +315,6 @@ function renderResults(list) {
     el("div", {},
       el("h3", {}, el("a", { href: pageHref(r.url), target: "_blank", rel: "noopener noreferrer" }, r.title || (isUpload(r.url) ? "your file" : r.url)),
         r.source ? el("span", { class: "tag source" }, "source " + r.source) : null,
-        // Not read: the model has its words already, as that source.
         r.copy_of ? el("span", { class: "tag", title: "the same text as source " + r.copy_of + ", so not read again" }, "copy of " + r.copy_of) : null,
         r.in_lab ? el("span", { class: "tag lab" }, "lab") : null),
       isUpload(r.url) ? null : el("p", { class: "result-url" }, r.url),
@@ -306,465 +322,70 @@ function renderResults(list) {
       signals(r)))));
 }
 
-// Pages read from the web reach the answer as lab pages do, so the page, not
-// the server, tells them apart.
-const whence = (s, fromWeb) => (fromWeb.has(s.url) ? "web" : s.in_lab ? "lab" : "shared");
-
-function renderRead(sources, tagged, fromWeb) {
-  $("read").replaceChildren(...sources.map((s) => el("li", { id: "src-" + s.n },
-    el("span", { class: "n" }, "[" + s.n + "]"),
-    el("span", {},
-      el("a", { href: pageHref(s.url), target: "_blank", rel: "noopener noreferrer" }, s.title || (isUpload(s.url) ? "your file" : s.url)),
-      el("span", { class: "host" }, (isUpload(s.url) ? "your file" : s.host || "") + (s.published ? " · " + s.published.slice(0, 10) : "")),
-      tagged ? el("span", { class: "tag " + whence(s, fromWeb) }, whence(s, fromWeb)) : null))));
-}
-
-function sourceCounts(sources, fromWeb) {
-  const n = { web: 0, lab: 0, shared: 0 };
-  for (const s of sources) n[whence(s, fromWeb)]++;
-  return [["web", "from the web"], ["lab", "from your labs"], ["shared", "shared"]]
-    .filter(([k]) => n[k]).map(([k, name]) => `${n[k]} ${name}`).join(", ");
-}
-
-// ---- looking on the web: what the search found, and how far each page picked has come ----
-const ended = (state) => ["known", "failed", "finished", "dropped", "stalled"].includes(state);
-const readingNames = { known: ["✓", "finished", "in the index"], failed: ["✕", "dropped", "not started"] };
-
-function hostOf(url) {
-  try { return new URL(url).hostname; } catch (_) { return ""; }
-}
-
-function readingState(r) {
-  if (!r) return el("span", { class: "state queued" }, el("span", { class: "state-glyph", "aria-hidden": "true" }, "○"), "picked");
-  if (!readingNames[r.state]) return stateOf(r.state);
-  const [glyph, look, name] = readingNames[r.state];
-  return el("span", { class: "state " + look }, el("span", { class: "state-glyph", "aria-hidden": "true" }, glyph), name);
-}
-
-function renderWeb(found, reading) {
-  const by = new Map(reading.map((r) => [r.url, r]));
-  $("webFound").replaceChildren(...found.map((f, i) => {
-    const r = by.get(f.url);
-    return el("li", { class: f.read ? "picked" : "skipped" },
-      el("span", { class: "n" }, String(i + 1).padStart(2, "0")),
-      el("span", {},
-        el("a", { href: f.url, target: "_blank", rel: "noopener noreferrer" }, f.title || f.url),
-        el("span", { class: "host" }, hostOf(f.url)),
-        f.read ? el("span", { class: "reading" }, readingState(r),
-          r && r.indexed ? ` · ${r.indexed} indexed` : null,
-          r && r.rejected ? " · set aside on review" : null,
-          r && r.note ? el("span", { class: "note" }, r.note) : null) : null));
-  }));
-}
-
-// Offered once an answer is in, when the server can look: plainly when the
-// index held nothing clearly relevant.
-function offerWeb(q, weak) {
-  const box = $("webOffer");
-  box.hidden = !engines.look_up;
-  if (box.hidden) return;
-  // After an answer it is a next step, beside saving it; without one, the
-  // way on, right under the question.
-  if (weak) $("badge").after(box);
-  else $("saveAnswer").after(box);
-  const button = el("button", { type: "button", class: "action small" + (weak ? " primary" : "") }, weak ? "Look on the web" : "Look on the web too");
-  button.addEventListener("click", () => searchAndAnswer(q, true));
-  box.replaceChildren(...[weak ? el("span", { class: "note" }, "Nothing clearly relevant in the index.") : null, button].filter(Boolean));
-}
-
-// The answer is the server's rendering of its Markdown: sanitised there, with
-// citation links and claim marks added after - the only HTML this page takes
-// from the server. Until the first rendering arrives, the text is shown as is.
-function showAnswer(html) {
-  // The verdict box may sit inside the old text: home first, or it goes with it.
-  if ($("answerText").contains($("claimInfo"))) {
-    $("answerText").after($("claimInfo"));
-    $("claimInfo").hidden = true;
-  }
-  $("answerText").innerHTML = html;
-}
-
-// ---- coverage: how much of what exists on the question the labs found ----
-const pct = (share) => Math.round(share * 100) + "%";
-
-function showCoverage(fits) {
-  const lines = [];
-  for (const f of fits) {
-    if (!f.researched) {
-      lines.push(el("li", { class: "note" }, `${f.lab_name}: not researched, so how much it covers is not known.`));
-      continue;
-    }
-    if (!f.subtopics.length) {
-      lines.push(el("li", {}, el("b", {}, f.lab_name), ": no subtopic of its research matches the question closely" +
-        (f.share != null ? `; on its topic as a whole, at most about ${pct(f.share)} of what exists was found.` : ".")));
-      continue;
-    }
-    for (const sub of f.subtopics) {
-      const found = sub.share != null ? `at most about ${pct(sub.share)} of what exists found` : "too little found to tell how much exists";
-      const research = el("button", { type: "button", class: "action small", onclick: async (e) => {
-        e.target.disabled = true;
-        try {
-          await send("POST", `/api/labs/${f.lab_id}/research`, { subtopic: sub.id });
-          e.target.replaceWith(el("a", { href: `/labs/${f.lab_id}#research` }, "researching it now"));
-        } catch (err) {
-          e.target.replaceWith(el("span", { class: "error" }, err.message));
-        }
-      } }, "Research it");
-      lines.push(el("li", { class: sub.thin ? "thin" : null },
-        el("b", {}, `“${sub.name}”`), ` in ${f.lab_name}: ${found}, ${plural(sub.in, "document")} read`,
-        sub.thin ? [el("span", { class: "tag bad" }, "thin"), " ", research] : null));
-    }
-  }
-  $("coverage").replaceChildren(el("p", { class: "control-label" }, "How much the labs hold on this"), el("ul", {}, lines));
-  $("coverage").hidden = lines.length === 0;
-}
-
-// ---- the check: each sentence that cites sources, against what it cites ----
-let checked = [], cited = [];
-
-function markClaim(i, claim) {
-  checked[i] = claim;
-  const mark = document.querySelector(`#answerText .mark[data-claim="0-${i}"]`);
-  if (!mark) return;
-  mark.className = "mark " + claim.verdict;
-  mark.textContent = verdictMarks[claim.verdict] || "?";
-  mark.setAttribute("aria-label", verdictNames[claim.verdict] || claim.verdict);
-  mark.title = verdictNames[claim.verdict] || claim.verdict;
-  agreeMark(mark, claim);
-}
-
-$("answerText").addEventListener("click", (e) => {
-  const mark = e.target.closest(".mark");
-  if (mark) {
-    showClaim(Number(mark.dataset.claim.split("-")[1]), mark);
-    return;
-  }
-  const link = e.target.closest('a[href^="#src-"]');
-  if (link) flash(Number(link.getAttribute("href").slice(5)));
+// ---- reusable streaming answer session ----
+const answerView = createAnswerView($("answerHost"), {
+  getLabs: () => labs,
+  getTicked: () => ticked,
+  canWebLookup: () => Boolean(engines.look_up),
+  onStart: () => { $("go").disabled = true; $("resultsBox").hidden = true; },
+  onDone: () => { $("go").disabled = false; },
+  onResults: renderResults,
 });
-
-// The verdict opens under the block that holds the claim, where the eye is.
-function showClaim(i, mark) {
-  const c = checked[i];
-  const info = $("claimInfo");
-  const block = mark && mark.closest("#answerText p, #answerText ul, #answerText ol, #answerText table, #answerText pre");
-  if (block) block.after(info);
-  document.querySelectorAll("#answerText .mark.current").forEach((m) => m.classList.remove("current"));
-  if (mark) mark.classList.add("current");
-  info.hidden = false;
-  if (!c || !c.verdict) {
-    info.replaceChildren("Being checked against " + (c ? c.cites.map((n) => "[" + n + "]").join("") : "its sources") + "…");
-    return;
-  }
-  // replaceChildren would print a null as "null".
-  info.replaceChildren(...[
-    el("span", { class: "verdict " + c.verdict }, (verdictMarks[c.verdict] || "") + " " + (verdictNames[c.verdict] || c.verdict)),
-    agreeNote(c),
-    el("span", {}, c.text),
-    c.quote ? el("q", {}, c.quote) : null,
-    c.quote && c.cites.length ? " " + c.cites.map((n) => "[" + n + "]").join("") : null,
-    quoteLinks(c, cited),
-    c.note ? el("span", { class: "note" }, c.note) : null,
-  ].filter(Boolean));
-}
-
-// Keeps the answer, checked, as an artifact of a lab: named by its id, so the
-// server saves what it said, not what the page holds. Or makes the question a
-// report of that lab.
-function offerSave(id, question) {
-  const box = $("saveAnswer");
-  box.hidden = !id;
-  if (!id) return;
-  if (!labs.length) {
-    box.replaceChildren(el("span", { class: "note" }, "Make a lab to keep answers in."));
-    return;
-  }
-  const pick = el("select", { "aria-label": "Lab" },
-    [...labs].sort((a, b) => ticked.has(b.id) - ticked.has(a.id)).map((l) => el("option", { value: String(l.id) }, l.name)));
-  const note = el("span", { class: "note", "aria-live": "polite" });
-  const button = el("button", { type: "button", class: "action small" }, "Add to lab");
-  const report = el("a", { class: "action small", href: "#" }, "Make a report");
-  report.addEventListener("click", (e) => {
-    e.preventDefault();
-    location.assign(`/labs/${pick.value}?report=${encodeURIComponent(question)}#artifacts`);
-  });
-  button.addEventListener("click", async () => {
-    button.disabled = true;
-    try {
-      const a = await send("POST", `/api/labs/${pick.value}/artifacts/answers`, { answer: id });
-      note.replaceChildren("Kept: ", el("a", { href: `/labs/${pick.value}/artifacts/${a.id}` }, a.title));
-    } catch (err) {
-      note.replaceChildren(el("span", { class: "error" }, err.message));
-      button.disabled = false;
-    }
-  });
-  box.replaceChildren(pick, button, report, note);
-}
-
-function summarize(seconds) {
-  const counts = {};
-  for (const c of checked) counts[c.verdict || "unchecked"] = (counts[c.verdict || "unchecked"] || 0) + 1;
-  // A doubtful kind is a way through the answer, as on a report.
-  const said = [["supported", "supported"], ["partly", "partly"], ["unsupported", "not supported"], ["unchecked", "unchecked"]]
-    .filter(([v]) => counts[v]).map(([v, name]) => v === "supported" ? `${counts[v]} ${name}`
-      : el("button", { type: "button", class: "jump " + v, title: `Go to the next claim ${name}`, onclick: () => jump(v) }, `${counts[v]} ${name} ›`));
-  return checked.length ? [`checked ${checked.length} claims: `, ...said.flatMap((x, i) => (i ? [", ", x] : [x]))] : ["no claims to check"];
-}
-
-const jumped = {};
-
-function jump(verdict) {
-  const marks = [...document.querySelectorAll(`#answerText .mark.${verdict}`)];
-  if (!marks.length) return;
-  jumped[verdict] = ((jumped[verdict] ?? -1) + 1) % marks.length;
-  const mark = marks[jumped[verdict]];
-  mark.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-  mark.focus({ preventScroll: true });
-  showClaim(Number(mark.dataset.claim.split("-")[1]), mark);
-}
-
-// Timings and token counts matter for measuring the system, not for reading
-// the answer: kept, folded under "details".
-const measures = new Map();
-
-function measure(key, text) {
-  if (text == null) measures.delete(key);
-  else measures.set(key, text);
-  $("measure").hidden = measures.size === 0;
-  $("measureText").textContent = [...measures.values()].join(" · ");
-}
-
-function flash(n) {
-  const item = $("src-" + n);
-  if (!item) return;
-  item.classList.add("flash");
-  setTimeout(() => item.classList.remove("flash"), 1200);
-}
-
-const scopeNames = { labs: "from your labs", "labs+shared": "labs and the shared base", shared: "from the shared base" };
 
 function params(q) {
   const p = new URLSearchParams({ q });
   if (segValue("mode") !== "hybrid") p.set("mode", segValue("mode"));
   if ($("host").value.trim()) p.set("host", $("host").value.trim());
-  // "on" leaves the server's default, so a stack without a reranker still works.
   if (segValue("rerank") === "off") p.set("rerank", "false");
   if (segValue("pagerank") !== "") p.set("pagerank", segValue("pagerank"));
   return p;
 }
 
-// ---- search with an answer: one stream, results first - after the web, when it is looked on ----
-function searchAndAnswer(q, web) {
-  if (stream) stream.close();
-  const started = performance.now();
-  const withLabs = ticked.size > 0;
-  let text = "", count = 0, first = null, checking = false, answerID = null, rendered = false, weak = false;
-  let sources = [], fromWeb = new Set(), found = [], searched = "";
-
-  $("go").disabled = true;
-  $("answerBox").hidden = true;
-  $("resultsBox").hidden = true;
-  $("answerText").after($("claimInfo"));
-  $("answerText").replaceChildren();
-  $("coverage").hidden = true;
-  $("answerMeta").textContent = "";
-  $("verifyMeta").textContent = "";
-  measures.clear();
-  measure("reset", null);
-  $("conflicts").hidden = true;
-  $("claimInfo").hidden = true;
-  offerSave(null);
-  checked = [];
-  cited = [];
-  $("read").replaceChildren();
-  $("webOffer").hidden = true;
-  $("webBox").hidden = true;
-  $("webFound").replaceChildren();
-  $("webMeta").textContent = "";
-  badge(web ? "searching the web…" : "looking up…", "busy");
-
-  const p = params(q);
-  p.set("results", String(RESULTS));
-  if (withLabs) p.set("labs", [...ticked].join(","));
-  stream = new EventSource((web ? "/answer/web/stream?" : "/answer/stream?") + p);
-
-  stream.addEventListener("searched", (e) => {
-    const s = JSON.parse(e.data);
-    found = s.results || [];
-    const picked = found.filter((f) => f.read).length;
-    const failed = Object.keys(s.failed || {});
-    searched = `searched “${s.query}” · ${found.length} results · ${picked} picked` + (failed.length ? ` · ${failed.join(", ")} failed` : "");
-    $("webMeta").textContent = searched;
-    $("webBox").hidden = false;
-    renderWeb(found, []);
-    if (picked) badge(`reading ${picked} pages from the web…`, "busy");
-  });
-
-  stream.addEventListener("reading", (e) => {
-    const reading = JSON.parse(e.data) || [];
-    renderWeb(found, reading);
-    badge(`reading the web · ${reading.filter((r) => ended(r.state)).length}/${reading.length}`, "busy");
-  });
-
-  stream.addEventListener("looked", (e) => {
-    const { pages, error } = JSON.parse(e.data);
-    fromWeb = new Set(pages || []);
-    $("webBox").hidden = false;
-    $("webMeta").textContent = [searched, error || (fromWeb.size ? `${fromWeb.size} pages read` : "nothing could be read"),
-      fromWeb.size ? "" : "answering from the index"].filter(Boolean).join(" · ");
-    badge("looking up…", "busy");
-  });
-
-  stream.addEventListener("results", (e) => renderResults(JSON.parse(e.data) || []));
-
-  stream.addEventListener("coverage", (e) => showCoverage(JSON.parse(e.data)));
-
-  stream.addEventListener("sources", (e) => {
-    const list = JSON.parse(e.data) || [];
-    sources = cited = list;
-    count = list.length;
-    if (!count) return;
-    $("answerBox").hidden = false;
-    renderRead(list, withLabs || fromWeb.size > 0, fromWeb);
-    badge(`${count} sources · reading…`, "busy");
-  });
-
-  stream.addEventListener("delta", (e) => {
-    if (first === null) {
-      first = performance.now();
-      badge("writing…", "busy");
-    }
-    text += JSON.parse(e.data).text;
-    if (!rendered) $("answerText").textContent = text;
-  });
-
-  stream.addEventListener("html", (e) => {
-    rendered = true;
-    showAnswer(JSON.parse(e.data).html);
-  });
-
-  stream.addEventListener("done", (e) => {
-    const done = JSON.parse(e.data);
-    const total = ((performance.now() - started) / 1000).toFixed(1);
-    const wait = first ? ((first - started) / 1000).toFixed(1) : "–";
-    $("answerMeta").textContent = (done.weak ? "nothing clearly relevant found · " : "") +
-      `${fromWeb.size ? sourceCounts(sources, fromWeb) : scopeNames[done.scope] || ""} · ${done.cited.length}/${count} cited`;
-    measure("answer", `answered by ${done.model} · ${done.usage.output_tokens} tokens · first word ${wait} s · ${total} s`);
-    if (done.read) measure("read", `read ${plural(done.read.facts, "fact")}` +
-      (done.read.selected ? `, ${plural(done.read.selected, "sentence")} matching the question` : "") +
-      (done.read.excerpts ? ` and ${plural(done.read.excerpts, "excerpt")} not yet digested` : ""));
-    $("go").disabled = false;
-    checking = done.verifying;
-    answerID = done.id;
-    weak = done.weak;
-    if (!checking) {
-      stream.close();
-      badge("answered");
-      offerSave(answerID, q);
-      if (!web) offerWeb(q, weak);
-      return;
-    }
-    badge("checking claims…", "busy");
-  });
-
-  stream.addEventListener("claims", (e) => {
-    const { claims, html } = JSON.parse(e.data);
-    checked = claims;
-    showAnswer(html);
-    $("verifyMeta").textContent = claims.length ? `checking ${claims.length} claims…` : "";
-  });
-
-  stream.addEventListener("claim", (e) => {
-    const { i, claim } = JSON.parse(e.data);
-    markClaim(i, claim);
-    const left = checked.filter((c) => !c.verdict).length;
-    $("verifyMeta").textContent = left ? `checking claims… ${checked.length - left}/${checked.length}` : "";
-  });
-
-  // Sources that say different things about one point, each in its own words:
-  // the answer may have taken one side without knowing.
-  stream.addEventListener("conflicts", (e) => {
-    const list = JSON.parse(e.data) || [];
-    $("conflicts").hidden = list.length === 0;
-    const cite = (n) => el("a", { href: "#src-" + n, onclick: (ev) => { ev.preventDefault(); flash(n); } }, "[" + n + "]");
-    $("conflicts").replaceChildren(
-      el("p", { class: "conflicts-head" }, list.length === 1 ? "Two sources disagree" : `Sources disagree on ${list.length} points`),
-      el("ul", {}, list.map((c) => el("li", {},
-        el("span", { class: "note" }, "on " + c.about + ": "),
-        cite(c.a), " ", el("q", {}, c.quote_a), el("span", { class: "note" }, " — but "), cite(c.b), " ", el("q", {}, c.quote_b)))));
-  });
-
-  // The server ends the stream here; EventSource would otherwise reconnect
-  // and ask the question again.
-  stream.addEventListener("verified", (e) => {
-    const v = JSON.parse(e.data);
-    stream.close();
-    checking = false;
-    $("verifyMeta").replaceChildren(...summarize());
-    measure("check", `checked by ${v.model} in ${v.seconds.toFixed(1)} s`);
-    measure("total", `${((performance.now() - started) / 1000).toFixed(1)} s in all`);
-    badge("answered and checked");
-    offerSave(answerID, q);
-    if (!web) offerWeb(q, weak);
-  });
-
-  stream.addEventListener("error", (e) => {
-    stream.close();
-    let message = "the connection was lost";
-    try { message = JSON.parse(e.data).error; } catch (_) {}
-    // EventSource hides the status: a refused stream looks like a lost one.
-    if (!e.data) call("/api/me").catch(() => {});
-    if (!text) $("answerBox").hidden = true;
-    if (checking) {
-      checking = false;
-      $("verifyMeta").textContent = "";
-      badge("the check broke off: " + message, "failed");
-    } else {
-      badge(text ? "the answer broke off: " + message : "no answer: " + message, "failed");
-      // The server said why: the web may hold what the index does not.
-      if (!text && !web && e.data) offerWeb(q, true);
-    }
-    $("go").disabled = false;
-  });
-}
-
-// ---- search alone: ticked labs narrow it ----
 async function searchOnly(q) {
-  if (stream) stream.close();
+  answerView.clear();
   $("go").disabled = true;
-  $("answerBox").hidden = true;
-  $("webBox").hidden = true;
-  $("webOffer").hidden = true;
-  badge("looking up…", "busy");
   try {
     const p = params(q);
     if (ticked.size) p.set("labs", [...ticked].join(","));
     p.set("limit", String(RESULTS));
     const body = await api("/search?" + p);
-    renderResults(body.results);
-    badge(body.results.length ? plural(body.results.length, "result") : "nothing found");
+    renderResults(body.results || []);
   } catch (err) {
-    badge("look-up failed: " + err.message, "failed");
+    $("resultsBox").hidden = false;
+    $("results").replaceChildren(el("p", { class: "error" }, "Look-up failed: " + err.message));
   } finally {
     $("go").disabled = false;
   }
 }
 
-function run(q) {
+function run(q, web = webMode) {
   document.body.classList.add("asked");
   const p = params(q);
-  if (segValue("answer") === "off") p.set("answer", "0");
+  if (segValue("answer") === "off" && !web) p.set("answer", "0");
   syncURL(p);
-  segValue("answer") === "off" ? searchOnly(q) : searchAndAnswer(q);
+  if (segValue("answer") === "off" && !web) {
+    searchOnly(q);
+    return;
+  }
+  const reqParams = params(q);
+  reqParams.set("results", String(RESULTS));
+  if (ticked.size) reqParams.set("labs", [...ticked].join(","));
+  answerView.ask(q, { web, params: reqParams });
 }
 
 $("searchForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const q = $("q").value.trim();
-  if (q) run(q);
+  if (q) run(q, webMode);
 });
 
-// ---- new lab: the model drafts, the user confirms ----
+$("webQuickBtn").addEventListener("click", () => {
+  webMode = !webMode;
+  $("webQuickBtn").setAttribute("aria-pressed", String(webMode));
+  $("q").focus();
+});
+
+// ---- new lab planner ----
 let planFiles = [];
 
 function renderPlanFiles() {
@@ -781,14 +402,12 @@ function addPlanFiles(plan, files) {
   planFiles.push(...[...files].filter((f) => f.size <= maxUploadBytes));
   renderPlanFiles();
 
-  // Files are sources too: a lab made of them need not search the web.
   if (firstFiles && planFiles.length && !plan.sources.length && $("planWeb")) {
     $("planWeb").checked = false;
     syncPlanResearch();
   }
 }
 
-// Engines matter only when the lab researches: greyed out otherwise.
 function syncPlanResearch() {
   const on = $("planWeb") && $("planWeb").checked;
   if ($("planLinksNote")) $("planLinksNote").textContent = on ? "None given: research finds the sources." : "None given: add files, or the lab starts empty.";
@@ -811,7 +430,6 @@ function renderPlan(plan) {
   planFiles = [];
   $("planForm").hidden = true;
   const canResearch = engines.available.length > 0;
-  // Without links, research is how the lab gets anything, so it starts ticked.
   const research = canResearch ? el("input", { type: "checkbox", id: "planWeb", checked: plan.sources.length === 0, onchange: syncPlanResearch }) : null;
   $("planCard").replaceChildren(el("div", { class: "plan" },
     el("p", { class: "eyebrow" }, plan.model ? "drafted by " + plan.model : "read literally: the model could not draft it"),
@@ -824,7 +442,7 @@ function renderPlan(plan) {
       planRow("Files",
         el("label", { class: "action small file-pick" }, "Add files",
           el("input", { type: "file", multiple: true, onchange: (e) => { addPlanFiles(plan, e.target.files); e.target.value = ""; } })),
-        el("span", { class: "note" }, "PDF, Word, EPUB, scans · up to 32 MiB each · only your labs see them"),
+        el("span", { class: "note" }, "PDF, Word, EPUB, scans · up to 32 MiB each · private to your labs"),
         el("ul", { class: "file-list", id: "planFiles" })),
       canResearch ? planRow("Research", el("label", { class: "check" }, research, "Find, judge and read what exists on the topic")) : null,
       canResearch ? el("div", { class: "plan-row", id: "planEngines" }, el("span", { class: "plan-label" }, "Engines"),
@@ -860,7 +478,6 @@ async function build(plan, button) {
     }
   }
 
-  // The lab exists either way; research that cannot start says why on its page.
   const research = $("planWeb") && $("planWeb").checked;
   if (research) await send("POST", `/api/labs/${lab.id}/research`, {}).catch(() => {});
   location.assign("/labs/" + lab.id + (research ? "#research" : "#sources"));
@@ -883,7 +500,7 @@ $("planForm").addEventListener("submit", async (e) => {
   }
 });
 
-// ---- start: the URL may name a tab, ticked labs and a query ----
+// ---- boot ----
 {
   const p = new URLSearchParams(location.search);
   for (const id of (p.get("labs") || "").split(",")) if (isID(id)) ticked.add(id.toLowerCase());
@@ -895,15 +512,18 @@ $("planForm").addEventListener("submit", async (e) => {
   if (p.get("rerank") === "false") setSeg("rerank", "off");
   if (p.get("pagerank")) setSeg("pagerank", p.get("pagerank"));
   if (p.get("answer") === "0") setSeg("answer", "off");
-  if (p.get("mode") || p.get("host") || p.get("rerank") || p.get("pagerank") || p.get("answer")) $("options").open = true;
+  updateOptionsIndicator();
 
-  api("/api/engines").then((e) => { engines = e; }).catch(() => {});
+  api("/api/engines").then((e) => {
+    engines = e;
+    $("webQuickBtn").hidden = !engines.look_up;
+  }).catch(() => {});
 
   loadLabs().then(() => {
     const q = p.get("q");
     if (q && current === "search") {
       $("q").value = q;
-      run(q);
+      run(q, false);
     }
   });
 }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Artifact · arachne</title>
+<title>Report · arachne</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <script>
 (function () {
@@ -17,75 +17,106 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
-<div class="shell">
+<div class="app-layout">
+  <aside class="sidebar" aria-label="Workspace">
+    <div class="sidebar-head">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i></i></span>arachne</a>
+      <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation">✕</button>
+    </div>
 
-<header class="site">
-  <a class="brand" href="/">arachne</a>
-  <nav class="nav" aria-label="Main">
-    <a href="/" data-nav="search">Look up</a>
-    <a href="/?tab=labs" data-nav="labs" aria-current="page">Labs</a>
-  </nav>
-  <div class="account">
-    <span class="who" id="who"></span>
-    <a href="/settings">settings</a>
-    <button type="button" class="link" id="logout">log out</button>
-    <button type="button" class="link" id="theme" aria-live="polite">theme: system</button>
-  </div>
-</header>
+    <nav class="sidebar-nav" aria-label="Primary">
+      <a class="sb-link" href="/"><span class="sb-ico" aria-hidden="true">⌕</span>Look up</a>
+      <a class="sb-link" href="/?tab=labs"><span class="sb-ico" aria-hidden="true">◫</span>Labs</a>
+      <a class="sb-link" href="/settings"><span class="sb-ico" aria-hidden="true">◇</span>Settings</a>
+    </nav>
 
-<main id="main" class="docs with-toc">
-  <nav class="docs-nav" aria-label="Lab">
-    <a id="backToLab" class="crumb" href="/">&larr; Lab</a>
-    <p class="lab-name" id="labName"></p>
-    <div class="artifact-nav" id="artifactNav"></div>
-  </nav>
-
-  <div class="docs-main">
-    <article class="report">
-      <p class="eyebrow" id="kind">artifact</p>
-      <h1 id="title">&hellip;</h1>
-      <p class="note" id="meta"></p>
-      <div class="buttons" id="actions">
-        <button type="button" class="action small" id="rebuild" hidden>Rebuild</button>
-        <a class="action small" id="download" href="#">Download .md</a>
-        <a class="action small" id="bibtex" href="#">BibTeX</a>
-        <label class="control-label" id="versionPick" hidden>Version <select id="version"></select></label>
-        <button type="button" class="action small danger" id="deleteArtifact">Delete</button>
+    <div class="sidebar-section">
+      <div class="sidebar-section-head">
+        <span class="sidebar-section-title">Your labs</span>
+        <a class="sidebar-new" href="/?tab=labs">+ new</a>
       </div>
-      <p class="note" id="actionNote" aria-live="polite"></p>
-      <p class="note answer-meta" id="checks"></p>
-      <div class="drift-note" id="driftNote" role="status" hidden></div>
-      <p id="claimInfo" class="claim-info" aria-live="polite" hidden></p>
-      <div class="report-body md" id="body"></div>
+      <ul class="sidebar-labs" id="sidebarLabs"></ul>
+    </div>
 
-      <section class="extend" id="extend" hidden>
-        <form id="extendForm" class="ask">
-          <div class="field">
-            <label for="extendText">Add a section</label>
-            <textarea id="extendText" placeholder="the bottleneck blocks of deeper ResNets" required></textarea>
-          </div>
-          <button class="action primary" id="extendGo">Plan section</button>
-        </form>
-        <p class="note" id="extendNote" aria-live="polite"></p>
-        <div id="extendCard"></div>
-      </section>
-    </article>
-  </div>
-
-  <aside class="toc" aria-label="On this page">
-    <p class="control-label">On this page</p>
-    <ol id="toc"></ol>
+    <div class="sidebar-foot">
+      <div class="sidebar-user">
+        <span class="who" id="who"></span>
+        <button type="button" class="link" id="logout">log out</button>
+      </div>
+      <div class="sidebar-foot-actions">
+        <button type="button" class="link" id="theme" aria-live="polite">theme: system</button>
+        <a class="link" href="https://github.com/lein3000zzz/project-arachne" target="_blank" rel="noopener noreferrer">github</a>
+      </div>
+    </div>
   </aside>
-</main>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
 
-<footer class="footer">
-  <p class="convert">arachne</p>
-  <nav class="contact" aria-label="Links">
-    <a href="https://github.com/lein3000zzz/project-arachne">GitHub</a>
-    <a href="https://lein3000.dev">lein3000.dev</a>
-  </nav>
-</footer>
+  <div class="app-main">
+    <header class="mobile-bar">
+      <button type="button" class="menu-btn" id="menuBtn">☰ Menu</button>
+      <a class="brand" href="/">arachne</a>
+      <a class="link" id="mobileBack" href="/">lab</a>
+    </header>
 
+    <main id="main" class="page-shell wide docs with-toc">
+      <div class="docs-main">
+        <article class="report">
+          <div class="report-bar">
+            <a id="backToLab" class="crumb" href="/">&larr; Back to lab</a>
+            <span class="eyebrow" id="kind">report</span>
+          </div>
+
+          <h1 id="title">&hellip;</h1>
+          <p class="note" id="meta"></p>
+
+          <div class="buttons" id="actions">
+            <button type="button" class="action small primary" id="rebuild" hidden>Rebuild</button>
+            <a class="action small" id="download" href="#">Download .md</a>
+            <a class="action small" id="bibtex" href="#">BibTeX</a>
+            <label class="control-label" id="versionPick" hidden>Version <select id="version"></select></label>
+            <button type="button" class="action small danger" id="deleteArtifact">Delete</button>
+          </div>
+
+          <p class="note" id="actionNote" aria-live="polite"></p>
+          <div class="verify-pills" id="checks"></div>
+          <div class="drift-note" id="driftNote" role="status" hidden></div>
+
+          <div class="report-body md" id="body"></div>
+
+          <section class="extend" id="extend" hidden>
+            <form id="extendForm" class="ask">
+              <div class="field">
+                <label for="extendText">Add a section</label>
+                <textarea id="extendText" placeholder="the bottleneck blocks of deeper ResNets" required></textarea>
+              </div>
+              <button class="action primary" id="extendGo">Plan section</button>
+            </form>
+            <p class="note" id="extendNote" aria-live="polite"></p>
+            <div id="extendCard"></div>
+          </section>
+        </article>
+      </div>
+
+      <aside class="toc-rail" aria-label="Report navigation">
+        <div class="toc-card">
+          <span class="control-label">On this page</span>
+          <ol id="toc"></ol>
+        </div>
+        <div class="toc-card">
+          <span class="control-label" id="labName">Lab reports</span>
+          <div class="artifact-nav" id="artifactNav"></div>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <span>arachne</span>
+      <nav class="contact" aria-label="Links">
+        <a href="https://github.com/lein3000zzz/project-arachne">GitHub</a>
+        <a href="https://lein3000.dev">lein3000.dev</a>
+      </nav>
+    </footer>
+  </div>
 </div>
 
 <script src="/static/theme.js"></script>
@@ -95,11 +126,13 @@ const [, , labID, , artifactID] = location.pathname.split("/").map((p) => p.toLo
 let polling = null;
 let shownVersion = 0;
 let claims = {};
+let claimOrder = [];
+let drifted = new Map(), sources = [];
 
+initSidebar({ labID });
 $("backToLab").href = `/labs/${labID}#artifacts`;
+$("mobileBack").href = `/labs/${labID}#artifacts`;
 
-// The body is the server's rendering: Markdown sanitised there, marks and
-// links added after - the only HTML this page takes from the server.
 function render(data) {
   const { artifact: a, version: v, versions } = data;
   document.title = a.title + " · arachne";
@@ -108,20 +141,15 @@ function render(data) {
 
   const done = v.sections.filter((s) => s.state === "done").length;
   $("meta").textContent = [
-    `version ${v.number}`,
+    `v${v.number}`,
     v.status === "running" ? `writing · ${done}/${v.sections.length} sections` : v.status === "failed" ? "failed: " + v.error : `${done}/${v.sections.length} sections written`,
     v.model,
     v.finished_at ? "built " + ago(v.finished_at) : "started " + ago(v.started_at),
     v.seconds ? Math.round(v.seconds) + " s" : null,
   ].filter(Boolean).join(" · ");
 
-  // The verdict box may sit inside the old text: home first, or it goes with it.
-  $("body").before($("claimInfo"));
-  $("claimInfo").hidden = true;
   $("body").innerHTML = data.html;
 
-  // Sections are changed by asking, on the newest version only: a rewrite or
-  // an added section is the next version.
   const newest = v.number === Math.max(...versions);
   const changeable = a.kind === "report" && newest && v.status !== "running";
   if (changeable) {
@@ -139,7 +167,12 @@ function render(data) {
   $("toc").replaceChildren(...(data.toc || []).map((h) => el("li", {}, el("a", { href: "#" + h.id }, h.text))));
 
   claims = {};
-  v.sections.forEach((s, i) => (s.claims || []).forEach((c, j) => { claims[`${i}-${j}`] = c; }));
+  claimOrder = [];
+  v.sections.forEach((s, i) => (s.claims || []).forEach((c, j) => {
+    const id = `${i}-${j}`;
+    claims[id] = c;
+    claimOrder.push(id);
+  }));
   showDrift(v, newest);
   for (const [id, c] of Object.entries(claims)) agreeMark(document.querySelector(`#body .mark[data-claim="${id}"]`), c);
   summarize(Object.values(claims));
@@ -158,17 +191,20 @@ function render(data) {
 
 function summarize(list) {
   if (!list.length) {
-    $("checks").textContent = "";
+    $("checks").replaceChildren();
     return;
   }
   const counts = {};
   for (const c of list) counts[c.verdict || "unchecked"] = (counts[c.verdict || "unchecked"] || 0) + 1;
-  // Each kind of doubt is a way through the report: pressed again, the next
-  // claim of that kind.
-  const said = [["supported", "supported"], ["partly", "partly"], ["unsupported", "not supported"], ["unchecked", "unchecked"]]
-    .filter(([k]) => counts[k]).map(([k, name]) => k === "supported" ? `${counts[k]} ${name}`
-      : el("button", { type: "button", class: "jump " + k, title: `Go to the next claim ${name}`, onclick: () => jump(k) }, `${counts[k]} ${name} ›`));
-  $("checks").replaceChildren(`checked ${list.length} claims: `, ...said.flatMap((x, i) => (i ? [", ", x] : [x])));
+  const pills = [["supported", "supported"], ["partly", "partly"], ["unsupported", "not supported"], ["unchecked", "unchecked"]]
+    .filter(([k]) => counts[k])
+    .map(([k, name]) => el("button", {
+      type: "button",
+      class: "jump " + k,
+      title: `Inspect ${name} claims`,
+      onclick: () => jump(k),
+    }, `${verdictMarks[k]} ${counts[k]} ${name}`));
+  $("checks").replaceChildren(...pills);
 }
 
 const jumped = {};
@@ -182,11 +218,6 @@ function jump(verdict) {
   mark.focus({ preventScroll: true });
   showClaim(mark.dataset.claim, mark);
 }
-
-// The verdict opens under the block that holds the claim, where the eye is.
-// Claims whose words their pages no longer have: the pages changed after
-// this version was written. Marked, said once above, and in each one's box.
-let drifted = new Map(), sources = [];
 
 function showDrift(v, newest) {
   sources = v.sources || [];
@@ -204,37 +235,27 @@ function showDrift(v, newest) {
       (gone ? `, ${gone === drifted.size ? "their pages gone from the lab" : `${gone} of them on pages gone from the lab`}` : "") +
       `: ${drifted.size === 1 ? "the page" : "the pages"} changed after this version was written.`),
     el("div", { class: "buttons" },
-      el("button", { type: "button", class: "jump drifted", onclick: () => jump("drifted") }, "see them ›"),
-      newest ? el("button", { type: "button", class: "action small primary", onclick: () => $("rebuild").click() }, "Rebuild from the lab as it is now") : null));
+      el("button", { type: "button", class: "jump drifted", onclick: () => jump("drifted") }, "Inspect drifted claims ›"),
+      newest ? el("button", { type: "button", class: "action small primary", onclick: () => $("rebuild").click() }, "Rebuild from current lab") : null));
 }
 
 function showClaim(id, mark) {
   const c = claims[id];
   if (!c) return;
-  const info = $("claimInfo");
-  const block = mark && mark.closest("#body p, #body ul, #body ol, #body table, #body pre, #body .part");
-  if (block) block.after(info);
   document.querySelectorAll("#body .mark.current").forEach((m) => m.classList.remove("current"));
-  if (mark) mark.classList.add("current");
-  info.hidden = false;
-  // replaceChildren would print a null as "null".
-  info.replaceChildren(...[
-    el("span", { class: "verdict " + c.verdict }, (verdictMarks[c.verdict] || "") + " " + (verdictNames[c.verdict] || c.verdict)),
-    agreeNote(c),
-    el("span", {}, c.text),
-    c.quote ? el("q", {}, c.quote) : null,
-    quoteLinks(c, sources),
-    c.note ? el("span", { class: "note" }, c.note) : null,
-    driftLine(drifted.get(id)),
-  ].filter(Boolean));
-}
-
-function driftLine(d) {
-  if (!d) return null;
-  const src = sources.find((s) => s.url === d.url);
-  const which = src ? `[${src.n}]` : "its page";
-  return el("span", { class: "drift-line" }, d.gone ? `${which} is gone from the lab: these words can no longer be checked.`
-    : `${which} changed${d.changed_at ? " " + ago(d.changed_at) : ""} and no longer has these words.`);
+  const target = mark || document.querySelector(`#body .mark[data-claim="${id}"]`);
+  if (target) {
+    target.classList.add("current");
+    target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+  const idx = claimOrder.indexOf(id);
+  inspector.openClaim(c, sources, {
+    drift: drifted.get(id),
+    index: idx,
+    total: claimOrder.length,
+    onPrev: idx > 0 ? () => showClaim(claimOrder[idx - 1]) : null,
+    onNext: idx >= 0 && idx + 1 < claimOrder.length ? () => showClaim(claimOrder[idx + 1]) : null,
+  });
 }
 
 $("body").addEventListener("click", async (e) => {
@@ -265,7 +286,7 @@ $("body").addEventListener("click", async (e) => {
     try {
       await send("POST", `/api/labs/${labID}/gather`, { request: gather.dataset.focus });
       gather.replaceWith(el("span", { class: "note" }, "Gathering for this section. When it is done, rewrite the section: ",
-        el("a", { href: `/labs/${labID}#web` }, "follow it on the lab page"), "."));
+        el("a", { href: `/labs/${labID}#research` }, "follow it on the lab page"), "."));
     } catch (err) {
       gather.disabled = false;
       gather.after(el("span", { class: "error" }, " " + err.message));
@@ -298,7 +319,6 @@ async function load(version) {
 
 $("version").addEventListener("change", (e) => load(Number(e.target.value)));
 
-// ---- adding a section: the model plans it from what is asked, the user says yes ----
 let planned = null;
 
 function renderPlanned() {
