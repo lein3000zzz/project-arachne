@@ -30,6 +30,8 @@ const mcpInstructions = `arachne answers questions from web pages it has crawled
 A lab is a topic with its sources: pages and sites the user (or you) added by address, crawled into the index. Answers and searches can be narrowed to labs, and reports are written from a lab's pages alone.
 A lab's pages are digested in the background into facts, each resting on a sentence of its page, and compared across pages: find_facts reads them, with what agrees and what contradicts.
 Researching a lab maps what exists on its topic - papers and web works found by search and by following citations, each judged, the kept ones read into the lab - and estimates how much is still unfound.
+Use find_counter_evidence to test a claim against web criticism and caveats, and list_history/read_history to recall past searches and answers without re-running them.
+Use report_proposals to review update suggestions when a report's cited sources have changed, and set_lab_watch to keep a lab's sources refreshed on a schedule.
 You steer, you never write what a lab knows: add sources by URL, ask, research, request reports. Long work (crawling sources, research, reports) runs in the background: check on it with get_lab, read_map or read_report.`
 
 // mcpTools are the same services as the pages, as tools for agents that sign
@@ -43,6 +45,8 @@ type mcpTools struct {
 	labs      *labsHandler
 	research  *researchHandler
 	artifacts *artifactsHandler
+	counter   *counterHandler
+	history   HistoryService
 	facts     FactService
 }
 
@@ -172,6 +176,21 @@ func (t *mcpTools) register(s *mcp.Server) {
 	addTool(s, &mcp.Tool{Name: "save_answer", Annotations: changes("Save an answer to a lab", false),
 		Description: "Keep an answer from ask, as given and checked, in a lab, by the answer id ask returned. Answers are kept for an hour."},
 		t.saveAnswer)
+	addTextTool(s, &mcp.Tool{Name: "find_counter_evidence", Annotations: changes("Find counter-evidence", true),
+		Description: "Search the web for criticism, refutations, caveats, and alternative explanations for a claim, grouped by stance (challenges, nuances, unclear, supports). Optionally adds up to 3 challenging URLs to a lab as single-page sources."},
+		t.findCounterEvidence)
+	addTool(s, &mcp.Tool{Name: "list_history", Annotations: readOnly("List search and answer history"),
+		Description: "List the user's saved searches, answers, and web lookups, newest first, optionally filtered by query text, lab, or kind. Pass an entry id to read_history to inspect its saved snapshot."},
+		t.listHistory)
+	addTextTool(s, &mcp.Tool{Name: "read_history", Annotations: readOnly("Read a saved search or answer"),
+		Description: "Read a saved search, answer, or web lookup snapshot as Markdown, by its id from list_history, without re-running retrieval or model calls."},
+		t.readHistory)
+	addTextTool(s, &mcp.Tool{Name: "report_proposals", Annotations: readOnly("Review drifted-claim update proposals"),
+		Description: "Inspect claims in a report whose cited sources have changed since the report was written, returning current source excerpts and suggested updates as Markdown."},
+		t.reportProposals)
+	addTool(s, &mcp.Tool{Name: "set_lab_watch", Annotations: changes("Configure a lab's scheduled watch", false),
+		Description: "Enable, change, or turn off a lab's scheduled source-refresh watch: 0 turns it off, or 24 (daily), 168 (weekly), or 720 (monthly) hours."},
+		t.setLabWatch)
 }
 
 // progressOf reports how a long call is going when the agent asked to hear.
