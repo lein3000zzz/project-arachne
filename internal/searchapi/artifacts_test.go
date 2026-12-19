@@ -24,9 +24,10 @@ type fakeArtifacts struct {
 	lab     string
 	outline artifacts.Outline
 	saved   artifacts.SavedAnswer
-	section int
-	planned artifacts.Planned
-	err     error
+	section   int
+	planned   artifacts.Planned
+	proposals artifacts.ProposalReport
+	err       error
 }
 
 func (f *fakeArtifacts) Rewrite(_ context.Context, owner, id string, section int) (artifacts.Artifact, error) {
@@ -80,6 +81,24 @@ func (f *fakeArtifacts) SaveAnswer(_ context.Context, owner, lab string, saved a
 	return artifacts.Artifact{ID: tid(5), LabID: lab, Kind: artifacts.KindAnswer, Title: saved.Question}, f.err
 }
 
+func (f *fakeArtifacts) ProposeUpdates(_ context.Context, owner, id string) (artifacts.ProposalReport, error) {
+	f.owner = owner
+	if f.err != nil {
+		return artifacts.ProposalReport{}, f.err
+	}
+
+	report := f.proposals
+	if report.ArtifactID == "" {
+		report.ArtifactID = id
+	}
+
+	if report.Proposals == nil {
+		report.Proposals = []artifacts.Proposal{}
+	}
+
+	return report, nil
+}
+
 func serveArtifacts(service ArtifactService, recent *recentAnswers, method, target, body string) *httptest.ResponseRecorder {
 	h := &artifactsHandler{logger: zap.NewNop().Sugar(), service: service, recent: recent, draftTimeout: time.Second}
 	mux := http.NewServeMux()
@@ -92,6 +111,7 @@ func serveArtifacts(service ArtifactService, recent *recentAnswers, method, targ
 	mux.HandleFunc("POST /api/artifacts/{id}/sections/plan", h.draftSection)
 	mux.HandleFunc("POST /api/artifacts/{id}/sections", h.extend)
 	mux.HandleFunc("POST /api/artifacts/{id}/sections/{section}/rewrite", h.rewrite)
+	mux.HandleFunc("POST /api/artifacts/{id}/proposals", h.proposeUpdates)
 
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	rec := httptest.NewRecorder()
@@ -282,5 +302,54 @@ func TestAReportIsExtendedByAsking(t *testing.T) {
 
 	if rec := serveArtifacts(&fakeArtifacts{err: artifacts.ErrBuilding}, nil, http.MethodPost, "/api/artifacts/"+tid(7)+"/sections/1/rewrite", ""); rec.Code != http.StatusConflict {
 		t.Errorf("while building: %d", rec.Code)
+	}
+}
+
+func TestDriftedClaimUpdateProposalsAreServed(t *testing.T) {
+	service := &fakeArtifacts{
+		proposals: artifacts.ProposalReport{
+			Version: 2,
+			Model:   "qwen3:4b-instruct",
+			Proposals: []artifacts.Proposal{{
+				Section:        1,
+				SectionHeading: "Accuracy",
+				Claim:          0,
+				OldClaim:       "ResNet-152 reached 3.57% error.",
+				URL:            "https://arxiv.org/abs/1512.03385",
+				SourceTitle:    "Deep Residual Learning",
+				CurrentExcerpt: "ResNet-152 now achieves 3.21% error.",
+				Status:         artifacts.ProposalUpdated,
+				Suggestion:     "Update the error rate from 3.57% to 3.21%.",
+			}},
+		},
+	}
+
+	rec := serveArtifacts(service, nil, http.MethodPost, "/api/artifacts/"+tid(7)+"/proposals", "")
+	if rec.Code != http.StatusOK || service.owner != testUser.ID {
+		t.Fatalf("proposals: %d %s", rec.Code, rec.Body)
+	}
+
+	var got artifacts.ProposalReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.ArtifactID != tid(7) || got.Version != 2 ||
+		len(got.Proposals) != 1 || got.Proposals[0].Status != artifacts.ProposalUpdated || got.Model != "qwen3:4b-instruct" {
+		t.Errorf("decoded = %+v, err = %v", got, err)
+	}
+
+	for err, want := range map[error]int{
+		artifacts.ErrNotFound:    http.StatusNotFound,
+		artifacts.ErrUnavailable: http.StatusServiceUnavailable,
+		context.DeadlineExceeded: http.StatusGatewayTimeout,
+	} {
+		if rec := serveArtifacts(&fakeArtifacts{err: err}, nil, http.MethodPost, "/api/artifacts/"+tid(7)+"/proposals", ""); rec.Code != want {
+			t.Errorf("%v: %d, want %d", err, rec.Code, want)
+		}
+	}
+
+	if rec := serveArtifacts(service, nil, http.MethodPost, "/api/artifacts/not-an-id/proposals", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("invalid id: %d", rec.Code)
+	}
+
+	if rec := serveArtifacts(nil, nil, http.MethodPost, "/api/artifacts/"+tid(7)+"/proposals", ""); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("nil service: %d", rec.Code)
 	}
 }

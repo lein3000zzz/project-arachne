@@ -155,6 +155,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/artifacts/{id}/sections/plan", signIn.api(artifactsAPI.draftSection))
 	mux.Handle("POST /api/artifacts/{id}/sections", signIn.api(artifactsAPI.extend))
 	mux.Handle("POST /api/artifacts/{id}/sections/{section}/rewrite", signIn.api(artifactsAPI.rewrite))
+	mux.Handle("POST /api/artifacts/{id}/proposals", signIn.api(artifactsAPI.proposeUpdates))
 	mux.Handle("DELETE /api/artifacts/{id}", signIn.api(artifactsAPI.delete))
 
 	endpointsAPI := &endpointsHandler{logger: logger, service: services.Endpoints, server: cfg.ServerModel}

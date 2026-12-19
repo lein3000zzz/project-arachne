@@ -27,6 +27,7 @@ type ArtifactService interface {
 	Export(ctx context.Context, ownerID, artifactID string, version int) (artifacts.Artifact, artifacts.Version, error)
 	Delete(ctx context.Context, ownerID, artifactID string) error
 	SaveAnswer(ctx context.Context, ownerID, labID string, saved artifacts.SavedAnswer) (artifacts.Artifact, error)
+	ProposeUpdates(ctx context.Context, ownerID, artifactID string) (artifacts.ProposalReport, error)
 }
 
 type artifactsHandler struct {
@@ -215,6 +216,13 @@ func (h *artifactsHandler) extend(w http.ResponseWriter, r *http.Request) {
 func (h *artifactsHandler) delete(w http.ResponseWriter, r *http.Request) {
 	h.artifact(w, r, func(ctx context.Context, owner, id string) (int, any, error) {
 		return http.StatusNoContent, nil, h.service.Delete(ctx, owner, id)
+	})
+}
+
+func (h *artifactsHandler) proposeUpdates(w http.ResponseWriter, r *http.Request) {
+	h.artifactFor(w, r, h.draftTimeout, func(ctx context.Context, owner, id string) (int, any, error) {
+		report, err := h.service.ProposeUpdates(ctx, owner, id)
+		return http.StatusOK, report, err
 	})
 }
 
