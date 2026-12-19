@@ -1,47 +1,125 @@
 <div align="center">
-    <img src="https://github.com/lein3000zzz/project-arachne/blob/main/assets/logoTransparent.png?raw=true" height=400 width=400 alt="🦍">
+  <img src="assets/logoTransparent.png" width="220" alt="Project Arachne">
 </div>
 
-# Project arachne 🕷
+# Project Arachne
 
-## Description
+Arachne is a self-hosted research system built in Go. It is designed to make small language models, whether running locally on CPU or behind lightweight external OpenAI-compatible APIs, work reliably over large document collections in English and Russian. Crawling, hybrid retrieval, deduplication, claim verification, contradiction tracking, and persistent knowledge live in application code rather than relying on oversized model context windows.
 
-A high-performance, distributed web crawler built in Go that leverages browser automation to crawl and parse dynamic web content. 
-The crawler supports depth-limited crawling, handles JavaScript-rendered pages, respects robots.txt, and stores crawled data in a graph database for efficient querying and analysis.
+## Capabilities
 
-## Features
-
-- **Browser Automation**: Uses Rod (Go wrapper for Puppeteer) to render JavaScript-heavy websites and extract dynamic content.
-- **Multi-Format Parsing**: Extracts links from HTML, JavaScript, and JSON responses.
-  - js parsing relies heavily on [goja](https://github.com/dop251/goja)
-- **Depth-Limited Crawling**: Configurable maximum depth and link limits per crawl run.
-- **Robots.txt Compliance**: Automatically checks and respects robots.txt files.
-- **Caching**: Redis-based caching for pages and robots.txt to improve performance and reduce redundant requests.
-- **Graph Database Storage**: Stores crawled pages and their relationships in Neo4j for advanced querying.
-- **Message Queue**: Uses Apache Kafka for distributed task processing and run management.
-- **Screenshot Capture**: Optional screenshot functionality for visual page archiving.
-- **Concurrent Processing**: Configurable number of concurrent workers for efficient crawling.
-- **Dockerized Deployment**: Complete containerized setup with Docker Compose.
+- **Research labs over a shared index**: Organize private per-user research labs on top of a shared crawled and indexed base. Add individual web pages, site crawls, uploaded documents (PDF, Office files, EPUB, and scanned files via Apache Tika with English and Russian OCR), or run multi-round topic discovery across SearXNG and OpenAlex with reference and citation expansion.
+- **Fact Ledger**: Extract short claims in the background, each anchored to verbatim sentences from its source page. MinHash page sketches and quote overlap group copies and reprints so mirrors do not inflate independent-source counts. Related facts are compared across pages to catch contradictions (including numeric discrepancies) and link corroborating claims across English and Russian.
+- **Grounded answers and claim verification**: Combine dense vector search and BM25 in Milvus with Reciprocal Rank Fusion and a cross-encoder reranker. Answers stream with inline citations, followed by per-claim verification against cited excerpts, source conflict detection, code-gated abstention signals (verified share, term coverage, weak relevance, unresolved conflicts), and a slide-over Evidence Inspector.
+- **Counter-evidence search**: Generate disconfirming queries in English and Russian from a claim, deduplicate external web results, classify each result as `challenges`, `nuances`, `supports`, or `unclear`, and optionally ingest challenging sources into a lab.
+- **Living research reviews and exports**: Build versioned, multi-section reports grounded in lab sources with per-section claim verification. Arachne monitors cited pages for drift, proposes updates for drifted claims, supports opt-in per-lab scheduled watches, and exports reports as quote-anchored Markdown (`#:~:text=`) and BibTeX.
+- **Persistent search and answer history**: Keep per-user search and answer history with saved snapshots and one-click re-runs.
+- **MCP server**: Expose a streamable HTTP MCP endpoint at `/mcp` (authenticated with per-user API tokens) and a local stdio bridge (`cmd/arachne-mcp`) so external agents can search, ask, read the Fact Ledger, manage labs and sources, run topic research, save answers, and draft or read reports.
 
 ## Architecture
 
-The crawler consists of several key components:
+| Component | Role |
+| --- | --- |
+| Go 1.26 services (`cmd/`) | `web-crawler` (crawl, parse, index, fact digestion), `search` (web UI, HTTP API, `/mcp`, answering, verification, labs, reports, watches), `rank` (PageRank and SiteRank), `reembed` (Milvus re-indexing), `user` (account and token CLI), `eval` (retrieval metrics), `arachne-mcp` (stdio MCP bridge) |
+| PostgreSQL 18 | Pages, link graph, PageRank/SiteRank, index queue, accounts, labs, Fact Ledger, reports, history, watches |
+| Milvus 2.6.24 | Standalone vector store (embedded etcd) for dense + BM25 hybrid chunk retrieval |
+| Redis | Page cache, `robots.txt` cache, document hashes, crawl run state |
+| Apache Kafka | Crawl run and task queues (`arachne.runs`, `arachne.tasks`) |
+| HashiCorp Vault | Runtime secrets, service endpoints, and key sealing for user-supplied model keys |
+| SearXNG | External web search for lab gathering, web lookup, and counter-evidence (localhost only by default) |
+| Apache Tika (`documents` profile) | Text and OCR extraction for PDF, Office, EPUB, and scanned lab files |
+| OpenAlex | Academic paper search, reference lookup, and citation expansion (optional free `OPENALEX_API_KEY`) |
+| Embedding and chat backends | Bundled Ollama (`qwen3-embedding:0.6b` and `qwen3:4b-instruct` on CPU by default), bundled vLLM CPU (`EMBEDDER=vllm`), or external OpenAI-compatible, OpenAI, and Anthropic APIs |
+| Reranker | Bundled llama.cpp server (`bge-reranker-v2-m3` on CPU by default), external `/v1/rerank` API, or disabled (`RERANKER=off`) |
+| Jaeger and Kafka UI (`observability` profile) | Optional OpenTelemetry trace viewer and Kafka topic UI; off by default to save RAM on single-node hosts |
 
-- **Crawler**: Main crawling logic using browser automation
-- **Processor**: Kafka-based message processing for tasks and runs
-- **Page Parser**: Extracts links from various content types
-- **Networker**: Handles HTTP requests and browser interactions
-- **Page Repository**: Manages data persistence in Neo4j
-- **Cache**: Redis-based caching layer
+## Quick start
 
-### Data Flow
+Prerequisites: Docker with Compose v2, `make`, `jq`, `python3`, and `curl`.
 
-1. Run configurations are sent to Kafka
-2. Processor creates initial tasks
-3. Crawler workers process tasks concurrently
-4. Pages are parsed for links and stored in Neo4j
-5. New tasks are generated for discovered links (within depth limits)
+### Local CPU stack
+
+```bash
+make up
+make user NAME=admin ADMIN=1
+make token NAME=admin
+make smoke
+```
+
+`make up` starts the infrastructure, initializes and seeds Vault, pulls the default Ollama models, and builds and starts `crawler`, `search`, and `ranker`. Sign-up is closed by default, so create the first account with `make user`. Open `http://localhost:8090` to use the web UI.
+
+### External OpenAI-compatible provider
+
+Overlay a provider config such as `configs/bothub.yml` on top of `configs/config.yml` and pass the endpoint URLs and keys:
+
+```bash
+make up \
+  CONFIG_PATH=configs/config.yml,configs/bothub.yml \
+  EMBEDDING_BASE_URL=https://api.example.com/v1 EMBEDDING_API_KEY=... \
+  CHAT_BASE_URL=https://api.example.com/v1 CHAT_API_KEY=... \
+  RERANK_BASE_URL=https://api.example.com/v1 RERANK_API_KEY=...
+```
+
+Setting `EMBEDDING_BASE_URL`, `CHAT_BASE_URL`, and `RERANK_BASE_URL` switches those roles to external mode, skips starting Ollama and the local reranker container, stores the mode choices in `main.env`, and keeps the URLs and keys in Vault for later `make up` runs. Additional config overlays live in `configs/` (`vllm.yml`, `chat-openai.yml`, `chat-anthropic.yml`, `dmr.yml`).
+
+### Optional observability and port overrides
+
+Jaeger and Kafka UI are behind the `observability` Compose profile and do not start by default. To enable them:
+
+```bash
+OBSERVABILITY=1 make up
+```
+
+When enabled, Kafka UI listens on `http://localhost:8080` and Jaeger on `http://localhost:16686`. `make down` and `make reset` stop all optional profiles, including `observability`.
+
+To override host ports without editing `docker-compose.yml`, place overrides in a `.env` file in the repository root:
+
+```dotenv
+SEARCH_PORT=8090
+POSTGRES_PORT=5432
+REDIS_PORT=6379
+KAFKA_PORT=29092
+MILVUS_PORT=19530
+VAULT_PORT=8200
+SEARXNG_PORT=8888
+TIKA_PORT=9998
+KAFKA_UI_PORT=8080
+JAEGER_UI_PORT=16686
+```
+
+### MCP stdio bridge
+
+For agents that connect over stdio rather than streamable HTTP (`/mcp`), install the local bridge and point it at your running server with an API token from Settings (or `make token`):
+
+```bash
+make mcp
+ARACHNE_URL=http://localhost:8090 ARACHNE_TOKEN=arachne_... arachne-mcp
+```
+
+## Development
+
+Requires Go 1.26.
+
+```bash
+go vet ./...
+go test -race ./...
+```
+
+Run infrastructure in Docker with host-reachable addresses and start the crawler on your machine:
+
+```bash
+make dev
+make run
+```
+
+Install the local MCP bridge into `$(go env GOPATH)/bin`:
+
+```bash
+make mcp
+```
+
+Run `make help` for the full list of targets (`crawl`, `search`, `rank`, `reembed`, `eval`, `test-integration`, `down`, `reset`).
 
 ## License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+MIT License. See [LICENSE](LICENSE).
