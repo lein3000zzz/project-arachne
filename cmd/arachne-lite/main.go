@@ -139,6 +139,15 @@ func main() {
 		serverModel = searchapi.ServerModel{Provider: cfg.Chat.Provider, Model: serverChat.Model()}
 	}
 
+	usageTracker := llm.NewUsageTracker(serverChat, llm.UsageConfig{
+		MaxCallsPerHour: cfg.Usage.MaxCallsPerHour,
+		MaxTokensPerDay: cfg.Usage.MaxTokensPerDay,
+		PauseBackground: cfg.Usage.PauseBackground,
+	})
+	if serverChat != nil {
+		serverChat = usageTracker
+	}
+
 	announcer := turns.NewAnnouncer(logger, db)
 	gate := llm.NewGate(5 * time.Second).Announces(announcer)
 
@@ -192,7 +201,12 @@ func main() {
 		if cfg.Verify.Enabled {
 			var serverVerifier llm.Client
 			if serverChat != nil {
-				serverVerifier = gate.Foreground(platform.NewVerifyClient(logger, cfg, sm, serverChat))
+				vc := platform.NewVerifyClient(logger, cfg, sm, serverChat)
+				if vc != nil && vc != serverChat {
+					vc = usageTracker.Wrap(vc)
+				}
+
+				serverVerifier = gate.Foreground(vc)
 			}
 
 			service.Verifies(endpoints.NewRouter(ownEndpoints, serverVerifier), answer.VerifyConfig{
@@ -215,6 +229,7 @@ func main() {
 		Searcher: retriever,
 		Answerer: answerer,
 		Base:     pages.NewStatsReader(db, time.Minute),
+		Usage:    usageTracker,
 	}
 	if own != nil {
 		services.Endpoints = own

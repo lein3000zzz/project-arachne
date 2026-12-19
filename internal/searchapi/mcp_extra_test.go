@@ -12,6 +12,7 @@ import (
 	"web-crawler/internal/auth"
 	"web-crawler/internal/history"
 	"web-crawler/internal/labs"
+	"web-crawler/internal/llm"
 	"web-crawler/internal/retrieval"
 	"web-crawler/internal/weblookup"
 )
@@ -583,5 +584,158 @@ func TestMCPSetLabWatch(t *testing.T) {
 	if res, text := call(t, noSvc, "set_lab_watch", map[string]any{"lab": tid(4), "every_hours": 24}, false); !res.IsError ||
 		!strings.Contains(text, "labs are not available") {
 		t.Errorf("nil labs: isErr=%v text=%s", res.IsError, text)
+	}
+}
+
+func TestMCPUsageStats(t *testing.T) {
+	tracker := llm.NewUsageTracker(&stubLLM{
+		model: "qwen3:4b",
+		usage: llm.Usage{InputTokens: 80, OutputTokens: 15, CachedTokens: 40},
+	}, llm.UsageConfig{MaxCallsPerHour: 100, MaxTokensPerDay: 50000})
+
+	labA, labB := tid(11), tid(12)
+	if _, err := tracker.Stream(llm.WithUsageScope(context.Background(), llm.ScopeAnswer, labA), llm.Request{System: "sys"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := tracker.Stream(llm.WithUsageScope(llm.WithBackground(context.Background()), llm.ScopeRelate, labB), llm.Request{System: "rel"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	fl := &fakeLabs{}
+	session, _, err := connect(t, mcpServer(t, Services{Usage: tracker, Labs: fl}), testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Global usage snapshot.
+	res, text := call(t, session, "usage_stats", map[string]any{}, false)
+	if res.IsError {
+		t.Fatalf("global usage_stats error: %s", text)
+	}
+
+	for _, want := range []string{
+		"# LLM Usage",
+		"Background LLM loops: active",
+		"- Hourly calls: 2 / 100",
+		"- Daily tokens: 190 / 50000",
+		"## Totals",
+		"- Calls: 2",
+		"- Tokens: 160 prompt, 30 completion, 80 cached",
+		"## By scope",
+		"- answer: 1 call | 80 prompt, 15 completion, 40 cached",
+		"- relate: 1 call | 80 prompt, 15 completion, 40 cached",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("global usage missing %q in:\n%s", want, text)
+		}
+	}
+
+	// Lab-scoped usage verifies ownership and filters to that lab only.
+	res, text = call(t, session, "usage_stats", map[string]any{"lab": labA}, false)
+	if res.IsError {
+		t.Fatalf("lab usage_stats error: %s", text)
+	}
+
+	if fl.owner != testUser.ID || len(fl.labIDs) != 1 || fl.labIDs[0] != labA {
+		t.Errorf("ownership check: owner=%q labIDs=%v", fl.owner, fl.labIDs)
+	}
+
+	for _, want := range []string{
+		"# LLM Usage: " + labA,
+		"## Lab totals",
+		"- Calls: 1",
+		"- Tokens: 80 prompt, 15 completion, 40 cached",
+		"- answer: 1 call | 80 prompt, 15 completion, 40 cached",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("lab usage missing %q in:\n%s", want, text)
+		}
+	}
+
+	if strings.Contains(text, "- relate:") {
+		t.Errorf("labA usage leaked labB scope:\n%s", text)
+	}
+
+	// Toggle pause_background true -> pauses live and rejects background calls.
+	res, text = call(t, session, "usage_stats", map[string]any{"pause_background": true}, false)
+	if res.IsError {
+		t.Fatalf("pause_background=true error: %s", text)
+	}
+
+	if !tracker.BackgroundPaused() || !strings.Contains(text, "Background LLM loops: paused") {
+		t.Errorf("expected paused state, paused=%v text=\n%s", tracker.BackgroundPaused(), text)
+	}
+
+	if _, err := tracker.Stream(llm.WithBackground(context.Background()), llm.Request{}, nil); !errors.Is(err, llm.ErrBackgroundPaused) {
+		t.Errorf("background call while paused: err=%v, want ErrBackgroundPaused", err)
+	}
+
+	// Omitting pause_background preserves paused state.
+	res, text = call(t, session, "usage_stats", map[string]any{}, false)
+	if res.IsError || !tracker.BackgroundPaused() || !strings.Contains(text, "Background LLM loops: paused") {
+		t.Errorf("omitted pause_background changed state: isErr=%v paused=%v text=\n%s", res.IsError, tracker.BackgroundPaused(), text)
+	}
+
+	// Toggle pause_background false -> resumes live.
+	res, text = call(t, session, "usage_stats", map[string]any{"pause_background": false}, false)
+	if res.IsError || tracker.BackgroundPaused() || !strings.Contains(text, "Background LLM loops: active") {
+		t.Errorf("pause_background=false: isErr=%v paused=%v text=\n%s", res.IsError, tracker.BackgroundPaused(), text)
+	}
+
+	// Malformed lab ID rejected without mutating pause state.
+	if res, text := call(t, session, "usage_stats", map[string]any{"lab": "not-a-uuid", "pause_background": true}, false); !res.IsError ||
+		!strings.Contains(text, labs.ErrNotFound.Error()) {
+		t.Errorf("bad lab id: isErr=%v text=%s", res.IsError, text)
+	}
+
+	if tracker.BackgroundPaused() {
+		t.Error("bad lab id mutated background pause state")
+	}
+
+	// Unowned / missing lab rejected without mutating pause state.
+	fl.err = labs.ErrNotFound
+	if res, text := call(t, session, "usage_stats", map[string]any{"lab": labB, "pause_background": true}, false); !res.IsError ||
+		!strings.Contains(text, labs.ErrNotFound.Error()) {
+		t.Errorf("unowned lab: isErr=%v text=%s", res.IsError, text)
+	}
+
+	if tracker.BackgroundPaused() {
+		t.Error("unowned lab mutated background pause state")
+	}
+
+	// Internal lab error sanitized.
+	fl.err = errors.New("pq: down")
+	if res, text := call(t, session, "usage_stats", map[string]any{"lab": labB}, false); !res.IsError ||
+		strings.Contains(text, "pq:") {
+		t.Errorf("internal error leaked: isErr=%v text=%s", res.IsError, text)
+	}
+
+	// Unlimited budget formatting and nil labs service check.
+	unlimited := llm.NewUsageTracker(&stubLLM{model: "qwen3:4b"}, llm.UsageConfig{})
+	noLabs, _, err := connect(t, mcpServer(t, Services{Usage: unlimited}), testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, text = call(t, noLabs, "usage_stats", map[string]any{}, false)
+	if res.IsError || !strings.Contains(text, "- Hourly calls: 0 (unlimited)") || !strings.Contains(text, "- Daily tokens: 0 (unlimited)") {
+		t.Errorf("unlimited usage: isErr=%v text=\n%s", res.IsError, text)
+	}
+
+	if res, text := call(t, noLabs, "usage_stats", map[string]any{"lab": labA}, false); !res.IsError ||
+		!strings.Contains(text, "labs are not available") {
+		t.Errorf("nil labs for lab usage: isErr=%v text=%s", res.IsError, text)
+	}
+
+	// Unavailable usage service.
+	noSvc, _, err := connect(t, mcpServer(t, Services{}), testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res, text := call(t, noSvc, "usage_stats", map[string]any{}, false); !res.IsError ||
+		!strings.Contains(text, "usage tracking is not available") {
+		t.Errorf("nil usage service: isErr=%v text=%s", res.IsError, text)
 	}
 }
