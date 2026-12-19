@@ -17,17 +17,15 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
-<div class="shell">
+<main id="main" class="login-wrap">
+  <section class="login-card">
+    <div class="login-top">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i></i></span>arachne</a>
+      <button type="button" class="link" id="theme" aria-live="polite">theme: system</button>
+    </div>
 
-<header class="site">
-  <a class="brand" href="/">arachne</a>
-  <div class="account"><button type="button" class="link" id="theme" aria-live="polite">theme: system</button></div>
-</header>
-
-<main id="main">
-  <section class="hero">
     <h1>Sign in.</h1>
-    <p class="lede">Accounts are made by an admin.</p>
+    <p class="note">Source-grounded research workspace. Accounts are created by an admin.</p>
 
     <form id="login" class="login">
       <div class="field">
@@ -44,21 +42,10 @@
   </section>
 </main>
 
-<footer class="footer">
-  <p class="convert">arachne</p>
-  <nav class="contact" aria-label="Links">
-    <a href="https://github.com/lein3000zzz/project-arachne">GitHub</a>
-    <a href="https://lein3000.dev">lein3000.dev</a>
-  </nav>
-</footer>
-
-</div>
-
 <script src="/static/theme.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 
-// Only paths on this site: "//host" and "/\host" are other hosts to a browser.
 const next = (() => {
   const n = new URLSearchParams(location.search).get("next") || "/";
   return n.startsWith("/") && !n.startsWith("//") && !n.startsWith("/\\") ? n : "/";

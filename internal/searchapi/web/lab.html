@@ -17,51 +17,88 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
-<div class="shell">
+<div class="app-layout">
+  <aside class="sidebar" aria-label="Workspace">
+    <div class="sidebar-head">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i></i></span>arachne</a>
+      <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation">✕</button>
+    </div>
 
-<header class="site">
-  <a class="brand" href="/">arachne</a>
-  <nav class="nav" aria-label="Main">
-    <a href="/" data-nav="search">Look up</a>
-    <a href="/?tab=labs" data-nav="labs" aria-current="page">Labs</a>
-  </nav>
-  <div class="account">
-    <span class="who" id="who"></span>
-    <a href="/settings">settings</a>
-    <button type="button" class="link" id="logout">log out</button>
-    <button type="button" class="link" id="theme" aria-live="polite">theme: system</button>
-  </div>
-</header>
+    <nav class="sidebar-nav" aria-label="Primary">
+      <a class="sb-link" href="/"><span class="sb-ico" aria-hidden="true">⌕</span>Look up</a>
+      <a class="sb-link" href="/?tab=labs"><span class="sb-ico" aria-hidden="true">◫</span>Labs</a>
+      <a class="sb-link" href="/settings"><span class="sb-ico" aria-hidden="true">◇</span>Settings</a>
+    </nav>
 
-<main id="main" class="lab-page">
+    <div class="sidebar-section">
+      <div class="sidebar-section-head">
+        <span class="sidebar-section-title">Your labs</span>
+        <a class="sidebar-new" href="/?tab=labs">+ new</a>
+      </div>
+      <ul class="sidebar-labs" id="sidebarLabs"></ul>
+    </div>
+
+    <div class="sidebar-foot">
+      <div class="sidebar-user">
+        <span class="who" id="who"></span>
+        <button type="button" class="link" id="logout">log out</button>
+      </div>
+      <div class="sidebar-foot-actions">
+        <button type="button" class="link" id="theme" aria-live="polite">theme: system</button>
+        <a class="link" href="https://github.com/lein3000zzz/project-arachne" target="_blank" rel="noopener noreferrer">github</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
+  <div class="app-main">
+    <header class="mobile-bar">
+      <button type="button" class="menu-btn" id="menuBtn">☰ Menu</button>
+      <a class="brand" href="/">arachne</a>
+      <a class="link" href="/?tab=labs">labs</a>
+    </header>
+
+<main id="main" class="page-shell wide lab-page">
   <div class="lab-head">
-    <a class="crumb" href="/?tab=labs">&larr; Labs</a>
-    <div class="lab-title">
-      <h1 id="title">&hellip;</h1>
-      <button type="button" class="link" id="goRename" hidden>rename</button>
+    <div class="lab-head-top">
+      <div class="lab-head-info">
+        <a class="crumb" href="/?tab=labs">&larr; All labs</a>
+        <div class="lab-title">
+          <h1 id="title">&hellip;</h1>
+          <button type="button" class="link" id="goRename" hidden>rename</button>
+        </div>
+        <p class="lede clamp" id="topic"></p>
+        <button type="button" class="link" id="topicMore" hidden aria-controls="topic" aria-expanded="false">more</button>
+        <p class="note" id="summary"></p>
+      </div>
+      <div class="buttons">
+        <button type="button" class="action primary small" id="goResearch">Research</button>
+        <button type="button" class="action small" id="goAdd">+ Sources</button>
+        <a class="action small" id="askWith" href="/" title="Open in global Look up with this lab selected">Open in Look up ↗</a>
+        <button type="button" class="action small" id="goSettings" data-tab="settings" aria-selected="false" title="Lab settings">◇ Settings</button>
+      </div>
     </div>
-    <p class="lede clamp" id="topic"></p>
-    <button type="button" class="link" id="topicMore" hidden aria-controls="topic" aria-expanded="false">more</button>
-    <p class="note" id="summary"></p>
-    <div class="buttons">
-      <a class="action primary" id="askWith" href="/">Look up with this lab</a>
-      <button type="button" class="action" id="goResearch">Research</button>
-      <button type="button" class="action" id="goAdd">Add sources</button>
-    </div>
-  </div>
 
-  <nav class="tabs" role="tablist" aria-label="Lab">
-    <button type="button" class="tab" role="tab" data-tab="overview">Overview</button>
-    <button type="button" class="tab" role="tab" data-tab="sources">Sources <span class="count" id="countSources"></span></button>
-    <button type="button" class="tab" role="tab" data-tab="research" id="tabResearch" hidden>Research <span class="count" id="countResearch"></span></button>
-    <button type="button" class="tab" role="tab" data-tab="facts" id="tabFacts" hidden>Facts <span class="count" id="countFacts"></span></button>
-    <button type="button" class="tab" role="tab" data-tab="references" id="tabReferences" hidden>References <span class="count" id="countReferences"></span></button>
-    <button type="button" class="tab" role="tab" data-tab="artifacts">Reports <span class="count" id="countArtifacts"></span></button>
-    <button type="button" class="tab" role="tab" data-tab="pages">Pages <span class="count" id="countPages"></span></button>
-    <button type="button" class="tab" role="tab" data-tab="settings">Settings</button>
-  </nav>
+    <nav class="tabs" role="tablist" aria-label="Lab views">
+      <button type="button" class="tab" role="tab" data-main-tab="overview" data-tab="overview" aria-selected="true">Workspace</button>
+      <button type="button" class="tab" role="tab" data-main-tab="knowledge" data-tab="knowledge" aria-selected="false">Knowledge <span class="count" id="countKnowledge"></span></button>
+      <button type="button" class="tab" role="tab" data-main-tab="research" data-tab="research" id="tabResearch" hidden aria-selected="false">Research Map <span class="count" id="countResearch"></span></button>
+      <button type="button" class="tab" role="tab" data-main-tab="artifacts" data-tab="artifacts" aria-selected="false">Reports <span class="count" id="countArtifacts"></span></button>
+    </nav>
+  </div>
 
   <section class="panel" id="overview" role="tabpanel">
+    <div class="lab-ask-card">
+      <p class="lab-ask-label"><span aria-hidden="true">✦</span> Ask this lab</p>
+      <form id="labAskForm" class="composer compact" role="search">
+        <div class="composer-input-row">
+          <input id="labAskInput" type="search" placeholder="Ask a question grounded in this lab's facts and sources…" autocomplete="off" required aria-label="Ask this lab">
+          <button class="action primary" id="labAskGo">Ask</button>
+        </div>
+      </form>
+      <div id="labAnswerHost"></div>
+    </div>
+
     <div class="next-step" id="nextStep" aria-live="polite"></div>
     <div class="since-seen" id="sinceSeen"></div>
     <div class="overview" id="overviewCards"></div>
@@ -70,28 +107,59 @@
     <div class="buttons quality-links" id="qualityLinks"></div>
   </section>
 
-  <section class="panel" id="sources" role="tabpanel" hidden>
-    <div class="panel-bar">
-      <button type="button" class="action primary" id="addToggle">Add sources</button>
-      <label class="action file-pick">Upload files<input type="file" id="uploadInput" multiple></label>
-      <p class="note" id="uploadNote" aria-live="polite">PDF, Word, EPUB, scans, up to 32 MiB each.</p>
+  <div id="knowledge" hidden>
+    <div class="subtabs" role="tablist" aria-label="Knowledge views">
+      <button type="button" class="subtab" role="tab" data-tab="facts" id="tabFacts" hidden>Facts Ledger <span class="count" id="countFacts"></span></button>
+      <button type="button" class="subtab" role="tab" data-tab="sources">Sources &amp; Uploads <span class="count" id="countSources"></span></button>
+      <button type="button" class="subtab" role="tab" data-tab="pages">Pages <span class="count" id="countPages"></span></button>
+      <button type="button" class="subtab" role="tab" data-tab="references" id="tabReferences" hidden>References <span class="count" id="countReferences"></span></button>
     </div>
-    <div class="drawer" id="addDrawer" hidden>
-      <form id="growForm" class="ask">
-        <div class="field">
-          <label for="growText">Links, or what to add, in words</label>
-          <textarea id="growText" placeholder="add gobyexample.com and go.dev/blog/pipelines" required></textarea>
-        </div>
+
+    <section class="panel" id="facts" role="tabpanel" hidden>
+      <p class="note" id="factsSummary" aria-live="polite"></p>
+      <div id="factList"></div>
+    </section>
+
+    <section class="panel" id="sources" role="tabpanel" hidden>
+      <div class="panel-bar">
         <div class="buttons">
-          <button class="action primary" id="growGo">Plan</button>
-          <button type="button" class="action" id="addCancel">Cancel</button>
+          <button type="button" class="action primary small" id="addToggle">+ Add links</button>
+          <label class="action small file-pick">Upload files<input type="file" id="uploadInput" multiple></label>
         </div>
-      </form>
-      <p class="note" id="growNote" aria-live="polite"></p>
-      <div id="growCard"></div>
-    </div>
-    <div id="sourceList"></div>
-  </section>
+        <p class="note" id="uploadNote" aria-live="polite">PDF, Word, EPUB, scans · up to 32 MiB each.</p>
+      </div>
+      <div class="drawer" id="addDrawer" hidden>
+        <form id="growForm" class="ask">
+          <div class="field">
+            <label for="growText">Links, or what to add, in words</label>
+            <textarea id="growText" placeholder="add gobyexample.com and go.dev/blog/pipelines" required></textarea>
+          </div>
+          <div class="buttons">
+            <button class="action primary" id="growGo">Plan</button>
+            <button type="button" class="action" id="addCancel">Cancel</button>
+          </div>
+        </form>
+        <p class="note" id="growNote" aria-live="polite"></p>
+        <div id="growCard"></div>
+      </div>
+      <div id="sourceList"></div>
+    </section>
+
+    <section class="panel" id="pages" role="tabpanel" hidden>
+      <div id="pageList"></div>
+    </section>
+
+    <section class="panel" id="references" role="tabpanel" hidden>
+      <p class="note">What this lab's documents link to or cite. None of it is crawled unless you add it: each one becomes a
+        source of its own, that page alone, reviewed like any other page.</p>
+      <div class="panel-bar">
+        <input id="refFilter" class="list-search" type="search" placeholder="author, title, site…" autocomplete="off" aria-label="Filter references">
+        <button type="button" class="action primary small" id="refAdd" disabled>Add as sources</button>
+      </div>
+      <p class="note" id="refNote" aria-live="polite"></p>
+      <div id="refDocs"></div>
+    </section>
+  </div>
 
   <section class="panel" id="research" role="tabpanel" hidden>
     <div class="panel-bar">
@@ -154,77 +222,65 @@
     </div>
   </section>
 
-  <section class="panel" id="facts" role="tabpanel" hidden>
-    <p class="note" id="factsSummary" aria-live="polite"></p>
-    <div id="factList"></div>
-  </section>
-
-  <section class="panel" id="references" role="tabpanel" hidden>
-    <p class="note">What this lab's documents link to or cite. None of it is crawled unless you add it: each one becomes a
-      source of its own, that page alone, reviewed like any other page.</p>
-    <div class="panel-bar">
-      <input id="refFilter" class="list-search" type="search" placeholder="author, title, site…" autocomplete="off" aria-label="Filter references">
-      <button type="button" class="action primary" id="refAdd" disabled>Add as sources</button>
-    </div>
-    <p class="note" id="refNote" aria-live="polite"></p>
-    <div id="refDocs"></div>
-  </section>
-
   <section class="panel" id="artifacts" role="tabpanel" hidden>
-    <form id="reportForm" class="ask">
-      <div class="field">
-        <label for="reportText">New report</label>
-        <textarea id="reportText" placeholder="how residual connections fix the degradation problem, and what came after" required></textarea>
-      </div>
-      <button class="action primary" id="reportGo">Outline</button>
-    </form>
-    <p class="note" id="reportNote" aria-live="polite"></p>
-    <div id="outlineCard"></div>
+    <div class="settings-card">
+      <form id="reportForm" class="ask">
+        <div class="field">
+          <label for="reportText">New report</label>
+          <textarea id="reportText" placeholder="how residual connections fix the degradation problem, and what came after" required></textarea>
+        </div>
+        <button class="action primary" id="reportGo">Draft outline</button>
+      </form>
+      <p class="note" id="reportNote" aria-live="polite"></p>
+      <div id="outlineCard"></div>
+    </div>
     <ul class="artifact-list" id="artifactRows"></ul>
   </section>
 
-  <section class="panel" id="pages" role="tabpanel" hidden>
-    <div id="pageList"></div>
-  </section>
-
   <section class="panel" id="settings" role="tabpanel" hidden>
-    <h2>Name and topic</h2>
-    <p class="note">Drafted by the model from your request. Research judges what it finds against the topic, so a sharper topic
-      sharpens the next run.</p>
-    <form id="renameForm" class="settings-form">
-      <div class="field">
-        <label for="labName">Name</label>
-        <input id="labName" maxlength="80" required autocomplete="off">
-      </div>
-      <div class="field">
-        <label for="labTopic">Topic</label>
-        <textarea id="labTopic" maxlength="2000"></textarea>
-      </div>
+    <div class="settings-card">
+      <h2>Name and topic</h2>
+      <p class="note">Drafted by the model from your request. Research judges what it finds against the topic, so a sharper topic
+        sharpens the next run.</p>
+      <form id="renameForm" class="settings-form">
+        <div class="field">
+          <label for="labName">Name</label>
+          <input id="labName" maxlength="80" required autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="labTopic">Topic</label>
+          <textarea id="labTopic" maxlength="2000"></textarea>
+        </div>
+        <div class="buttons">
+          <button class="action primary" id="renameGo">Save</button>
+          <span class="note" id="renameNote" aria-live="polite"></span>
+        </div>
+      </form>
+    </div>
+    <div class="settings-card">
+      <h2>Search engines</h2>
+      <p class="note">What research searches besides OpenAlex. Saved as you tick.</p>
+      <div class="ticks" id="engineTicks"></div>
+      <p class="note" id="engineNote" aria-live="polite"></p>
+    </div>
+    <div class="settings-card">
+      <h2>Delete</h2>
       <div class="buttons">
-        <button class="action primary" id="renameGo">Save</button>
-        <span class="note" id="renameNote" aria-live="polite"></span>
+        <button type="button" class="action danger" id="deleteLab">Delete lab</button>
+        <span class="note">Its pages stay in the shared base.</span>
       </div>
-    </form>
-    <h2>Search engines</h2>
-    <p class="note">What research searches besides OpenAlex. Saved as you tick.</p>
-    <div class="ticks" id="engineTicks"></div>
-    <p class="note" id="engineNote" aria-live="polite"></p>
-    <h2>Delete</h2>
-    <div class="buttons">
-      <button type="button" class="action danger" id="deleteLab">Delete lab</button>
-      <span class="note">Its pages stay in the shared base.</span>
     </div>
   </section>
 </main>
 
 <footer class="footer">
-  <p class="convert">arachne</p>
+  <span>arachne</span>
   <nav class="contact" aria-label="Links">
     <a href="https://github.com/lein3000zzz/project-arachne">GitHub</a>
     <a href="https://lein3000.dev">lein3000.dev</a>
   </nav>
 </footer>
-
+</div>
 </div>
 
 <script src="/static/theme.js"></script>
@@ -235,26 +291,66 @@ const base = "/api/labs/" + labID;
 let polling = null;
 let lab = null;
 
-// ---- tabs: one part of the lab at a time; the address names it ----
+initSidebar({ labID });
+
+// ---- inline Ask this lab (Workspace) ----
+const labAnswerView = createAnswerView($("labAnswerHost"), {
+  fixedLabID: labID,
+  canWebLookup: () => Boolean(engines.look_up),
+  onStart: () => { $("labAskGo").disabled = true; },
+  onDone: () => { $("labAskGo").disabled = false; },
+  onMakeReport: (q) => {
+    outlineRequest = q.trim().slice(0, 1000);
+    $("reportText").value = outlineRequest;
+    showTab("artifacts");
+    draftOutline();
+  },
+});
+
+$("labAskForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = $("labAskInput").value.trim();
+  if (q) labAnswerView.ask(q);
+});
+
+// ---- 4-view navigation (Workspace, Knowledge subviews, Research Map, Reports + Settings) ----
 const tabs = ["overview", "sources", "research", "facts", "references", "artifacts", "pages", "settings"];
+const knowledgeSubs = ["facts", "sources", "pages", "references"];
 const tabAliases = { web: "research", reports: "artifacts" };
 let current = "overview";
+let lastKnowledgeSub = "";
 
 function showTab(name, focus) {
   name = tabAliases[name] || name;
-  const button = document.querySelector(`.tab[data-tab="${name}"]`);
-  if (!tabs.includes(name) || !button || button.hidden) name = "overview";
+  if (name === "knowledge") {
+    name = (lastKnowledgeSub && !document.querySelector(`.subtab[data-tab="${lastKnowledgeSub}"]`).hidden)
+      ? lastKnowledgeSub
+      : (!$("tabFacts").hidden ? "facts" : "sources");
+  }
+  const btn = document.querySelector(`[data-tab="${name}"]`);
+  if (!tabs.includes(name) || !btn || btn.hidden) name = "overview";
   current = name;
+  const inKnowledge = knowledgeSubs.includes(name);
+  if (inKnowledge) lastKnowledgeSub = name;
+
+  $("knowledge").hidden = !inKnowledge;
   for (const t of tabs) {
     $(t).hidden = t !== name;
-    document.querySelector(`.tab[data-tab="${t}"]`).setAttribute("aria-selected", String(t === name));
+    const b = document.querySelector(`[data-tab="${t}"]`);
+    if (b) b.setAttribute("aria-selected", String(t === name));
   }
+  document.querySelectorAll(".tab[data-main-tab]").forEach((t) => {
+    const activeMain = inKnowledge ? "knowledge" : name;
+    t.setAttribute("aria-selected", String(t.dataset.mainTab === activeMain));
+  });
+  if ($("goSettings")) $("goSettings").classList.toggle("primary", name === "settings");
+
   history.replaceState(null, "", location.pathname + location.search + (name === "overview" ? "" : "#" + name));
   if (focus) $(focus).focus();
   if (name === "facts" && ledger && ledger.digested + ledger.waiting < ledger.pages) loadFacts();
 }
 
-document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
 
 function openDrawer(drawer, focus) {
   $(drawer).hidden = false;
@@ -705,6 +801,8 @@ async function load() {
   renderEngines(lab.engines);
 
   const [researching, building] = await Promise.all([loadResearch(), loadArtifacts(), loadPages(), loadReferences(), loadQuality(), loadFacts(), loadGaps(), loadChanges()]);
+  const kCount = (ledger && ledger.facts ? ledger.facts.length : 0) || allPages.length || lab.sources.length || "";
+  if ($("countKnowledge")) $("countKnowledge").textContent = kCount;
   renderOverview();
   if (researching || building || lab.sources.some((s) => s.run && active(s.run.status))) polling = setTimeout(load, 3000);
 }

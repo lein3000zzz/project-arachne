@@ -17,114 +17,139 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
-<div class="shell">
-
-<header class="site">
-  <a class="brand" href="/">arachne</a>
-  <nav class="nav" aria-label="Main">
-    <a href="/" data-nav="search">Look up</a>
-    <a href="/?tab=labs" data-nav="labs">Labs</a>
-  </nav>
-  <div class="account">
-    <span class="who" id="who"></span>
-    <a href="/settings" aria-current="page">settings</a>
-    <button type="button" class="link" id="logout">log out</button>
-    <button type="button" class="link" id="theme" aria-live="polite">theme: system</button>
-  </div>
-</header>
-
-<main id="main">
-  <section class="hero">
-    <h1>Settings.</h1>
-  </section>
-
-  <section id="model">
-    <h2>Chat model</h2>
-    <p class="lede" id="modelNow">&hellip;</p>
-    <p class="note">Bring your own: an OpenAI- or Anthropic-compatible endpoint answers your questions, checks the claims,
-      plans and writes your reports and gathers for your labs. Your questions and the excerpts they read, from your
-      labs and uploads too, go to it. Pages are still reviewed by the server's model.</p>
-
-    <form id="modelForm" class="settings-form">
-      <div class="control">
-        <span class="control-label" id="l-provider">Provider</span>
-        <div class="segmented" data-name="provider" aria-labelledby="l-provider">
-          <button type="button" class="seg" data-value="openai-compatible" aria-pressed="true">OpenAI-compatible</button>
-          <button type="button" class="seg" data-value="openai" aria-pressed="false">OpenAI</button>
-          <button type="button" class="seg" data-value="anthropic" aria-pressed="false">Anthropic</button>
-        </div>
-      </div>
-      <div class="field">
-        <label for="baseURL">Base URL</label>
-        <input id="baseURL" type="url" autocomplete="off" required>
-      </div>
-      <div class="field">
-        <label for="modelName">Model</label>
-        <input id="modelName" type="text" autocomplete="off" required>
-      </div>
-      <div class="field">
-        <label for="apiKey">API key</label>
-        <input id="apiKey" type="password" autocomplete="off">
-      </div>
-      <label class="check" id="forgetKeyLine" hidden><input type="checkbox" id="forgetKey"> Forget the saved key</label>
-      <div class="buttons">
-        <button type="button" class="action" id="test">Test</button>
-        <button type="submit" class="action primary" id="save">Save</button>
-        <button type="button" class="action danger" id="remove" hidden>Use the server's model</button>
-      </div>
-      <p class="note" id="modelNote" aria-live="polite"></p>
-    </form>
-  </section>
-
-  <section id="agents" hidden>
-    <h2>Agents</h2>
-    <p class="lede" id="agentsLede">Let an agent, such as Claude Code, search, ask, keep your labs and write your reports, over MCP.</p>
-    <p class="note">An agent signs in with a token of yours and acts as you: your labs, your model. Give each agent its own token,
-      so you can cut one off without the others. A token is shown once, when it is made.</p>
-
-    <form id="tokenForm" class="settings-form token-form">
-      <div class="field">
-        <label for="tokenName">Token name</label>
-        <input id="tokenName" type="text" placeholder="claude-code" autocomplete="off" required
-          pattern="[A-Za-z0-9._\-]{1,64}" title="1 to 64 letters, digits, '.', '_' or '-'">
-      </div>
-      <div class="buttons">
-        <button type="submit" class="action primary" id="tokenGo">Make a token</button>
-      </div>
-      <p class="note" id="tokenNote" aria-live="polite"></p>
-    </form>
-
-    <div class="token-new" id="tokenNew" hidden>
-      <p><strong>Copy it now:</strong> it is not shown again.</p>
-      <div class="copyable"><pre id="tokenValue"></pre><button type="button" class="action small" data-copy="tokenValue">Copy</button></div>
-      <div id="connect" hidden>
-        <p>Claude Code:</p>
-        <div class="copyable"><pre id="connectHTTP"></pre><button type="button" class="action small" data-copy="connectHTTP">Copy</button></div>
-        <p>Agents that only start local commands: install <code>arachne-mcp</code> (<code>make mcp</code>), then add</p>
-        <div class="copyable"><pre id="connectStdio"></pre><button type="button" class="action small" data-copy="connectStdio">Copy</button></div>
-      </div>
+<div class="app-layout">
+  <aside class="sidebar" aria-label="Workspace">
+    <div class="sidebar-head">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i></i></span>arachne</a>
+      <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation">✕</button>
     </div>
 
-    <table class="table tokens-table">
-      <thead><tr><th>Name</th><th class="num">Made</th><th class="num">Last used</th><th></th></tr></thead>
-      <tbody id="tokens"></tbody>
-    </table>
-  </section>
-</main>
+    <nav class="sidebar-nav" aria-label="Primary">
+      <a class="sb-link" href="/"><span class="sb-ico" aria-hidden="true">⌕</span>Look up</a>
+      <a class="sb-link" href="/?tab=labs"><span class="sb-ico" aria-hidden="true">◫</span>Labs</a>
+      <a class="sb-link" href="/settings" aria-current="page"><span class="sb-ico" aria-hidden="true">◇</span>Settings</a>
+    </nav>
 
-<footer class="footer">
-  <p class="convert">arachne</p>
-  <nav class="contact" aria-label="Links">
-    <a href="https://github.com/lein3000zzz/project-arachne">GitHub</a>
-    <a href="https://lein3000.dev">lein3000.dev</a>
-  </nav>
-</footer>
+    <div class="sidebar-section">
+      <div class="sidebar-section-head">
+        <span class="sidebar-section-title">Your labs</span>
+        <a class="sidebar-new" href="/?tab=labs">+ new</a>
+      </div>
+      <ul class="sidebar-labs" id="sidebarLabs"></ul>
+    </div>
 
+    <div class="sidebar-foot">
+      <div class="sidebar-user">
+        <span class="who" id="who"></span>
+        <button type="button" class="link" id="logout">log out</button>
+      </div>
+      <div class="sidebar-foot-actions">
+        <button type="button" class="link" id="theme" aria-live="polite">theme: system</button>
+        <a class="link" href="https://github.com/lein3000zzz/project-arachne" target="_blank" rel="noopener noreferrer">github</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
+  <div class="app-main">
+    <header class="mobile-bar">
+      <button type="button" class="menu-btn" id="menuBtn">☰ Menu</button>
+      <a class="brand" href="/">arachne</a>
+      <a class="link" href="/">look up</a>
+    </header>
+
+    <main id="main" class="page-shell">
+      <h1>Settings.</h1>
+      <p class="lede">Configure your personal model endpoint and agent MCP access tokens.</p>
+
+      <section class="settings-card" id="model">
+        <h2>Chat model</h2>
+        <p class="lede" id="modelNow">&hellip;</p>
+        <p class="note">Bring your own: an OpenAI- or Anthropic-compatible endpoint answers your questions, checks claims,
+          plans and writes your reports, and gathers for your labs. Pages are still reviewed by the server's model.</p>
+
+        <form id="modelForm" class="settings-form">
+          <div class="control">
+            <span class="control-label" id="l-provider">Provider</span>
+            <div class="segmented" data-name="provider" aria-labelledby="l-provider">
+              <button type="button" class="seg" data-value="openai-compatible" aria-pressed="true">OpenAI-compatible</button>
+              <button type="button" class="seg" data-value="openai" aria-pressed="false">OpenAI</button>
+              <button type="button" class="seg" data-value="anthropic" aria-pressed="false">Anthropic</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="baseURL">Base URL</label>
+            <input id="baseURL" type="url" autocomplete="off" required>
+          </div>
+          <div class="field">
+            <label for="modelName">Model</label>
+            <input id="modelName" type="text" autocomplete="off" required>
+          </div>
+          <div class="field">
+            <label for="apiKey">API key</label>
+            <input id="apiKey" type="password" autocomplete="off">
+          </div>
+          <label class="check" id="forgetKeyLine" hidden><input type="checkbox" id="forgetKey"> Forget the saved key</label>
+          <div class="buttons">
+            <button type="button" class="action" id="test">Test</button>
+            <button type="submit" class="action primary" id="save">Save</button>
+            <button type="button" class="action danger" id="remove" hidden>Use the server's model</button>
+          </div>
+          <p class="note" id="modelNote" aria-live="polite"></p>
+        </form>
+      </section>
+
+      <section class="settings-card" id="agents" hidden>
+        <h2>Agents &amp; MCP tokens</h2>
+        <p class="lede" id="agentsLede">Let external agents search, ask, maintain labs, and build reports over MCP.</p>
+        <p class="note">An agent signs in with a token and acts as you: your labs, your model. Give each agent its own token
+          so you can revoke one independently. A token is shown only once.</p>
+
+        <form id="tokenForm" class="settings-form token-form">
+          <div class="field">
+            <label for="tokenName">Token name</label>
+            <input id="tokenName" type="text" placeholder="my-agent" autocomplete="off" required
+              pattern="[A-Za-z0-9._\-]{1,64}" title="1 to 64 letters, digits, '.', '_' or '-'">
+          </div>
+          <div class="buttons">
+            <button type="submit" class="action primary" id="tokenGo">Create token</button>
+          </div>
+          <p class="note" id="tokenNote" aria-live="polite"></p>
+        </form>
+
+        <div class="token-new" id="tokenNew" hidden>
+          <p><strong>Copy it now:</strong> it will not be shown again.</p>
+          <div class="copyable"><pre id="tokenValue"></pre><button type="button" class="action small" data-copy="tokenValue">Copy</button></div>
+          <div id="connect" hidden>
+            <p>HTTP MCP transport:</p>
+            <div class="copyable"><pre id="connectHTTP"></pre><button type="button" class="action small" data-copy="connectHTTP">Copy</button></div>
+            <p>Local stdio bridge (<code>make mcp</code>):</p>
+            <div class="copyable"><pre id="connectStdio"></pre><button type="button" class="action small" data-copy="connectStdio">Copy</button></div>
+          </div>
+        </div>
+
+        <table class="table tokens-table">
+          <thead><tr><th>Name</th><th class="num">Made</th><th class="num">Last used</th><th></th></tr></thead>
+          <tbody id="tokens"></tbody>
+        </table>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>arachne</span>
+      <nav class="contact" aria-label="Links">
+        <a href="https://github.com/lein3000zzz/project-arachne">GitHub</a>
+        <a href="https://lein3000.dev">lein3000.dev</a>
+      </nav>
+    </footer>
+  </div>
 </div>
 
 <script src="/static/theme.js"></script>
 <script src="/static/common.js"></script>
 <script>
+initSidebar();
+
 const examples = {
   "openai-compatible": ["https://openrouter.ai/api/v1", "qwen/qwen3-30b-a3b-instruct-2507"],
   openai: ["https://api.openai.com/v1", "gpt-5-mini"],
@@ -143,7 +168,6 @@ document.querySelector('.segmented[data-name="provider"]').addEventListener("cli
 function settings() {
   const body = { provider: segValue("provider"), base_url: $("baseURL").value.trim(), model: $("modelName").value.trim() };
   const key = $("apiKey").value.trim();
-  // No key typed keeps the saved one; ticking "forget" sends an empty one.
   if (key) body.api_key = key;
   else if ($("forgetKey").checked) body.api_key = "";
   return body;
@@ -165,7 +189,7 @@ async function load() {
   own = data.own;
   const server = data.server ? `the server's ${data.server.model}` : null;
   $("modelNow").textContent = own ? `Yours: ${own.model} at ${host(own.base_url)}.` + (server ? ` Without it, ${server}.` : "")
-    : server ? `The server's: ${data.server.model}. Set your own below.`
+    : server ? `Using the server's ${data.server.model}. Set your own below.`
     : "None: the server runs no chat model. Set yours to get answers.";
 
   if (!data.available) {
@@ -234,7 +258,6 @@ $("remove").addEventListener("click", async () => {
 
 load();
 
-// ---- tokens for agents ----
 let mcpPath = "";
 
 function renderTokens(list, max) {
@@ -270,7 +293,7 @@ async function loadTokens() {
     const body = await res.json();
     mcpPath = body.mcp;
     $("agents").hidden = false;
-    if (!mcpPath) $("agentsLede").textContent = "Tokens let scripts and the make targets use the API as you.";
+    if (!mcpPath) $("agentsLede").textContent = "Tokens let scripts and make targets use the API as you.";
     renderTokens(body.tokens, body.max);
   } catch (_) {}
 }
