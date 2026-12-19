@@ -78,7 +78,15 @@
         </div>
         <p class="lede clamp" id="topic"></p>
         <button type="button" class="link" id="topicMore" hidden aria-controls="topic" aria-expanded="false">more</button>
-        <p class="note" id="summary"></p>
+        <div class="lab-meta-bar">
+          <p class="note" id="summary"></p>
+          <div class="lab-usage-strip" id="labUsageStrip" hidden>
+            <span class="lab-usage-text" id="labUsageText"></span>
+            <span class="tag bad" id="labUsagePausedTag" hidden>bg paused</span>
+            <button type="button" class="action small" id="labUsageBgToggle" aria-pressed="false">Pause background</button>
+            <a class="link" href="/settings#usage" title="View global LLM usage and budget limits">usage</a>
+          </div>
+        </div>
       </div>
       <div class="buttons">
         <button type="button" class="action primary small" id="goResearch">Research</button>
@@ -145,6 +153,7 @@
           <div class="egraph-filters" id="egFilters" role="group" aria-label="Evidence filters">
             <button type="button" class="eg-pill" data-eg-filter="all" aria-pressed="true">All <span class="eg-n" id="egNAll"></span></button>
             <button type="button" class="eg-pill bad" data-eg-filter="contested" aria-pressed="false">Contested <span class="eg-n" id="egNContested"></span></button>
+            <button type="button" class="eg-pill bad" data-eg-filter="zombie" aria-pressed="false">Superseded / Zombie <span class="eg-n" id="egNZombieFilter"></span></button>
             <button type="button" class="eg-pill" data-eg-filter="echo" aria-pressed="false">Echo chambers <span class="eg-n" id="egNEcho"></span></button>
             <button type="button" class="eg-pill" data-eg-filter="single" aria-pressed="false">Single-source <span class="eg-n" id="egNSingle"></span></button>
             <button type="button" class="eg-pill" data-eg-filter="cross" aria-pressed="false">Cross-language <span class="eg-n" id="egNCross"></span></button>
@@ -166,7 +175,7 @@
           <aside id="egSide" class="graph-side egraph-side"></aside>
         </div>
         <div class="eg-timeline" id="egTimelineWrap" hidden></div>
-        <p class="note graph-legend" id="egLegend">□ source &nbsp; ◌ copy cluster &nbsp; ● claim &nbsp; <span class="eg-leg-red">● contested / contradicts</span> &nbsp; ◎ cross-lang &nbsp;·&nbsp; click any node to inspect</p>
+        <p class="note graph-legend" id="egLegend">□ source &nbsp; ◌ copy cluster &nbsp; ● claim &nbsp; <span class="eg-leg-red">● contested / contradicts</span> &nbsp; <span class="eg-leg-red">◇ superseded / zombie</span> &nbsp; ◎ cross-lang &nbsp;·&nbsp; click any node to inspect</p>
       </div>
     </section>
 
@@ -419,7 +428,7 @@ const labAnswerView = createAnswerView($("labAnswerHost"), {
   fixedLabID: labID,
   canWebLookup: () => Boolean(engines.look_up),
   onStart: () => { $("labAskGo").disabled = true; },
-  onDone: () => { $("labAskGo").disabled = false; loadLabHistory(); },
+  onDone: () => { $("labAskGo").disabled = false; loadLabHistory(); loadLabUsage(); },
   onMakeReport: (q) => {
     outlineRequest = q.trim().slice(0, 1000);
     $("reportText").value = outlineRequest;
@@ -448,6 +457,67 @@ async function loadLabHistory() {
 }
 
 loadLabHistory();
+
+// ---- lab LLM usage strip & background pause toggle ----
+let labUsagePaused = false;
+
+function syncLabUsagePauseUI() {
+  $("labUsageStrip").classList.toggle("is-paused", labUsagePaused);
+  $("labUsagePausedTag").hidden = !labUsagePaused;
+  const btn = $("labUsageBgToggle");
+  btn.textContent = labUsagePaused ? "Resume background" : "Pause background";
+  btn.setAttribute("aria-pressed", String(labUsagePaused));
+  btn.classList.toggle("danger", labUsagePaused);
+}
+
+function renderLabUsage(labSnap, paused) {
+  labUsagePaused = Boolean(paused);
+  const t = (labSnap && labSnap.totals) || {};
+  const calls = t.calls || 0;
+  const totalTokens = (t.prompt_tokens || 0) + (t.completion_tokens || 0) + (t.estimated_tokens || 0);
+  const cached = t.cached_tokens || 0;
+  const cachedPart = cached > 0 ? ` (${cached.toLocaleString()} cached)` : "";
+  $("labUsageText").textContent = `Calls: ${calls.toLocaleString()} · Tokens: ${totalTokens.toLocaleString()}${cachedPart}`;
+  $("labUsageText").title = [
+    `Prompt: ${(t.prompt_tokens || 0).toLocaleString()}`,
+    `Completion: ${(t.completion_tokens || 0).toLocaleString()}`,
+    `Cached: ${cached.toLocaleString()}`,
+    t.estimated_tokens ? `Estimated: ${t.estimated_tokens.toLocaleString()}` : null,
+    t.errors ? `Errors: ${t.errors.toLocaleString()}` : null,
+  ].filter(Boolean).join(" · ");
+  syncLabUsagePauseUI();
+  $("labUsageStrip").hidden = false;
+}
+
+async function loadLabUsage() {
+  try {
+    const [labRes, globalRes] = await Promise.all([
+      call(`${base}/usage`),
+      call("/api/usage"),
+    ]);
+    if (labRes.status === 404 || labRes.status === 503 || globalRes.status === 404 || globalRes.status === 503) {
+      $("labUsageStrip").hidden = true;
+      return;
+    }
+    if (!labRes.ok || !globalRes.ok) return;
+    const [labSnap, globalSnap] = await Promise.all([labRes.json(), globalRes.json()]);
+    renderLabUsage(labSnap, Boolean(globalSnap && globalSnap.background_paused));
+  } catch (_) {}
+}
+
+$("labUsageBgToggle").addEventListener("click", async () => {
+  const btn = $("labUsageBgToggle");
+  btn.disabled = true;
+  try {
+    const res = await send("POST", "/api/usage/background", { paused: !labUsagePaused });
+    labUsagePaused = Boolean(res.background_paused);
+    syncLabUsagePauseUI();
+  } catch (err) {
+    showError(btn, err.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 $("labAskForm").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -1104,7 +1174,7 @@ async function load() {
 
   const [researching, building] = await Promise.all([
     loadResearch(), loadArtifacts(), loadPages(), loadReferences(), loadQuality(), loadFacts(), loadGaps(), loadChanges(),
-    loadHypotheses(), loadMatrices(),
+    loadHypotheses(), loadMatrices(), loadLabUsage(),
   ]);
   const kCount = (ledger && ledger.facts ? ledger.facts.length : 0) || allPages.length || lab.sources.length || "";
   if ($("countKnowledge")) $("countKnowledge").textContent = kCount;
@@ -1224,7 +1294,8 @@ function renderOverview() {
       [run ? (run.status === "running" ? `researching… round ${Math.max(run.rounds.length, 1)}` : `last run ${ago(run.finished_at || run.started_at)}`) : "not researched yet"],
       c.works ? [`${c.works} found · ${c.in} in the index`] : null,
       c.pending ? [`${c.pending} not yet judged`, goGroup("pending")] : null,
-      c.estimate ? [`${atMost(c.estimate)} of what exists found`] : null,
+      c.estimate ? [`${atMost(c.estimate)} of what exists found` + (c.chao1_total ? ` · Chao1 ≈ ${c.chao1_total.toLocaleString()}` : "")]
+        : (c.chao1_total ? [`Chao1 ≈ ${c.chao1_total.toLocaleString()}` + (c.chao1_share ? ` (${Math.round(c.chao1_share * 100)}% found)` : "")] : null),
     ]));
   }
 
@@ -1639,12 +1710,15 @@ function focusLine(focus, m) {
 }
 
 // Steering: what the user says of a work stands over the model's verdict.
-async function steer(method, path, body) {
+async function steer(method, path, body, btn) {
   $("researchNote").textContent = "";
+  if (btn) btn.disabled = true;
   try {
     await send(method, base + path, body);
   } catch (err) {
     $("researchNote").replaceChildren(el("span", { class: "error" }, err.message));
+    if (view === "graph" && $("graphNote")) $("graphNote").replaceChildren(el("span", { class: "error" }, err.message));
+    if (btn) btn.disabled = false;
   }
   load();
 }
@@ -1652,17 +1726,26 @@ async function steer(method, path, body) {
 function workActions(w) {
   const verdicts = ["keep", "maybe", "drop"].map((v) => el("button", {
     type: "button", class: "seg", "aria-pressed": String(w.verdict === v),
-    onclick: () => w.verdict !== v && steer("PUT", `/research/works/${w.id}`, { verdict: v }),
+    onclick: (ev) => w.verdict !== v && steer("PUT", `/research/works/${w.id}`, { verdict: v }, ev.currentTarget),
   }, v));
-  const canRead = !w.source_id && w.verdict !== "drop" && !/\/\/openalex\.org\//.test(w.url);
-  const canFollow = w.openalex_id || w.read === "in";
+  const readableURL = Boolean(w.url && !/\/\/openalex\.org\//.test(w.url));
+  const canRead = !w.source_id && w.verdict !== "drop" && readableURL;
+  const canRetryBrowser = w.read === "empty" && !w.rendered_retry && readableURL;
+  const canTryAlt = Boolean(w.source_id && keptOut(w) && w.alt_urls && w.alt_urls.length > 0 && w.verdict !== "drop");
+  const canFollow = Boolean(w.openalex_id || w.read === "in");
   return el("div", { class: "work-actions" },
     el("div", { class: "segmented small", role: "group", "aria-label": "verdict" }, verdicts),
     w.by_user ? el("span", { class: "tag" }, "your verdict") : null,
-    canRead ? el("button", { type: "button", class: "action small", onclick: () => steer("POST", `/research/works/${w.id}/read`) }, "read now") : null,
+    canRead ? el("button", { type: "button", class: "action small", onclick: (ev) => steer("POST", `/research/works/${w.id}/read`, undefined, ev.currentTarget) }, "read now") : null,
+    canRetryBrowser ? el("button", { type: "button", class: "action small",
+      title: "Retry fetching this empty page using browser JS rendering",
+      onclick: (ev) => steer("POST", `/research/works/${w.id}/read`, { render: true }, ev.currentTarget) }, "retry with browser") : null,
+    canTryAlt ? el("button", { type: "button", class: "action small",
+      title: "Advance to the next alternate URL and read",
+      onclick: (ev) => steer("POST", `/research/works/${w.id}/read`, undefined, ev.currentTarget) }, "try alt url") : null,
     canFollow ? el("button", { type: "button", class: "action small", disabled: researching,
       title: researching ? "after the research under way" : "find what it cites and what cites it",
-      onclick: () => steer("POST", "/research", { work: w.id }) }, "follow citations") : null);
+      onclick: (ev) => steer("POST", "/research", { work: w.id }, ev.currentTarget) }, "follow citations") : null);
 }
 
 // How a work was found: a few of its queries, and the works it was found
@@ -1690,10 +1773,13 @@ function howFound(w) {
 
 function workItem(w) {
   const meta = [w.kind, w.year, w.site, w.cited_by ? `cited ${w.cited_by.toLocaleString()} times` : null, howFound(w)].filter(Boolean).join(" · ");
+  const altCount = (w.alt_urls && w.alt_urls.length) || 0;
   return el("li", { class: "work " + (w.read ? "read-" + w.read : w.verdict) },
     el("div", { class: "work-main" },
       el("a", { href: pageHref(w.url), target: "_blank", rel: "noopener noreferrer" }, w.title || w.url),
       w.read ? el("span", { class: "tag" + (w.read === "in" ? " lab" : ""), title: w.copy_of ? "the same text as " + w.copy_of : null }, readNames[w.read] || w.read) : null,
+      altCount > 0 ? el("span", { class: "tag", title: "Fallback URLs:\n" + w.alt_urls.join("\n") }, `+${altCount} alt ${altCount === 1 ? "URL" : "URLs"}`) : null,
+      w.rendered_retry ? el("span", { class: "tag", title: "Retried with browser JS rendering" }, "browser retried") : null,
       el("div", { class: "work-meta clamp-1", title: meta }, meta),
       w.reason ? el("div", { class: "work-reason" }, w.reason) : null),
     workActions(w));
@@ -1730,6 +1816,8 @@ function groupsOf(m) {
       works: kept.filter((w) => w.subtopic_id === sub.id),
       share: sc && sc.estimate ? Math.round(sc.estimate.share * 100) : null,
       estimate: sc && sc.estimate ? sc.estimate : null,
+      chao1Total: sc && sc.chao1_total ? sc.chao1_total : 0,
+      chao1Share: sc && sc.chao1_share ? sc.chao1_share : 0,
       inIndex: sc ? sc.in : 0,
     };
   });
@@ -1755,6 +1843,7 @@ function renderMap(m) {
   titles = new Map(m.works.map((w) => [w.id, w.title || w.url]));
 
   const e = c.estimate;
+  const hasChao1 = Boolean(c.chao1_total && c.chao1_total > 0);
   $("researchStats").replaceChildren(el("div", { class: "chips stats" },
     el("span", { class: "chip" }, el("b", {}, c.works), " found"),
     el("span", { class: "chip" }, el("b", {}, c.kept), " kept"),
@@ -1762,8 +1851,11 @@ function renderMap(m) {
     c.kept_out ? el("span", { class: "chip" }, el("b", {}, c.kept_out), " kept out by sites") : null,
     c.copies ? el("span", { class: "chip" }, el("b", {}, c.copies), " copies of pages held") : null,
     c.pending ? el("span", { class: "chip" }, el("b", {}, c.pending), " not yet judged") : null,
-    el("span", { class: "chip", title: e ? "Search and citations compared: a rough estimate that tends to run high, so read it as an upper bound" : "Too few works found both by search and by citations to estimate" },
-      e ? [el("b", {}, atMost(e)), " of what exists found"] : "coverage: too early to tell")));
+    (e || !hasChao1) ? el("span", { class: "chip", title: e ? "Search and citations compared: a rough estimate that tends to run high, so read it as an upper bound" : "Too few works found both by search and by citations to estimate" },
+      e ? [el("b", {}, atMost(e)), " of what exists found"] : "coverage: too early to tell") : null,
+    hasChao1 ? el("span", { class: "chip", title: "Chao1 lower-bound richness estimate based on singleton and doubleton find frequencies" },
+      el("b", {}, `Chao1 ≈ ${c.chao1_total.toLocaleString()}`),
+      c.chao1_share ? ` (${Math.round(c.chao1_share * 100)}%)` : null) : null));
 
   const groups = groupsOf(m);
   if (!groups.some((g) => g.key === group)) group = groups[0].key;
@@ -1841,7 +1933,9 @@ function renderGroupHead(g, m) {
     g.focus ? el("p", { class: "note" }, g.focus) : null,
     merge,
     g.subtopic ? el("div", { class: "buttons" },
-      el("span", { class: "note" }, `${g.works.length} kept · ${g.inIndex} in the index` + (g.estimate ? ` · ${atMost(g.estimate)} found` : "")),
+      el("span", { class: "note" }, `${g.works.length} kept · ${g.inIndex} in the index` +
+        (g.estimate ? ` · ${atMost(g.estimate)} found` : "") +
+        (g.chao1Total ? ` · Chao1 ≈ ${g.chao1Total.toLocaleString()}${g.chao1Share ? ` (${Math.round(g.chao1Share * 100)}%)` : ""}` : "")),
       el("button", { type: "button", class: "action small", disabled: researching,
         onclick: () => steer("POST", "/research", { subtopic: g.subtopic }) }, "research this further")) : null,
   ].filter(Boolean));
@@ -2307,6 +2401,10 @@ function filteredEgClaims(data, filter) {
   const list = data ? (data.claims || []) : [];
   switch (filter) {
     case "contested": return list.filter((c) => c.contested && !c.stale);
+    case "zombie": {
+      const zIDs = new Set(((data && data.zombies) || []).map((z) => z.claim_id));
+      return list.filter((c) => zIDs.has(c.id) && !c.stale);
+    }
     case "echo": return list.filter((c) => c.echo_chamber && !c.stale);
     case "single": return list.filter((c) => c.single_source && !c.stale);
     case "cross": return list.filter((c) => c.cross_language && !c.stale);
@@ -2348,6 +2446,8 @@ function egGraphStyle() {
       "border-style": "double", "border-width": 4, "border-color": fg } },
     { selector: "node.claim.contested", style: {
       "background-color": red, "border-color": red, "border-width": 2.4, "z-index": 10 } },
+    { selector: "node.claim.zombie", style: {
+      shape: "diamond", "background-color": bg, "border-color": red, "border-style": "dashed", "border-width": 2.8, "z-index": 12 } },
     { selector: "node.claim.stale", style: {
       opacity: 0.35, "border-style": "dotted" } },
     { selector: "node.landmark, node.named, node.hover", style: {
@@ -2357,6 +2457,7 @@ function egGraphStyle() {
     { selector: "node.hover", style: { "font-weight": 600, "z-index": 22 } },
     { selector: "node:selected", style: { "border-width": 3.4, "border-color": red, "overlay-opacity": 0, "z-index": 25 } },
     { selector: "node.claim.contested:selected", style: { "border-color": fg } },
+    { selector: "node.claim.zombie:selected", style: { "background-color": red, "border-color": fg, "border-style": "solid" } },
     { selector: "edge.supports", style: {
       width: 1, "line-color": muted, opacity: 0.38, "curve-style": "bezier",
       "target-arrow-shape": "triangle", "target-arrow-color": muted, "arrow-scale": 0.62, "z-index": 3 } },
@@ -2397,16 +2498,20 @@ async function loadEvidenceGraph() {
 
   const st = egData.stats || {};
   const contestedClaims = (egData.claims || []).filter((c) => c.contested && !c.stale).length;
+  const zombieCount = (egData.zombies || []).length || st.zombie_claims || 0;
   $("egNAll").textContent = st.claims ? `(${st.claims})` : "";
   $("egNContested").textContent = contestedClaims ? `(${contestedClaims})` : "(0)";
+  $("egNZombieFilter").textContent = zombieCount ? `(${zombieCount})` : "(0)";
   $("egNEcho").textContent = st.echo_chambers ? `(${st.echo_chambers})` : "(0)";
   $("egNSingle").textContent = st.single_source ? `(${st.single_source})` : "(0)";
   $("egNCross").textContent = st.cross_language ? `(${st.cross_language})` : "(0)";
   const zombieEl = $("egNZombie");
-  zombieEl.textContent = st.zombie_claims ? `△ ${st.zombie_claims}` : "";
-  zombieEl.classList.toggle("alert", Boolean(st.zombie_claims));
+  zombieEl.textContent = zombieCount ? `◇ ${zombieCount}` : "";
+  zombieEl.classList.toggle("alert", Boolean(zombieCount));
   const contestedBtn = document.querySelector('#egFilters .eg-pill[data-eg-filter="contested"]');
   if (contestedBtn) contestedBtn.classList.toggle("has-hits", contestedClaims > 0);
+  const zombieBtn = document.querySelector('#egFilters .eg-pill[data-eg-filter="zombie"]');
+  if (zombieBtn) zombieBtn.classList.toggle("has-hits", zombieCount > 0);
 
   renderEvidenceView();
 }
@@ -2472,17 +2577,20 @@ async function renderEvidenceGraph() {
   const compact = claims.length + sources.length <= 24;
   const claimR = 140 + claims.length * 4;
   const sourceR = 290 + sources.length * 5;
+  const zombieIDs = new Set((egData.zombies || []).map((z) => z.claim_id));
   const elements = [];
 
   claims.forEach((c, i) => {
     const angle = (2 * Math.PI * i) / Math.max(1, claims.length);
+    const isZombie = zombieIDs.has(c.id);
     const cls = ["claim",
       c.contested ? "contested" : "",
+      isZombie ? "zombie" : "",
       c.echo_chamber ? "echo" : "",
       c.cross_language ? "cross" : "",
       c.single_source ? "single" : "",
       c.stale ? "stale" : "",
-      (compact || c.contested || c.agree > 1) ? "landmark" : "",
+      (compact || c.contested || isZombie || c.agree > 1) ? "landmark" : "",
     ].filter(Boolean).join(" ");
     elements.push({
       group: "nodes",
@@ -2660,11 +2768,15 @@ function showEgPicked() {
           claimIndependenceBadge(c),
           c.cross_language ? el("span", { class: "tag cross-lang" },
             c.languages && c.languages.length ? "cross-lang · " + c.languages.join("+") : "cross-lang") : null,
-          c.contested ? el("span", { class: "tag bad" }, "contested") : null)),
+          c.contested ? el("span", { class: "tag bad" }, "contested") : null,
+          zombie ? el("span", { class: "tag bad" }, "◇ superseded / zombie") : null)),
       zombie ? el("div", { class: "eg-zombie-box" },
-        el("p", { class: "eg-zombie-head" }, "△ Zombie / Outdated Echo"),
+        el("p", { class: "eg-zombie-head" }, "◇ Superseded / Zombie Echo"),
         el("p", { class: "eg-zombie-meta" },
-          `Origin ${fmtDate(zombie.origin_date)} · contradicted ${fmtDate(zombie.contested_date)} by “${zombie.contested_by}”`),
+          [
+            zombie.origin_date ? `Origin ${fmtDate(zombie.origin_date)}` : null,
+            `contradicted${zombie.contested_date ? " " + fmtDate(zombie.contested_date) : ""} by “${zombie.contested_by}”`,
+          ].filter(Boolean).join(" · ")),
         el("p", { class: "eg-zombie-meta" },
           "Echoed by ",
           el("a", { href: pageHref(zombie.echo_url), target: "_blank", rel: "noopener noreferrer" }, zombie.echo_title || host(zombie.echo_url)),
@@ -2700,6 +2812,7 @@ function showEgPicked() {
     ? (egData.sources || []).filter((x) => x.cluster === s.cluster && x.url !== s.url)
     : [];
   const claimByID = new Map((egData.claims || []).map((c) => [c.id, c]));
+  const zombieIDs = new Set((egData.zombies || []).map((z) => z.claim_id));
   const supported = (egData.edges || [])
     .filter((e) => e.kind === "supports" && e.from === s.url)
     .map((e) => claimByID.get(e.to))
@@ -2726,12 +2839,13 @@ function showEgPicked() {
           sib.published ? el("span", {}, fmtDate(sib.published)) : null))))) : null,
     el("div", { class: "eg-section" },
       el("p", { class: "eg-section-title" }, `Claims from this source (${supported.length})`),
-      el("ul", { class: "eg-list" }, supported.map((c) => el("li", { class: "eg-card" + (c.contested ? " contested" : "") },
+      el("ul", { class: "eg-list" }, supported.map((c) => el("li", { class: "eg-card" + (c.contested ? " contested" : "") + (zombieIDs.has(c.id) ? " zombie" : "") },
         el("button", { type: "button", class: "eg-jump", onclick: () => jumpToEgNode("c:" + c.id) }, c.claim),
         el("div", { class: "eg-badges" },
           claimIndependenceBadge(c),
           c.cross_language ? el("span", { class: "tag cross-lang" }, "cross-lang") : null,
-          c.contested ? el("span", { class: "tag bad" }, "contested") : null))))),
+          c.contested ? el("span", { class: "tag bad" }, "contested") : null,
+          zombieIDs.has(c.id) ? el("span", { class: "tag bad" }, "◇ superseded / zombie") : null))))),
   ].filter(Boolean));
 }
 
@@ -2743,9 +2857,11 @@ function renderEvidenceTimeline() {
   }
 
   const claims = filteredEgClaims(egData, egFilter);
+  const claimIDSet = new Set(claims.map((c) => c.id));
   const dated = claims.filter((c) => c.earliest_date || c.latest_date);
   const undated = claims.filter((c) => !c.earliest_date && !c.latest_date);
   const zombies = egData.zombies || [];
+  const visibleZombies = zombies.filter((z) => claimIDSet.has(z.claim_id));
   const zombieIDs = new Set(zombies.map((z) => z.claim_id));
 
   const stampOf = (c) => Date.parse(c.latest_date || c.earliest_date) || 0;
@@ -2754,7 +2870,7 @@ function renderEvidenceTimeline() {
   $("egNote").textContent = [
     plural(dated.length, "dated claim"),
     undated.length ? plural(undated.length, "undated") : null,
-    zombies.length ? plural(zombies.length, "zombie alert") : null,
+    visibleZombies.length ? plural(visibleZombies.length, "superseded / zombie alert") : null,
   ].filter(Boolean).join(" · ");
 
   const sortSwitch = el("div", { class: "segmented small", role: "group", "aria-label": "Timeline order" },
@@ -2763,12 +2879,15 @@ function renderEvidenceTimeline() {
     el("button", { type: "button", class: "seg", "aria-pressed": String(egSort === "asc"),
       onclick: () => { egSort = "asc"; renderEvidenceTimeline(); } }, "Oldest first"));
 
-  const zombieBox = zombies.length ? el("div", { class: "eg-zombie-box" },
-    el("p", { class: "eg-zombie-head" }, `△ Zombie / Outdated Echo Alerts (${zombies.length})`),
-    el("ul", { class: "eg-zombie-list" }, zombies.map((z) => el("li", { class: "eg-zombie-item" },
+  const zombieBox = visibleZombies.length ? el("div", { class: "eg-zombie-box" },
+    el("p", { class: "eg-zombie-head" }, `◇ Superseded / Zombie Echo Alerts (${visibleZombies.length})`),
+    el("ul", { class: "eg-zombie-list" }, visibleZombies.map((z) => el("li", { class: "eg-zombie-item" },
       el("p", { class: "eg-zombie-claim" }, z.claim),
       el("p", { class: "eg-zombie-meta" },
-        `origin ${fmtDate(z.origin_date)} · contradicted ${fmtDate(z.contested_date)}: “${z.contested_by}”`),
+        [
+          z.origin_date ? `origin ${fmtDate(z.origin_date)}` : null,
+          `contradicted${z.contested_date ? " " + fmtDate(z.contested_date) : ""}: “${z.contested_by}”`,
+        ].filter(Boolean).join(" · ")),
       el("div", { class: "eg-tl-foot" },
         el("span", {}, "echo: ",
           el("a", { href: pageHref(z.echo_url), target: "_blank", rel: "noopener noreferrer" }, z.echo_title || host(z.echo_url)),
@@ -2779,7 +2898,8 @@ function renderEvidenceTimeline() {
     ? el("ol", { class: "eg-tl-list" }, dated.map((c) => {
       const opp = egOpposingClaims(c.id);
       const hosts = [...new Set((c.statements || []).map((s) => host(s.url)))].slice(0, 3);
-      return el("li", { class: "eg-tl-item" + (c.contested ? " contested" : "") },
+      const isZombie = zombieIDs.has(c.id);
+      return el("li", { class: "eg-tl-item" + (c.contested ? " contested" : "") + (isZombie ? " zombie" : "") },
         el("div", { class: "eg-tl-head" },
           el("span", { class: "eg-date-pill" }, fmtDateSpan(c.earliest_date, c.latest_date)),
           el("div", { class: "eg-badges" },
@@ -2787,7 +2907,7 @@ function renderEvidenceTimeline() {
             c.cross_language ? el("span", { class: "tag cross-lang" },
               c.languages && c.languages.length ? "cross-lang · " + c.languages.join("+") : "cross-lang") : null,
             c.contested ? el("span", { class: "tag bad" }, "contested") : null,
-            zombieIDs.has(c.id) ? el("span", { class: "tag bad" }, "zombie") : null)),
+            isZombie ? el("span", { class: "tag bad" }, "◇ superseded / zombie") : null)),
         el("p", { class: "eg-tl-claim" }, c.claim),
         opp.length ? el("div", {}, opp.map((o) => el("p", { class: "eg-tl-opp" },
           `⇄ opposed by: ${o.claim}`,
@@ -2796,15 +2916,18 @@ function renderEvidenceTimeline() {
           el("span", {}, hosts.join(", ") + (c.pages > hosts.length ? ` +${c.pages - hosts.length}` : "")),
           el("button", { type: "button", class: "eg-jump-inline", onclick: () => jumpToEgNode("c:" + c.id) }, "inspect in graph →")));
     }))
-    : el("p", { class: "note" }, "No dated claims match this filter. Pages need publication dates to appear on the chronological timeline.");
+    : el("p", { class: "note" }, egFilter === "zombie"
+      ? "No superseded / zombie claims detected in this lab."
+      : "No dated claims match this filter. Pages need publication dates to appear on the chronological timeline.");
 
   const undatedBox = undated.length ? el("details", { class: "options eg-undated" },
     el("summary", {}, `Undated claims (${undated.length})`),
-    el("ul", { class: "eg-list" }, undated.map((c) => el("li", { class: "eg-card" + (c.contested ? " contested" : "") },
+    el("ul", { class: "eg-list" }, undated.map((c) => el("li", { class: "eg-card" + (c.contested ? " contested" : "") + (zombieIDs.has(c.id) ? " zombie" : "") },
       el("button", { type: "button", class: "eg-jump", onclick: () => jumpToEgNode("c:" + c.id) }, c.claim),
       el("div", { class: "eg-badges" },
         claimIndependenceBadge(c),
-        c.contested ? el("span", { class: "tag bad" }, "contested") : null))))) : null;
+        c.contested ? el("span", { class: "tag bad" }, "contested") : null,
+        zombieIDs.has(c.id) ? el("span", { class: "tag bad" }, "◇ superseded / zombie") : null))))) : null;
 
   hostEl.replaceChildren(...[
     zombieBox,
@@ -3128,7 +3251,9 @@ function renderHypotheses() {
                 searchHypothesisCounter(h);
               },
             }, cLabel),
-            el("a", { class: "action small", href: `${base}/hypotheses/${h.id}/markdown`, download: "" }, "↓ .md"),
+            el("a", { class: "action small", href: `${base}/hypotheses/${h.id}/markdown?format=md`, download: "" }, "↓ Markdown"),
+            el("a", { class: "action small", href: `${base}/hypotheses/${h.id}/markdown?format=tex`, download: "" }, "↓ LaTeX"),
+            el("a", { class: "action small", href: `${base}/hypotheses/${h.id}/markdown?format=bib`, download: "" }, "↓ BibTeX"),
             delBtn)),
         el("p", { class: "hyp-statement" }, h.statement),
         h.notes ? el("p", { class: "note hyp-notes" }, h.notes) : null,

@@ -69,7 +69,7 @@
 
     <main id="main" class="page-shell">
       <h1>Settings.</h1>
-      <p class="lede">Configure your personal model endpoint and agent MCP access tokens.</p>
+      <p class="lede">Configure your personal model endpoint, LLM usage guardrails, and agent MCP access tokens.</p>
 
       <section class="settings-card" id="model">
         <h2>Chat model</h2>
@@ -141,6 +141,39 @@
           <thead><tr><th>Name</th><th class="num">Made</th><th class="num">Last used</th><th></th></tr></thead>
           <tbody id="tokens"></tbody>
         </table>
+      </section>
+
+      <section class="settings-card" id="usage" hidden>
+        <div class="usage-card-head">
+          <div>
+            <h2>LLM Usage &amp; Budget</h2>
+            <p class="lede" id="usageLede">Live token counters, rolling budget guardrails, and background loop control since server start.</p>
+          </div>
+          <div class="buttons">
+            <button type="button" class="action small" id="usageRefresh">Refresh</button>
+            <button type="button" class="action small" id="usageBgToggle" aria-pressed="false">Pause background LLM</button>
+          </div>
+        </div>
+        <div class="usage-paused-banner" id="usagePausedBanner" hidden>
+          <span><strong>Background LLM paused</strong> — background digest &amp; relate loops are held; interactive asks continue.</span>
+        </div>
+        <div class="usage-stats-grid" id="usageStats"></div>
+        <div class="usage-limits" id="usageLimits"></div>
+        <table class="table stack usage-table">
+          <thead>
+            <tr>
+              <th>Scope</th>
+              <th class="num">Calls</th>
+              <th class="num">Errors</th>
+              <th class="num">Prompt</th>
+              <th class="num">Completion</th>
+              <th class="num">Cached</th>
+              <th class="num">Last call</th>
+            </tr>
+          </thead>
+          <tbody id="usageScopes"></tbody>
+        </table>
+        <p class="note" id="usageNote" aria-live="polite"></p>
       </section>
     </main>
 
@@ -341,6 +374,134 @@ $("tokenNew").addEventListener("click", async (e) => {
 });
 
 loadTokens();
+
+let usagePaused = false;
+const scopeOrder = ["answer", "verify", "digest", "relate", "research", "artifact", "hypothesis", "matrix", "other"];
+
+function fmtCount(n) {
+  return Number(n || 0).toLocaleString();
+}
+
+function usageStatCard(label, value, sub, badSub) {
+  return el("div", { class: "usage-stat" },
+    el("span", { class: "usage-stat-lbl" }, label),
+    el("span", { class: "usage-stat-val" }, fmtCount(value)),
+    sub ? el("span", { class: "usage-stat-sub" + (badSub ? " bad" : "") }, sub) : null);
+}
+
+function usageLimitBar(label, used, limit) {
+  const capped = limit > 0;
+  const pct = capped ? Math.min(100, (used / limit) * 100) : 0;
+  const high = capped && pct >= 80;
+  return el("div", { class: "usage-limit-item" + (high ? " is-high" : "") },
+    el("div", { class: "usage-limit-row" },
+      el("span", { class: "control-label" }, label),
+      el("span", {}, capped ? `${fmtCount(used)} / ${fmtCount(limit)}` : `${fmtCount(used)} · unlimited`)),
+    capped
+      ? el("span", { class: "meter-bar", role: "progressbar", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": String(limit), "aria-valuenow": String(used) },
+        el("span", { class: "meter-fill", style: `width: ${pct.toFixed(1)}%` }))
+      : null);
+}
+
+function syncUsagePauseUI() {
+  const btn = $("usageBgToggle");
+  btn.textContent = usagePaused ? "Resume background LLM" : "Pause background LLM";
+  btn.setAttribute("aria-pressed", String(usagePaused));
+  btn.classList.toggle("danger", usagePaused);
+  $("usagePausedBanner").hidden = !usagePaused;
+}
+
+function renderUsage(snap) {
+  const t = snap.totals || {};
+  const lim = snap.limits || {};
+  usagePaused = Boolean(snap.background_paused);
+  syncUsagePauseUI();
+
+  const totalTok = (t.prompt_tokens || 0) + (t.completion_tokens || 0) + (t.estimated_tokens || 0);
+  const cachePct = t.prompt_tokens > 0 && t.cached_tokens > 0 ? `${Math.round((t.cached_tokens / t.prompt_tokens) * 100)}% of prompt` : null;
+  const stats = [
+    usageStatCard("Calls", t.calls || 0, t.errors ? `${fmtCount(t.errors)} errors` : (t.last_call_at ? `last ${ago(t.last_call_at)}` : "none yet"), Boolean(t.errors)),
+    usageStatCard("Total tokens", totalTok, t.estimated_tokens ? `incl. ${fmtCount(t.estimated_tokens)} est.` : null, false),
+    usageStatCard("Prompt", t.prompt_tokens || 0, null, false),
+    usageStatCard("Completion", t.completion_tokens || 0, null, false),
+    usageStatCard("Cached", t.cached_tokens || 0, cachePct, false),
+  ];
+  $("usageStats").replaceChildren(...stats);
+
+  $("usageLimits").replaceChildren(
+    usageLimitBar("Calls (last hour)", lim.calls_last_hour || 0, lim.max_calls_per_hour || 0),
+    usageLimitBar("Tokens (last 24 h)", lim.tokens_last_day || 0, lim.max_tokens_per_day || 0));
+
+  const byScope = snap.by_scope || {};
+  const keys = Object.keys(byScope).sort((a, b) => {
+    const diff = (byScope[b].calls || 0) - (byScope[a].calls || 0);
+    if (diff !== 0) return diff;
+    const ia = scopeOrder.indexOf(a), ib = scopeOrder.indexOf(b);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return a.localeCompare(b);
+  });
+
+  if (!keys.length) {
+    $("usageScopes").replaceChildren(el("tr", {},
+      el("td", { colspan: "7", class: "note" }, "No LLM calls recorded yet since server start.")));
+    return;
+  }
+
+  $("usageScopes").replaceChildren(...keys.map((scope) => {
+    const st = byScope[scope] || {};
+    const promptVal = st.prompt_tokens || 0;
+    const promptText = promptVal > 0 ? fmtCount(promptVal)
+      : (st.estimated_tokens > 0 ? `~${fmtCount(st.estimated_tokens)}` : "0");
+    return el("tr", {},
+      el("td", { "data-label": "scope" }, el("span", { class: "usage-scope-name" }, scope)),
+      el("td", { class: "num", "data-label": "calls" }, fmtCount(st.calls || 0)),
+      el("td", { class: "num" + (st.errors ? " usage-err-cell" : ""), "data-label": "errors" }, fmtCount(st.errors || 0)),
+      el("td", { class: "num", "data-label": "prompt" }, promptText),
+      el("td", { class: "num", "data-label": "completion" }, fmtCount(st.completion_tokens || 0)),
+      el("td", { class: "num", "data-label": "cached" }, fmtCount(st.cached_tokens || 0)),
+      el("td", { class: "num", "data-label": "last call" }, st.last_call_at ? ago(st.last_call_at) : "—"));
+  }));
+}
+
+async function loadUsage(showErr) {
+  try {
+    const res = await call("/api/usage");
+    if (res.status === 404 || res.status === 503) return;
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || res.statusText);
+    $("usage").hidden = false;
+    $("usageNote").textContent = "";
+    renderUsage(body);
+  } catch (err) {
+    if (showErr) $("usageNote").replaceChildren(el("span", { class: "error" }, err.message));
+  }
+}
+
+$("usageRefresh").addEventListener("click", async () => {
+  $("usageRefresh").disabled = true;
+  await loadUsage(true);
+  $("usageRefresh").disabled = false;
+});
+
+$("usageBgToggle").addEventListener("click", async () => {
+  const btn = $("usageBgToggle");
+  btn.disabled = true;
+  $("usageNote").textContent = "";
+  try {
+    const res = await send("POST", "/api/usage/background", { paused: !usagePaused });
+    usagePaused = Boolean(res.background_paused);
+    syncUsagePauseUI();
+    $("usageNote").textContent = usagePaused ? "Background LLM loops paused." : "Background LLM loops resumed.";
+  } catch (err) {
+    $("usageNote").replaceChildren(el("span", { class: "error" }, err.message));
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+loadUsage(false);
 </script>
 </body>
 </html>
