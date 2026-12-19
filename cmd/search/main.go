@@ -12,6 +12,7 @@ import (
 	"web-crawler/internal/copies"
 	"web-crawler/internal/endpoints"
 	"web-crawler/internal/facts"
+	"web-crawler/internal/history"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/pages"
@@ -293,6 +294,7 @@ func main() {
 	}
 
 	services.Questions = questions.NewStore(db)
+	services.History = history.NewService(history.NewPostgresStore(db))
 	if router != nil {
 		services.Turns = serverTurns{gate: gate, router: router}
 	}

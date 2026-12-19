@@ -27,6 +27,7 @@
 
     <nav class="sidebar-nav" aria-label="Primary">
       <a class="sb-link" href="/" data-nav="search" aria-current="page"><span class="sb-ico" aria-hidden="true">⌕</span>Look up</a>
+      <a class="sb-link" href="/?view=history" data-nav="history"><span class="sb-ico" aria-hidden="true">◷</span>History</a>
       <a class="sb-link" href="/?tab=labs" data-nav="labs"><span class="sb-ico" aria-hidden="true">◫</span>Labs</a>
       <a class="sb-link" href="/settings"><span class="sb-ico" aria-hidden="true">◇</span>Settings</a>
     </nav>
@@ -37,6 +38,14 @@
         <a class="sidebar-new" href="/?tab=labs" data-nav="labs" id="sidebarNewLab">+ new</a>
       </div>
       <ul class="sidebar-labs" id="sidebarLabs"></ul>
+    </div>
+
+    <div class="sidebar-section sidebar-recent">
+      <div class="sidebar-section-head">
+        <span class="sidebar-section-title">Recent</span>
+        <a class="sidebar-new" href="/?view=history" data-nav="history">all</a>
+      </div>
+      <ul class="sidebar-recent-list" id="sidebarRecent"></ul>
     </div>
 
     <div class="sidebar-foot">
@@ -126,10 +135,34 @@
 
         <div id="answerHost"></div>
 
+        <div class="saved-bar" id="searchSavedBar" hidden></div>
+
         <section class="section-card" id="resultsBox" hidden>
           <h2>Retrieved results</h2>
           <div id="results"></div>
         </section>
+      </div>
+
+      <div id="historyView" hidden>
+        <div class="title-row">
+          <div>
+            <h1>History.</h1>
+            <p class="lede">Saved answers, web lookups, and searches across your workspace.</p>
+          </div>
+          <button type="button" class="action danger small" id="clearHistory">Clear history</button>
+        </div>
+
+        <div class="history-tools">
+          <div class="segmented" data-name="historyKind" role="group" aria-label="Filter by kind">
+            <button type="button" class="seg" data-value="" aria-pressed="true">All</button>
+            <button type="button" class="seg" data-value="answer" aria-pressed="false">Answers</button>
+            <button type="button" class="seg" data-value="web" aria-pressed="false">Web</button>
+            <button type="button" class="seg" data-value="search" aria-pressed="false">Search</button>
+          </div>
+          <input id="historySearch" class="list-search" type="search" placeholder="Filter queries or previews…" autocomplete="off" aria-label="Filter history">
+        </div>
+
+        <div id="historyList"></div>
       </div>
 
       <div id="labs" hidden>
@@ -184,23 +217,28 @@ const ticked = new Set();
 
 initSidebar({ skipLabsFetch: true });
 
-// ---- tabs: Look up and Labs share one page ----
+// ---- tabs: Look up, History, and Labs share one page ----
 function showTab(name) {
-  current = name === "labs" ? "labs" : "search";
+  current = name === "labs" ? "labs" : name === "history" ? "history" : "search";
   $("search").hidden = current !== "search";
+  $("historyView").hidden = current !== "history";
   $("labs").hidden = current !== "labs";
   document.querySelectorAll(".sidebar-nav [data-nav]").forEach((a) => {
     if (a.dataset.nav === current) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
+  if (current !== "search") setSidebarActiveHistory("");
   document.body.classList.remove("nav-open");
 }
 
-function syncURL(extra) {
+function syncURL(extra, push = false) {
   const p = new URLSearchParams(extra || {});
-  if (current !== "search") p.set("tab", current);
-  if (current === "search" && ticked.size) p.set("labs", [...ticked].join(","));
-  history.replaceState(null, "", p.toString() ? "?" + p : location.pathname);
+  if (current === "labs") p.set("tab", "labs");
+  else if (current === "history") p.set("view", "history");
+  else if (!p.has("history") && ticked.size) p.set("labs", [...ticked].join(","));
+  const next = p.toString() ? "?" + p : location.pathname;
+  if (push) history.pushState(null, "", next);
+  else history.replaceState(null, "", next);
 }
 
 document.querySelectorAll("[data-nav]").forEach((a) => {
@@ -209,8 +247,16 @@ document.querySelectorAll("[data-nav]").forEach((a) => {
     e.preventDefault();
     showTab(a.dataset.nav);
     if (a.id === "sidebarNewLab") openNewLab(true);
-    syncURL();
+    if (current === "history") loadHistory();
+    syncURL(null, true);
   });
+});
+
+$("sidebarRecent").addEventListener("click", (e) => {
+  const link = e.target.closest(".sidebar-recent-link[data-history-id]");
+  if (!link || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  e.preventDefault();
+  openHistoryEntry(link.dataset.historyId, true);
 });
 
 // ---- options popover ----
@@ -343,6 +389,8 @@ function params(q) {
 
 async function searchOnly(q) {
   answerView.clear();
+  $("searchSavedBar").hidden = true;
+  $("searchSavedBar").replaceChildren();
   $("go").disabled = true;
   try {
     const p = params(q);
@@ -350,6 +398,7 @@ async function searchOnly(q) {
     p.set("limit", String(RESULTS));
     const body = await api("/search?" + p);
     renderResults(body.results || []);
+    if (window.refreshSidebarHistory) window.refreshSidebarHistory();
   } catch (err) {
     $("resultsBox").hidden = false;
     $("results").replaceChildren(el("p", { class: "error" }, "Look-up failed: " + err.message));
@@ -359,7 +408,11 @@ async function searchOnly(q) {
 }
 
 function run(q, web = webMode) {
+  showTab("search");
   document.body.classList.add("asked");
+  setSidebarActiveHistory("");
+  $("searchSavedBar").hidden = true;
+  $("searchSavedBar").replaceChildren();
   const p = params(q);
   if (segValue("answer") === "off" && !web) p.set("answer", "0");
   syncURL(p);
@@ -372,6 +425,218 @@ function run(q, web = webMode) {
   if (ticked.size) reqParams.set("labs", [...ticked].join(","));
   answerView.ask(q, { web, params: reqParams });
 }
+
+// ---- saved history replay & full history view ----
+function applyHistoryContext(entry) {
+  $("q").value = entry.query || "";
+  ticked.clear();
+  for (const id of entry.lab_ids || []) {
+    if (labs.some((l) => l.id === id)) ticked.add(id);
+  }
+  renderTicks();
+  setSeg("mode", entry.mode || "hybrid");
+  $("host").value = entry.host || "";
+  setSeg("answer", entry.kind === "search" ? "off" : "on");
+  webMode = entry.kind === "web";
+  $("webQuickBtn").setAttribute("aria-pressed", String(webMode));
+  updateOptionsIndicator();
+}
+
+function rerunHistoryEntry(entry) {
+  applyHistoryContext(entry);
+  run(entry.query, entry.kind === "web");
+}
+
+function renderSearchSavedBar(detail) {
+  const delBtn = el("button", { type: "button", class: "action small danger" }, "Delete");
+  delBtn.addEventListener("click", async () => {
+    if (!(await confirmInline(delBtn, "Delete this saved entry?", "delete"))) return;
+    delBtn.disabled = true;
+    try {
+      await send("DELETE", "/api/history/" + detail.id);
+      if (window.refreshSidebarHistory) window.refreshSidebarHistory();
+      $("searchSavedBar").hidden = true;
+      $("searchSavedBar").replaceChildren();
+      $("resultsBox").hidden = true;
+      $("results").replaceChildren();
+      setSidebarActiveHistory("");
+      syncURL();
+    } catch (err) {
+      delBtn.disabled = false;
+      showError(delBtn, err.message);
+    }
+  });
+
+  $("searchSavedBar").replaceChildren(
+    el("div", { class: "saved-bar-meta" },
+      el("span", { class: "saved-bar-kind" },
+        el("span", { class: "sb-ico", "aria-hidden": "true" }, historyKindGlyph.search),
+        "Saved search"),
+      el("span", { class: "note", title: new Date(detail.created_at).toLocaleString() }, "· " + ago(detail.created_at))),
+    el("div", { class: "buttons" },
+      el("button", { type: "button", class: "action small primary", onclick: () => rerunHistoryEntry(detail) }, "Re-run fresh"),
+      delBtn));
+  $("searchSavedBar").hidden = false;
+}
+
+async function openHistoryEntry(id, push = false) {
+  if (!isID(id)) return;
+  showTab("search");
+  document.body.classList.add("asked");
+  setSidebarActiveHistory(id);
+  syncURL({ history: id }, push);
+  answerView.clear();
+  $("searchSavedBar").hidden = true;
+  $("searchSavedBar").replaceChildren();
+  $("resultsBox").hidden = true;
+  $("results").replaceChildren();
+
+  try {
+    const detail = await api("/api/history/" + id);
+    applyHistoryContext(detail);
+    if (detail.kind === "search") {
+      renderSearchSavedBar(detail);
+      const list = (detail.result && detail.result.results) || [];
+      if (list.length) {
+        renderResults(list);
+      } else {
+        $("resultsBox").hidden = false;
+        $("results").replaceChildren(el("p", { class: "note" }, "No matching results were found."));
+      }
+      return;
+    }
+
+    answerView.renderSnapshot(detail, {
+      onRerun: (d) => rerunHistoryEntry(d),
+      onDeleted: () => {
+        answerView.clear();
+        $("resultsBox").hidden = true;
+        setSidebarActiveHistory("");
+        syncURL();
+      },
+    });
+  } catch (err) {
+    $("resultsBox").hidden = false;
+    $("results").replaceChildren(el("p", { class: "error" }, "Could not load saved entry: " + err.message));
+  }
+}
+
+let historyTimer = null;
+let historyEntries = [];
+
+function renderHistoryList() {
+  const box = $("historyList");
+  const labNames = new Map(labs.map((l) => [l.id, l.name]));
+  const hasFilter = Boolean(segValue("historyKind") || $("historySearch").value.trim());
+
+  if (!historyEntries.length) {
+    box.replaceChildren(el("p", { class: "note empty" }, hasFilter ? "Nothing matches this filter." : "No saved history yet."));
+    return;
+  }
+
+  box.replaceChildren(el("ol", { class: "history-list" }, historyEntries.map((entry) => {
+    const counts = entry.kind === "search"
+      ? plural(entry.sources_count || 0, "result")
+      : `${plural(entry.sources_count || 0, "source")} · ${entry.cited_count || 0} cited`;
+
+    const labTags = (entry.lab_ids || []).map((id) => labNames.get(id)).filter(Boolean)
+      .map((name) => el("span", { class: "tag lab" }, name));
+
+    const openLink = el("a", {
+      class: "history-query",
+      href: "/?history=" + entry.id,
+      onclick: (e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+        e.preventDefault();
+        openHistoryEntry(entry.id, true);
+      },
+    }, entry.query);
+
+    const openBtn = el("a", {
+      class: "action small",
+      href: "/?history=" + entry.id,
+      onclick: (e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+        e.preventDefault();
+        openHistoryEntry(entry.id, true);
+      },
+    }, "Open");
+
+    const rerunBtn = el("button", {
+      type: "button",
+      class: "action small",
+      onclick: () => rerunHistoryEntry(entry),
+    }, "Re-run");
+
+    const delBtn = el("button", { type: "button", class: "link danger" }, "delete");
+    delBtn.addEventListener("click", async () => {
+      delBtn.disabled = true;
+      try {
+        await send("DELETE", "/api/history/" + entry.id);
+        historyEntries = historyEntries.filter((x) => x.id !== entry.id);
+        renderHistoryList();
+        if (window.refreshSidebarHistory) window.refreshSidebarHistory();
+      } catch (err) {
+        delBtn.disabled = false;
+        showError(delBtn, err.message);
+      }
+    });
+
+    return el("li", { class: "history-row" },
+      el("div", { class: "history-row-top" },
+        el("div", { class: "history-badges" },
+          el("span", { class: "tag kind-" + entry.kind },
+            el("span", { "aria-hidden": "true" }, (historyKindGlyph[entry.kind] || "·") + " "),
+            historyKindLabel[entry.kind] || entry.kind),
+          entry.abstain ? el("span", { class: "tag bad" }, "▲ low confidence") : null,
+          entry.weak ? el("span", { class: "tag" }, "weak context") : null,
+          entry.host ? el("span", { class: "tag" }, entry.host) : null,
+          entry.mode && entry.mode !== "hybrid" ? el("span", { class: "tag" }, entry.mode) : null,
+          ...labTags),
+        el("span", { class: "history-time", title: new Date(entry.created_at).toLocaleString() }, ago(entry.created_at))),
+      el("h3", {}, openLink),
+      entry.answer_preview ? el("p", { class: "history-preview clamp-2" }, entry.answer_preview) : null,
+      el("div", { class: "history-row-foot" },
+        el("span", { class: "note" }, counts),
+        el("div", { class: "buttons" }, openBtn, rerunBtn, delBtn)));
+  })));
+}
+
+async function loadHistory() {
+  const p = new URLSearchParams({ limit: "100" });
+  const kind = segValue("historyKind");
+  const q = $("historySearch").value.trim();
+  if (kind) p.set("kind", kind);
+  if (q) p.set("q", q);
+  try {
+    const body = await api("/api/history?" + p);
+    historyEntries = body.entries || [];
+    renderHistoryList();
+  } catch (err) {
+    $("historyList").replaceChildren(el("p", { class: "error" }, err.message));
+  }
+}
+
+document.querySelector('.segmented[data-name="historyKind"]').addEventListener("click", () => {
+  setTimeout(loadHistory);
+});
+
+$("historySearch").addEventListener("input", () => {
+  clearTimeout(historyTimer);
+  historyTimer = setTimeout(loadHistory, 200);
+});
+
+$("clearHistory").addEventListener("click", async () => {
+  if (!(await confirmInline($("clearHistory"), "Clear all saved history?", "clear all"))) return;
+  try {
+    await send("DELETE", "/api/history");
+    historyEntries = [];
+    renderHistoryList();
+    if (window.refreshSidebarHistory) window.refreshSidebarHistory();
+  } catch (err) {
+    showError($("clearHistory"), err.message);
+  }
+});
 
 $("searchForm").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -501,11 +766,17 @@ $("planForm").addEventListener("submit", async (e) => {
 });
 
 // ---- boot ----
-{
+function bootFromURL() {
   const p = new URLSearchParams(location.search);
+  ticked.clear();
   for (const id of (p.get("labs") || "").split(",")) if (isID(id)) ticked.add(id.toLowerCase());
 
-  showTab(p.get("tab") || "search");
+  const histID = p.get("history");
+  if (p.get("view") === "history") {
+    showTab("history");
+  } else {
+    showTab(p.get("tab") || "search");
+  }
 
   if (p.get("mode")) setSeg("mode", p.get("mode"));
   if (p.get("host")) $("host").value = p.get("host");
@@ -514,12 +785,26 @@ $("planForm").addEventListener("submit", async (e) => {
   if (p.get("answer") === "0") setSeg("answer", "off");
   updateOptionsIndicator();
 
+  return { p, histID };
+}
+
+{
+  const { p, histID } = bootFromURL();
+
   api("/api/engines").then((e) => {
     engines = e;
     $("webQuickBtn").hidden = !engines.look_up;
   }).catch(() => {});
 
   loadLabs().then(() => {
+    if (current === "history") {
+      loadHistory();
+      return;
+    }
+    if (histID && isID(histID)) {
+      openHistoryEntry(histID, false);
+      return;
+    }
     const q = p.get("q");
     if (q && current === "search") {
       $("q").value = q;
@@ -527,6 +812,26 @@ $("planForm").addEventListener("submit", async (e) => {
     }
   });
 }
+
+window.addEventListener("popstate", () => {
+  const { p, histID } = bootFromURL();
+  renderTicks();
+  if (current === "history") {
+    loadHistory();
+  } else if (histID && isID(histID)) {
+    openHistoryEntry(histID, false);
+  } else {
+    answerView.clear();
+    $("searchSavedBar").hidden = true;
+    $("resultsBox").hidden = true;
+    setSidebarActiveHistory("");
+    const q = p.get("q");
+    if (q && current === "search") {
+      $("q").value = q;
+      run(q, false);
+    }
+  }
+});
 </script>
 </body>
 </html>
