@@ -467,7 +467,12 @@ func (h *answerHandler) stream(w http.ResponseWriter, r *http.Request, timeout t
 	}
 
 	h.recent.check(id, v)
-	_ = send("verified", map[string]any{"model": v.Model, "seconds": v.Seconds})
+	verified := map[string]any{"model": v.Model, "seconds": v.Seconds}
+	if v.Abstain != nil {
+		verified["abstain"] = v.Abstain
+	}
+
+	_ = send("verified", verified)
 }
 
 func (h *answerHandler) failure(req answer.Request, err error) (int, string) {
