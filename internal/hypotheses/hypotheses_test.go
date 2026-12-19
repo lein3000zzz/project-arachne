@@ -651,4 +651,148 @@ func TestRenderMarkdownAndExport(t *testing.T) {
 	if !slices.Equal(dossier.Supports[0].Languages, []string{"de", "en"}) {
 		t.Errorf("languages mutated")
 	}
+
+	if got := ExportMarkdown(Hypothesis{Statement: h.Statement, Notes: h.Notes, Status: StatusInconclusive, Dossier: &dossier, EvaluatedAt: &evalAt}); got != md {
+		t.Errorf("ExportMarkdown diverged from RenderMarkdown")
+	}
+}
+
+func TestExportBibTeXAndLaTeX(t *testing.T) {
+	uneval := Hypothesis{
+		Statement: "Solar & wind cut costs by 20% ($38/MWh)",
+		Notes:     "Check #1_grid ~notes ^2",
+		Status:    StatusOpen,
+	}
+
+	if bib := ExportBibTeX(uneval); bib != "" {
+		t.Errorf("unevaluated BibTeX should be empty, got:\n%s", bib)
+	}
+
+	unevalTex := ExportLaTeX(uneval)
+	for _, want := range []string{
+		`\section{Hypothesis: Solar \& wind cut costs by 20\% (\$38/MWh)}`,
+		`\textbf{Status:} open`,
+		`\subsection{Notes}`,
+		`Check \#1\_grid \textasciitilde{}notes \textasciicircum{}2`,
+		`\emph{Not yet evaluated against the lab's fact ledger.}`,
+	} {
+		if !strings.Contains(unevalTex, want) {
+			t.Errorf("unevaluated LaTeX missing %q:\n%s", want, unevalTex)
+		}
+	}
+
+	d1 := timePtr(2024, 1, 15)
+	d2 := timePtr(2025, 6, 20)
+	evalAt := time.Date(2026, 12, 19, 14, 5, 0, 0, time.UTC)
+	uploadURL := uploads.URL("0123456789abcdef0123456789abcdef01234567")
+
+	h := Hypothesis{
+		Statement:   "Solar costs fell below coal",
+		Notes:       "Utility-scale focus",
+		Status:      StatusInconclusive,
+		EvaluatedAt: &evalAt,
+		Dossier: &Dossier{
+			Summary: "Solar LCOE is 40% lower than coal & gas in 2025.",
+			Supports: []EvidenceItem{
+				{
+					FactID: "f1", Claim: "Solar LCOE is $38/MWh",
+					Quote: "Utility-scale solar averaged $38/MWh.",
+					URL:   "https://energy.example/report?a=1&b=2", Title: "The Annual {2025} Energy_Report & Outlook",
+					Published: d2, Agree: 3, Languages: []string{"de", "en"},
+					Stance: StanceSupports, Reason: "Direct LCOE comparison.",
+				},
+				// Duplicate URL in supports should be deduplicated in BibTeX.
+				{
+					FactID: "f1b", Claim: "Second fact from same report",
+					Quote: "Capacity additions doubled.",
+					URL:   "https://energy.example/report?a=1&b=2", Title: "The Annual {2025} Energy_Report & Outlook",
+					Published: d2, Agree: 1, Stance: StanceSupports,
+				},
+			},
+			Challenges: []EvidenceItem{
+				{
+					FactID: "f2", Claim: "Firming adds $15/MWh",
+					Quote: "Firming costs add $15/MWh at 80% penetration.",
+					URL:   uploadURL, Title: "Uploaded Grid Note",
+					Published: d1, Agree: 1, Stance: StanceChallenges,
+				},
+			},
+			Nuances: []EvidenceItem{
+				// Same site+year+first-word key collision tests uniqueKey suffixing ("b").
+				{
+					FactID: "f3", Claim: "Regional variation matters",
+					Quote: "Transmission bottlenecks vary by region.",
+					URL:   "https://energy.example/regional", Title: "Annual Regional Addendum",
+					Published: d2, Agree: 2, Stance: StanceNuances, Reason: "Depends on grid.",
+				},
+			},
+			Gaps: []string{"Compare storage_backed solar vs existing coal (100% load)"},
+			Health: Health{
+				SupportingTexts:      3,
+				ChallengingTexts:     1,
+				NuancingTexts:        2,
+				CrossLanguageSupport: true,
+				EarliestDate:         d1,
+				LatestDate:           d2,
+				FactsChecked:         4,
+			},
+			Model: "judge_v1",
+		},
+	}
+
+	bib := ExportBibTeX(h)
+	if count := strings.Count(bib, "@online{"); count != 3 {
+		t.Fatalf("expected 3 deduplicated @online entries, got %d:\n%s", count, bib)
+	}
+
+	bibWants := []string{
+		"@online{energy2025annual,",
+		`title = {The Annual \{2025\} Energy\_Report \& Outlook},`,
+		`url = {https://energy.example/report?a=1&b=2},`,
+		`year = {2025},`,
+		`date = {2025-06-20},`,
+		"@online{upload2024uploaded,",
+		`title = {Uploaded Grid Note},`,
+		`note = {uploaded file},`,
+		`year = {2024},`,
+		"@online{energy2025annualb,",
+		`url = {https://energy.example/regional},`,
+	}
+	for _, want := range bibWants {
+		if !strings.Contains(bib, want) {
+			t.Errorf("BibTeX missing %q:\n%s", want, bib)
+		}
+	}
+	if strings.Contains(bib, uploadURL) {
+		t.Errorf("BibTeX should not emit internal upload URL:\n%s", bib)
+	}
+
+	tex := ExportLaTeX(h)
+	texWants := []string{
+		`\section{Hypothesis: Solar costs fell below coal}`,
+		`\textbf{Status:} inconclusive`,
+		`\textbf{Evaluated:} 2026-12-19 14:05 UTC`,
+		`\subsection{Summary}`,
+		`Solar LCOE is 40\% lower than coal \& gas in 2025.`,
+		`\subsection{Evidence Health}`,
+		`\textbf{Supporting independent texts:} 3 (cross-language)`,
+		`\textbf{Source dates:} 2024-01-15 to 2025-06-20`,
+		`\textbf{Model:} judge\_v1`,
+		`\subsection{Supporting Evidence}`,
+		`\textbf{Solar LCOE is \$38/MWh} --- Direct LCOE comparison.`,
+		`\begin{quote}`,
+		"``Utility-scale solar averaged \\$38/MWh.''",
+		`\href{https://energy.example/report?a=1&b=2}{The Annual \{2025\} Energy\_Report \& Outlook}~\cite{energy2025annual}`,
+		`\subsection{Challenging Evidence}`,
+		`Uploaded Grid Note~\cite{upload2024uploaded}`,
+		`\subsection{Nuances \& Context}`,
+		`\href{https://energy.example/regional}{Annual Regional Addendum}~\cite{energy2025annualb}`,
+		`\subsection{Next Gaps}`,
+		`Compare storage\_backed solar vs existing coal (100\% load)`,
+	}
+	for _, want := range texWants {
+		if !strings.Contains(tex, want) {
+			t.Errorf("LaTeX missing %q:\n%s", want, tex)
+		}
+	}
 }

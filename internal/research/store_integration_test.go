@@ -287,3 +287,75 @@ func TestSubtopicsAreRenamedAndMerged(t *testing.T) {
 		t.Errorf("the run's focus moved: %+v", r.Focus)
 	}
 }
+
+func TestAltURLsAndRenderedRetryPersistence(t *testing.T) {
+	pool := dbtest.NewPool(t)
+	store := NewPostgresStore(pool)
+	ctx := context.Background()
+
+	var labID, sourceID string
+	if err := pool.QueryRow(ctx, `
+		WITH u AS (INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id)
+		INSERT INTO labs (owner_id, name) SELECT id, 'papers' FROM u RETURNING id`).Scan(&labID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO sources (lab_id, kind, url, max_depth, max_links) VALUES ($1, 'research', 'https://dl.acm.org/1', 1, 1) RETURNING id`,
+		labID).Scan(&sourceID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another work already holds one of the candidate URLs.
+	if _, _, err := store.Find(ctx, labID, "", Work{URL: "https://taken.example/1", Kind: KindPaper}, Find{Channel: ChannelSearch}); err != nil {
+		t.Fatal(err)
+	}
+
+	id, _, err := store.Find(ctx, labID, "", Work{
+		URL:     "https://dl.acm.org/1",
+		AltURLs: []string{"https://taken.example/1", "https://arxiv.org/abs/1"},
+		Kind:    KindPaper,
+		DOI:     "10.1145/1",
+	}, Find{Channel: ChannelSearch})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Merging adds new alt URLs without duplicates.
+	if _, added, err := store.Find(ctx, labID, "", Work{
+		URL:     "https://dl.acm.org/1",
+		AltURLs: []string{"https://arxiv.org/abs/1", "https://doi.org/10.1145/1"},
+		Kind:    KindPaper,
+		DOI:     "10.1145/1",
+	}, Find{Channel: ChannelCiting}); err != nil || added {
+		t.Fatalf("merge find: added=%v err=%v", added, err)
+	}
+
+	if err := store.SetSource(ctx, id, sourceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkRenderedRetry(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+
+	next, ok, err := store.TryNextAltURL(ctx, id)
+	if err != nil || !ok || next != "https://arxiv.org/abs/1" {
+		t.Fatalf("TryNextAltURL = (%q, %v, %v), want https://arxiv.org/abs/1", next, ok, err)
+	}
+
+	works, err := store.Works(ctx, labID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got Work
+	for _, w := range works {
+		if w.ID == id {
+			got = w
+		}
+	}
+
+	if got.URL != "https://arxiv.org/abs/1" || got.SourceID != "" || got.RenderedRetry || len(got.AltURLs) != 1 || got.AltURLs[0] != "https://doi.org/10.1145/1" {
+		t.Errorf("after TryNextAltURL: %+v", got)
+	}
+}

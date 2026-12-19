@@ -236,14 +236,22 @@ func (s *PostgresStore) Find(ctx context.Context, labID, runID string, w Work, f
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			added = true
+			altURLs := w.AltURLs
+			if altURLs == nil {
+				altURLs = []string{}
+			}
 			err = tx.QueryRow(ctx, `
-				INSERT INTO works (lab_id, url, kind, title, snippet, site, year, doi, openalex_id, cited_by, verdict, source_id, first_run, first_round)
-				VALUES ($1, $2, $3, $4, $5, $6, nullif($7, 0), $8, $9, $10, $11, nullif($12, '')::uuid, nullif($13, '')::uuid, $14)
+				INSERT INTO works (lab_id, url, alt_urls, kind, title, snippet, site, year, doi, openalex_id, cited_by, verdict, source_id, first_run, first_round)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, nullif($8, 0), $9, $10, $11, $12, nullif($13, '')::uuid, nullif($14, '')::uuid, $15)
 				RETURNING id`,
-				labID, w.URL, w.Kind, w.Title, w.Snippet, w.Site, w.Year, w.DOI, w.OpenAlexID, w.CitedBy, verdict, w.SourceID, runID, f.Round).Scan(&id)
+				labID, w.URL, altURLs, w.Kind, w.Title, w.Snippet, w.Site, w.Year, w.DOI, w.OpenAlexID, w.CitedBy, verdict, w.SourceID, runID, f.Round).Scan(&id)
 		case err == nil:
 			// Fills in what the work lacked; a DOI or ID another work holds
 			// stays with it.
+			altURLs := w.AltURLs
+			if altURLs == nil {
+				altURLs = []string{}
+			}
 			_, err = tx.Exec(ctx, `
 				UPDATE works SET
 					kind = CASE WHEN $2 = 'paper' THEN 'paper' ELSE kind END,
@@ -255,9 +263,18 @@ func (s *PostgresStore) Find(ctx context.Context, labID, runID string, w Work, f
 					doi = CASE WHEN doi = '' AND $7 <> '' AND NOT EXISTS (SELECT 1 FROM works o WHERE o.lab_id = works.lab_id AND o.doi = $7)
 						THEN $7 ELSE doi END,
 					openalex_id = CASE WHEN openalex_id = '' AND $8 <> ''
-						AND NOT EXISTS (SELECT 1 FROM works o WHERE o.lab_id = works.lab_id AND o.openalex_id = $8) THEN $8 ELSE openalex_id END
+						AND NOT EXISTS (SELECT 1 FROM works o WHERE o.lab_id = works.lab_id AND o.openalex_id = $8) THEN $8 ELSE openalex_id END,
+					alt_urls = CASE WHEN cardinality($10::text[]) > 0 THEN ARRAY(
+						SELECT u FROM (
+							SELECT u, row_number() OVER () AS ord
+							FROM unnest(works.alt_urls || $10::text[]) AS u
+							WHERE u <> works.url AND u <> ''
+						) t
+						GROUP BY u
+						ORDER BY min(ord)
+					) ELSE alt_urls END
 				WHERE id = $1`,
-				id, w.Kind, w.Title, w.Snippet, w.Site, w.Year, w.DOI, w.OpenAlexID, w.CitedBy)
+				id, w.Kind, w.Title, w.Snippet, w.Site, w.Year, w.DOI, w.OpenAlexID, w.CitedBy, altURLs)
 		}
 
 		if err != nil {
@@ -278,7 +295,7 @@ func (s *PostgresStore) Find(ctx context.Context, labID, runID string, w Work, f
 // it has come: its crawl's progress and its pages' review.
 func (s *PostgresStore) Works(ctx context.Context, labID string) ([]Work, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT w.id, w.url, w.kind, w.title, w.snippet, w.site, coalesce(w.year, 0), w.doi, w.openalex_id, w.cited_by,
+		SELECT w.id, w.url, w.alt_urls, w.rendered_retry, w.kind, w.title, w.snippet, w.site, coalesce(w.year, 0), w.doi, w.openalex_id, w.cited_by,
 		       coalesce(w.subtopic_id::text, ''), w.verdict, w.reason, w.by_user, coalesce(w.source_id::text, ''), w.references_done, w.citing_done,
 		       CASE
 		           WHEN w.source_id IS NULL THEN ''
@@ -322,10 +339,14 @@ func (s *PostgresStore) Works(ctx context.Context, labID string) ([]Work, error)
 			finds []byte
 		)
 
-		err := row.Scan(&w.ID, &w.URL, &w.Kind, &w.Title, &w.Snippet, &w.Site, &w.Year, &w.DOI, &w.OpenAlexID, &w.CitedBy,
+		err := row.Scan(&w.ID, &w.URL, &w.AltURLs, &w.RenderedRetry, &w.Kind, &w.Title, &w.Snippet, &w.Site, &w.Year, &w.DOI, &w.OpenAlexID, &w.CitedBy,
 			&w.SubtopicID, &w.Verdict, &w.Reason, &w.ByUser, &w.SourceID, &w.ReferencesDone, &w.CitingDone, &w.Read, &finds)
 		if err != nil {
 			return Work{}, err
+		}
+
+		if len(w.AltURLs) == 0 {
+			w.AltURLs = nil
 		}
 
 		return w, json.Unmarshal(finds, &w.Finds)
@@ -399,6 +420,68 @@ func (s *PostgresStore) SetVerdict(ctx context.Context, labID, workID, verdict, 
 
 func (s *PostgresStore) SetSource(ctx context.Context, workID, sourceID string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE works SET source_id = $2 WHERE id = $1`, workID, sourceID)
+	return err
+}
+
+func (s *PostgresStore) TryNextAltURL(ctx context.Context, workID string) (string, bool, error) {
+	var (
+		next     string
+		advanced bool
+	)
+
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var (
+			labID   string
+			curURL  string
+			altURLs []string
+		)
+
+		err := tx.QueryRow(ctx, `SELECT lab_id, url, alt_urls FROM works WHERE id = $1 FOR UPDATE`, workID).Scan(&labID, &curURL, &altURLs)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrWorkNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		for len(altURLs) > 0 {
+			cand := altURLs[0]
+			altURLs = altURLs[1:]
+
+			if cand == "" || cand == curURL || hostOf(cand) == "openalex.org" {
+				continue
+			}
+
+			var taken bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM works WHERE lab_id = $1 AND url = $2 AND id <> $3)`, labID, cand, workID).Scan(&taken); err != nil {
+				return err
+			}
+
+			if taken {
+				continue
+			}
+
+			if altURLs == nil {
+				altURLs = []string{}
+			}
+
+			if _, err := tx.Exec(ctx, `UPDATE works SET url = $2, alt_urls = $3, source_id = NULL, rendered_retry = false WHERE id = $1`, workID, cand, altURLs); err != nil {
+				return err
+			}
+
+			next, advanced = cand, true
+			return nil
+		}
+
+		_, err = tx.Exec(ctx, `UPDATE works SET alt_urls = '{}' WHERE id = $1`, workID)
+		return err
+	})
+
+	return next, advanced, err
+}
+
+func (s *PostgresStore) MarkRenderedRetry(ctx context.Context, workID string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE works SET rendered_retry = true WHERE id = $1`, workID)
 	return err
 }
 

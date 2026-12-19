@@ -15,6 +15,7 @@ type fakeResearch struct {
 	owner, lab string
 	request    string
 	ask        research.Ask
+	readOpts   research.ReadOptions
 	run        *research.Run
 	err        error
 }
@@ -48,8 +49,13 @@ func (f *fakeResearch) SetVerdict(_ context.Context, owner, lab, work, verdict, 
 }
 
 func (f *fakeResearch) ReadWork(_ context.Context, owner, lab, work string) (research.Work, error) {
-	f.owner, f.lab = owner, lab
+	f.owner, f.lab, f.readOpts = owner, lab, research.ReadOptions{}
 	return research.Work{ID: work, Verdict: research.VerdictKeep, SourceID: tid(5), ByUser: true}, f.err
+}
+
+func (f *fakeResearch) ReadNow(_ context.Context, owner, lab, work string, opts research.ReadOptions) (research.Work, error) {
+	f.owner, f.lab, f.readOpts = owner, lab, opts
+	return research.Work{ID: work, Verdict: research.VerdictKeep, SourceID: tid(5), ByUser: true, RenderedRetry: opts.Render}, f.err
 }
 
 func (f *fakeResearch) RenameSubtopic(_ context.Context, owner, lab, subtopic, name, focus string) (research.Subtopic, error) {
@@ -128,8 +134,16 @@ func TestResearchIsStartedAndMappedForTheOwner(t *testing.T) {
 		t.Errorf("verdict: %d %s", rec.Code, rec.Body)
 	}
 
-	if rec := serveResearch(f, http.MethodPost, "/api/labs/"+tid(7)+"/research/works/"+tid(12)+"/read", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"source_id":"`+tid(5)+`"`) {
-		t.Errorf("read: %d %s", rec.Code, rec.Body)
+	if rec := serveResearch(f, http.MethodPost, "/api/labs/"+tid(7)+"/research/works/"+tid(12)+"/read", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"source_id":"`+tid(5)+`"`) || f.readOpts.Render {
+		t.Errorf("read: %d %s %+v", rec.Code, rec.Body, f.readOpts)
+	}
+
+	if rec := serveResearch(f, http.MethodPost, "/api/labs/"+tid(7)+"/research/works/"+tid(12)+"/read", `{"render": true}`); rec.Code != http.StatusOK || !f.readOpts.Render || !strings.Contains(rec.Body.String(), `"rendered_retry":true`) {
+		t.Errorf("read with render: %d %s %+v", rec.Code, rec.Body, f.readOpts)
+	}
+
+	if rec := serveResearch(f, http.MethodPost, "/api/labs/"+tid(7)+"/research/works/"+tid(12)+"/read", `{"unknown": true}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("read with unknown field: %d", rec.Code)
 	}
 
 	if rec := serveResearch(f, http.MethodPut, "/api/labs/"+tid(7)+"/research/works/x", `{"verdict": "drop"}`); rec.Code != http.StatusNotFound {

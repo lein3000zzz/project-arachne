@@ -26,8 +26,10 @@ const (
 	// Reads started per run, refunded ones included, as a multiple of the
 	// read budget: a lab of refusing sites cannot read forever.
 	maxAttemptsFactor = 2
+	// Consecutive low-yield rounds required before declaring saturation.
+	stableRoundsToStop = 2
 	// A round with fewer new kept works than this share of all kept ones, or
-	// than minNewKept, has found what its channels can find.
+	// than minNewKept, counts as low-yield.
 	saturationShare = 0.05
 	minNewKept      = 2
 	// Judging batches the model answered with nothing, in a row, before a
@@ -145,6 +147,8 @@ func (r *session) research(ctx context.Context) (string, error) {
 		r.seed(ctx)
 	}
 
+	lowYieldRounds := 0
+
 	for n := 1; n <= rounds; n++ {
 		r.cur = &Round{N: n, Found: map[string]int{}}
 
@@ -182,6 +186,13 @@ func (r *session) research(ctx context.Context) (string, error) {
 			found += k
 		}
 
+		lowYield := n >= 2 && round.Kept < max(minNewKept, int(saturationShare*float64(kept)))
+		if lowYield {
+			lowYieldRounds++
+		} else {
+			lowYieldRounds = 0
+		}
+
 		switch {
 		case r.focus.Work != "":
 			return StopFollowed, nil
@@ -189,7 +200,7 @@ func (r *session) research(ctx context.Context) (string, error) {
 			return StopBudget, nil
 		case found == 0 && round.Judged == 0:
 			return StopSaturated, nil
-		case n >= 2 && round.Kept < max(minNewKept, int(saturationShare*float64(kept))):
+		case lowYieldRounds >= stableRoundsToStop:
 			return StopSaturated, nil
 		}
 	}
@@ -692,6 +703,7 @@ func (r *session) enrich(ctx context.Context, w Work) Work {
 
 	if w.SourceID != "" {
 		enriched.URL = w.URL
+		enriched.AltURLs = slices.DeleteFunc(enriched.AltURLs, func(u string) bool { return u == w.URL })
 	}
 
 	enriched.Verdict, enriched.SourceID = w.Verdict, w.SourceID
@@ -822,12 +834,37 @@ func (r *session) readKept(ctx context.Context) {
 		return
 	}
 
+	advancedAny := false
+	for _, w := range works {
+		if w.Verdict == VerdictKeep && w.SourceID != "" && unread(w.Read) && len(w.AltURLs) > 0 && r.mayRead(w) {
+			if r.advanceAltURL(ctx, w) {
+				advancedAny = true
+			}
+		}
+	}
+
+	if advancedAny {
+		if works, err = r.s.store.Works(ctx, r.lab.ID); err != nil {
+			r.failed("reading", "could not be read")
+			return
+		}
+	}
+
 	sites := sitesOf(works)
 	triedNow := map[string]bool{}
 
-	allowed := func(w Work) bool {
-		site := siteOf(w.URL)
+	type readCandidate struct {
+		work   Work
+		render bool
+	}
+
+	allowed := func(c readCandidate) bool {
+		site := siteOf(c.work.URL)
 		s := sites[site]
+
+		if c.render {
+			return r.sites[site] < maxReadsPerSite && !triedNow[site]
+		}
 
 		switch {
 		case s.ok > 0:
@@ -839,11 +876,18 @@ func (r *session) readKept(ctx context.Context) {
 		return true
 	}
 
-	queues := map[string][]Work{}
+	queues := map[string][]readCandidate{}
 
 	for _, w := range works {
-		if w.Verdict == VerdictKeep && w.SourceID == "" && readable(w) && r.mayRead(w) {
-			queues[w.SubtopicID] = append(queues[w.SubtopicID], w)
+		if w.Verdict != VerdictKeep || !readable(w) || !r.mayRead(w) {
+			continue
+		}
+
+		switch {
+		case w.SourceID == "":
+			queues[w.SubtopicID] = append(queues[w.SubtopicID], readCandidate{work: w})
+		case r.s.RetryRenderedEmpty && w.Kind == KindWeb && w.Read == ReadEmpty && !w.RenderedRetry:
+			queues[w.SubtopicID] = append(queues[w.SubtopicID], readCandidate{work: w, render: true})
 		}
 	}
 
@@ -855,8 +899,8 @@ func (r *session) readKept(ctx context.Context) {
 	order = append(order, "")
 
 	for _, id := range order {
-		slices.SortStableFunc(queues[id], func(a, b Work) int {
-			return cmp.Or(cmp.Compare(len(b.Finds), len(a.Finds)), cmp.Compare(a.ID, b.ID))
+		slices.SortStableFunc(queues[id], func(a, b readCandidate) int {
+			return cmp.Or(cmp.Compare(len(b.work.Finds), len(a.work.Finds)), cmp.Compare(a.work.ID, b.work.ID))
 		})
 	}
 
@@ -870,22 +914,22 @@ func (r *session) readKept(ctx context.Context) {
 
 			// A work skipped now stays in the lab's list: a later round may
 			// read it, once its site has proved readable.
-			q := slices.DeleteFunc(queues[id], func(w Work) bool { return !allowed(w) })
+			q := slices.DeleteFunc(queues[id], func(c readCandidate) bool { return !allowed(c) })
 
 			if len(q) == 0 {
 				queues[id] = q
 				continue
 			}
 
-			w := q[0]
+			c := q[0]
 			queues[id] = q[1:]
 			progress = true
 
-			if sites[siteOf(w.URL)].ok == 0 {
-				triedNow[siteOf(w.URL)] = true
+			if c.render || sites[siteOf(c.work.URL)].ok == 0 {
+				triedNow[siteOf(c.work.URL)] = true
 			}
 
-			if stop := r.readWork(ctx, w); stop {
+			if stop := r.readWork(ctx, c.work, c.render); stop {
 				return
 			}
 		}
@@ -893,8 +937,8 @@ func (r *session) readKept(ctx context.Context) {
 }
 
 // readWork adds the work as a lab source; stop says no more can be.
-func (r *session) readWork(ctx context.Context, w Work) (stop bool) {
-	src, err := r.s.labs.AddResearched(ctx, r.ownerID, r.lab.ID, labs.Researched{URL: w.URL, Reason: w.Reason})
+func (r *session) readWork(ctx context.Context, w Work, render bool) (stop bool) {
+	src, err := r.s.labs.AddResearched(ctx, r.ownerID, r.lab.ID, labs.Researched{URL: w.URL, Reason: w.Reason, Render: render})
 
 	switch {
 	case err == nil:
@@ -923,6 +967,12 @@ func (r *session) readWork(ctx context.Context, w Work) (stop bool) {
 
 	if err := r.s.store.SetSource(ctx, w.ID, src.ID); err != nil {
 		r.s.logger.Warnw("Failed to record a work read", "work", w.ID, "error", err)
+	}
+
+	if render {
+		if err := r.s.store.MarkRenderedRetry(context.WithoutCancel(ctx), w.ID); err != nil {
+			r.s.logger.Warnw("Failed to record rendered retry", "work", w.ID, "error", err)
+		}
 	}
 
 	r.read++
@@ -976,6 +1026,7 @@ func (r *session) waitForReads(ctx context.Context) {
 		case unread(w.Read):
 			r.read--
 			last.Unread++
+			r.advanceAltURL(ctx, w)
 		case w.Read == ReadCopy:
 			r.read--
 			last.Copies++
@@ -985,6 +1036,25 @@ func (r *session) waitForReads(ctx context.Context) {
 	if last.Unread > 0 || last.Copies > 0 {
 		r.save(ctx)
 	}
+}
+
+func (r *session) advanceAltURL(ctx context.Context, w Work) bool {
+	if w.Verdict != VerdictKeep || len(w.AltURLs) == 0 {
+		return false
+	}
+
+	next, ok, err := r.s.store.TryNextAltURL(context.WithoutCancel(ctx), w.ID)
+	if err != nil {
+		r.s.logger.Warnw("Failed to advance fallback URL", "work", w.ID, "error", err)
+		return false
+	}
+
+	if ok {
+		r.byURL[next] = w.ID
+		r.urlOf[w.ID] = next
+	}
+
+	return ok
 }
 
 type siteRecord struct {

@@ -86,6 +86,7 @@ const (
 type Researched struct {
 	URL    string
 	Reason string
+	Render bool
 }
 
 type SourceRequest struct {
@@ -203,11 +204,27 @@ func (s *Service) Rename(ctx context.Context, ownerID, labID, name, topic string
 }
 
 // AddResearched adds a work research chose as a source of one page and
-// starts crawling it.
+// starts crawling it. When Render is true and the URL is already a source, it
+// submits a fresh rendered crawl of that source instead of returning ErrSourceExists.
 func (s *Service) AddResearched(ctx context.Context, ownerID, labID string, r Researched) (Source, error) {
 	existing, err := s.store.Sources(ctx, ownerID, labID)
 	if err != nil {
 		return Source{}, err
+	}
+
+	if r.Render {
+		if s.runs == nil {
+			return Source{}, ErrCrawlingDisabled
+		}
+
+		if prep, err := s.runs.Prepare(runRequest(Source{URL: r.URL, Scope: ScopePage})); err == nil {
+			for _, src := range existing {
+				if src.URL == prep.URL {
+					_, err = s.submitWithRender(ctx, ownerID, src, true)
+					return src, err
+				}
+			}
+		}
 	}
 
 	prepared, err := s.prepare([]SourceRequest{{URL: r.URL, Scope: ScopePage}}, existing)
@@ -223,7 +240,7 @@ func (s *Service) AddResearched(ctx context.Context, ownerID, labID string, r Re
 		return Source{}, err
 	}
 
-	_, err = s.submit(ctx, ownerID, added)
+	_, err = s.submitWithRender(ctx, ownerID, added, r.Render)
 
 	return added, err
 }
@@ -536,7 +553,14 @@ func (s *Service) addAll(ctx context.Context, ownerID, labID string, sources []S
 }
 
 func (s *Service) submit(ctx context.Context, ownerID string, src Source) (runs.Run, error) {
-	return s.runs.Submit(ctx, runRequest(src), runs.Origin{UserID: ownerID, SourceID: src.ID})
+	return s.submitWithRender(ctx, ownerID, src, false)
+}
+
+func (s *Service) submitWithRender(ctx context.Context, ownerID string, src Source, render bool) (runs.Run, error) {
+	req := runRequest(src)
+	req.Render = render
+
+	return s.runs.Submit(ctx, req, runs.Origin{UserID: ownerID, SourceID: src.ID})
 }
 
 // runRequest is the crawl a source asks for. A page source is one page: no
