@@ -179,6 +179,7 @@ services:
 
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
+    profiles: [observability]
     env_file:
       - deployments/kafka/kafkaui.env
     ports:
@@ -189,6 +190,7 @@ services:
 
   jaeger:
     image: jaegertracing/jaeger:latest
+    profiles: [observability]
     ports:
       - "${JAEGER_UI_PORT:-16686}:16686"
       - "${JAEGER_OTLP_GRPC_PORT:-4317}:4317"
