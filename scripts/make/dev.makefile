@@ -9,8 +9,10 @@ space := $(subst ,, )
 
 COMPOSE      ?= docker compose
 COMPOSE_HOST := $(COMPOSE) -f docker-compose.yml -f deployments/compose.host.yml
+COMPOSE_LITE := $(COMPOSE) -f docker-compose.lite.yml
 GO           ?= go
 ENV_FILE     ?= main.env
+LITE_ENV_FILE ?= lite.env
 EMBEDDERS    := ollama vllm
 # Every optional profile, so down and reset stop whatever a previous run started.
 ALL_PROFILES := ollama,vllm,llama-embed,reranker,documents,observability,tools
@@ -126,10 +128,11 @@ BOOTSTRAP := ENV_FILE=$(ENV_FILE) COMPOSE="$(COMPOSE)" \
 	OPENALEX_API_KEY="$(OPENALEX_API_KEY)" \
 	scripts/vault-bootstrap.sh
 
-.PHONY: help up dev run crawl search eval rank reembed mcp smoke user password token down reset restart logs ps env vault-bootstrap models stop-other-embedders build test test-integration vet tidy
+.PHONY: help up up-lite dev run crawl search eval rank reembed mcp smoke user password token down down-lite reset restart logs ps env vault-bootstrap models stop-other-embedders build test test-integration vet tidy
 
 help:
 	@echo "make up        full stack in docker (crawler included)"
+	@echo "make up-lite   single-node lite stack (no Kafka, Vault, or Jaeger)"
 	@echo "make dev       infra only, addressed for a host-run crawler"
 	@echo "make run       go run the crawler on the host (after make dev)"
 	@echo "make crawl URL=https://example.com/ [DEPTH=2] [LINKS=25] [SCOPE=https://example.com/docs/]"
@@ -145,6 +148,7 @@ help:
 	@echo "make logs      follow crawler logs"
 	@echo "make ps        service status"
 	@echo "make down      stop containers, keep data"
+	@echo "make down-lite stop lite stack containers, keep data"
 	@echo "make reset     stop, delete volumes, bind mounts and $(ENV_FILE)"
 	@echo ""
 	@echo "make reembed  after embedding.model changes: rebuild the index from stored chunks (ARGS=-list, -dry-run, -drop ...)"
@@ -203,6 +207,16 @@ endif
 	$(COMPOSE) up -d --build crawler search ranker
 	@echo ""
 	@echo "stack is up. follow it with: make logs; search at http://localhost:8090/search?q=..."
+
+up-lite:
+	@if [ ! -f "$(LITE_ENV_FILE)" ]; then \
+		cp configs/lite.env.example "$(LITE_ENV_FILE)"; \
+		echo "created $(LITE_ENV_FILE) from configs/lite.env.example"; \
+	fi
+	COMPOSE_PROFILES=$(DOCUMENTS_PROFILE) $(COMPOSE_LITE) --env-file "$(LITE_ENV_FILE)" up -d --wait postgres redis milvus searxng $(DOCUMENTS_SERVICE)
+	COMPOSE_PROFILES=$(DOCUMENTS_PROFILE) $(COMPOSE_LITE) --env-file "$(LITE_ENV_FILE)" up -d --build arachne-lite
+	@echo ""
+	@echo "lite stack is up. search at http://localhost:$${SEARCH_PORT:-8090}"
 
 dev: env
 	@$(COMPOSE) stop crawler 2>/dev/null || true
@@ -304,6 +318,9 @@ ps:
 # Every profile, so an embedder left over from a switch is stopped too.
 down:
 	COMPOSE_PROFILES=$(ALL_PROFILES) $(COMPOSE) down
+
+down-lite:
+	COMPOSE_PROFILES=documents $(COMPOSE_LITE) down
 
 reset:
 	COMPOSE_PROFILES=$(ALL_PROFILES) $(COMPOSE) down -v --remove-orphans

@@ -1,0 +1,169 @@
+# Single-node lite deployment: search + crawler in one binary (arachne-lite)
+# with env/file secrets and in-process queues (no Kafka, Vault, or Jaeger).
+services:
+  arachne-lite:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM golang:1.26-alpine AS builder
+        WORKDIR /app
+        COPY go.mod go.sum ./
+        RUN go mod download
+        COPY . .
+        RUN go build -o arachne-lite ./cmd/arachne-lite \
+            && go build -o user ./cmd/user \
+            && go build -o rank ./cmd/rank
+
+        FROM alpine:latest
+        RUN apk --no-cache add \
+            ca-certificates \
+            chromium \
+            nss \
+            freetype \
+            harfbuzz \
+            ttf-freefont \
+            font-noto-emoji
+        WORKDIR /root/
+        COPY --from=builder /app/arachne-lite /app/user /app/rank ./
+        COPY --from=builder /app/configs ./configs
+        CMD ["./arachne-lite"]
+    env_file:
+      - path: ${LITE_ENV_FILE:-lite.env}
+        required: false
+    environment:
+      APP_ENV: prod
+      SECRETS_BACKEND: env
+      GOMEMLIMIT: ${LITE_GOMEMLIMIT:-3200MiB}
+    volumes:
+      - ./output/screenshots:/app/output/screenshots
+      - ./deployments/opt/rod/cache:/root/.cache/rod
+      - ./configs:/root/configs:ro
+    ports:
+      - "${SEARCH_PORT:-8090}:8090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: ${LITE_MEM_LIMIT:-4g}
+    stop_grace_period: 40s
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      milvus:
+        condition: service_healthy
+      searxng:
+        condition: service_healthy
+      tika:
+        condition: service_healthy
+        required: false
+
+  postgres:
+    image: postgres:18-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+    environment:
+      POSTGRES_USER: arachne
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-arachne-postgres}
+      POSTGRES_DB: arachne
+    volumes:
+      - ./deployments/opt/postgres:/var/lib/postgresql
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arachne -d arachne"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --requirepass "$$REDIS_PASSWORD"
+        else
+          exec redis-server
+        fi
+    env_file:
+      - path: ${LITE_ENV_FILE:-lite.env}
+        required: false
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          if [ -n "$$REDIS_PASSWORD" ]; then
+            redis-cli -a "$$REDIS_PASSWORD" ping | grep PONG
+          else
+            redis-cli ping | grep PONG
+          fi
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  milvus:
+    image: milvusdb/milvus:v2.6.24
+    restart: unless-stopped
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+      DEPLOY_MODE: STANDALONE
+    volumes:
+      - ./deployments/opt/milvus:/var/lib/milvus
+      - ./deployments/milvus/embedEtcd.yaml:/milvus/configs/embedEtcd.yaml:ro
+      - ./deployments/milvus/user.yaml:/milvus/configs/user.yaml:ro
+    ports:
+      - "${MILVUS_PORT:-19530}:19530"
+      - "${MILVUS_METRICS_PORT:-9091}:9091"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 10s
+      start_period: 90s
+      timeout: 20s
+      retries: 5
+
+  searxng:
+    image: searxng/searxng@sha256:c4e8448495ef3b0175eb6c97a19c1ac7cc0a5c907d581ab3877f3cb430e81b86
+    entrypoint: ["sh", "-c", "export SEARXNG_SECRET=$$(head -c 32 /dev/urandom | base64 | tr -dc a-zA-Z0-9); exec /usr/local/searxng/entrypoint.sh"]
+    environment:
+      FORCE_OWNERSHIP: "false"
+    volumes:
+      - ./deployments/searxng:/etc/searxng:ro
+    ports:
+      - "127.0.0.1:${SEARXNG_PORT:-8888}:8080"
+    mem_limit: 512m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  tika:
+    build:
+      context: deployments/tika
+    profiles: [documents]
+    mem_limit: 1536m
+    cpus: ${DOCUMENTS_CPUS:-2}
+    environment:
+      OMP_THREAD_LIMIT: "1"
+    ports:
+      - "127.0.0.1:${TIKA_PORT:-9998}:9998"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:9998/tika >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
