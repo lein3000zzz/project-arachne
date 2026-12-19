@@ -33,6 +33,17 @@ func (f *fakeFacts) Ledger(_ context.Context, owner, lab string) (facts.Ledger, 
 	return facts.Ledger{Facts: []facts.LabFact{{Claim: "Henn measures state capacity.", Quote: "I use distance."}}, Pages: 3}, f.err
 }
 
+func (f *fakeFacts) EvidenceGraph(_ context.Context, owner, lab string) (facts.EvidenceGraph, error) {
+	f.owner, f.lab = owner, lab
+	return facts.EvidenceGraph{
+		Claims:  []facts.GraphClaim{{ID: "c1", Claim: "Henn measures state capacity.", Agree: 1, Pages: 1, SingleSource: true}},
+		Sources: []facts.GraphSource{{URL: "https://a.dev/", Title: "A", Host: "a.dev", Cluster: 0, ClusterSize: 1, FactCount: 1}},
+		Edges:   []facts.GraphEdge{{From: "https://a.dev/", To: "c1", Kind: facts.EdgeSupports}},
+		Stats:   facts.GraphStats{Claims: 1, Sources: 1, SupportEdges: 1, SingleSource: 1},
+		Pages:   3,
+	}, f.err
+}
+
 func TestALabsLedgerIsItsOwners(t *testing.T) {
 	get := func(services Services, path string) *httptest.ResponseRecorder {
 		services.Labs = &fakeLabs{}
@@ -121,5 +132,29 @@ func TestALabSaysWhatChangedSinceItWasLastLookedAt(t *testing.T) {
 
 	if rec := get("/api/labs/" + tid(7) + "/facts/changes?since=yesterday"); rec.Code != http.StatusBadRequest {
 		t.Errorf("a since that is no time: %d", rec.Code)
+	}
+}
+
+func TestALabsEvidenceGraphIsItsOwners(t *testing.T) {
+	get := func(services Services, path string) *httptest.ResponseRecorder {
+		services.Labs = &fakeLabs{}
+		return do(newTestHandler(services, testConfig()), signedIn(httptest.NewRequest(http.MethodGet, path, nil)))
+	}
+
+	f := &fakeFacts{}
+	rec := get(Services{Facts: f}, "/api/labs/"+tid(7)+"/evidence-graph")
+	if rec.Code != http.StatusOK || f.owner != testUser.ID || f.lab != tid(7) ||
+		!strings.Contains(rec.Body.String(), `"claim":"Henn measures state capacity."`) ||
+		!strings.Contains(rec.Body.String(), `"support_edges":1`) {
+		t.Errorf("%d %s %+v", rec.Code, rec.Body, f)
+	}
+
+	f.err = labs.ErrNotFound
+	if rec := get(Services{Facts: f}, "/api/labs/"+tid(7)+"/evidence-graph"); rec.Code != http.StatusNotFound {
+		t.Errorf("not the user's: %d", rec.Code)
+	}
+
+	if rec := get(Services{}, "/api/labs/"+tid(7)+"/evidence-graph"); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("no facts service: %d", rec.Code)
 	}
 }

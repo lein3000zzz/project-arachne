@@ -65,13 +65,18 @@ func (s *PostgresStore) Ledger(ctx context.Context, ownerID, labID string) (Ledg
 }
 
 func (s *PostgresStore) ledger(ctx context.Context, ownerID, labID string, limit int) (Ledger, error) {
+	l, _, err := s.ledgerWithTexts(ctx, ownerID, labID, limit)
+	return l, err
+}
+
+func (s *PostgresStore) ledgerWithTexts(ctx context.Context, ownerID, labID string, limit int) (Ledger, texts, error) {
 	var exists bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM labs WHERE id = $1 AND owner_id = $2)`, labID, ownerID).Scan(&exists); err != nil {
-		return Ledger{}, err
+		return Ledger{}, texts{}, err
 	}
 
 	if !exists {
-		return Ledger{}, labs.ErrNotFound
+		return Ledger{}, texts{}, labs.ErrNotFound
 	}
 
 	const labPages = `
@@ -87,7 +92,7 @@ func (s *PostgresStore) ledger(ctx context.Context, ownerID, labID string, limit
 		ORDER BY f.stale_at IS NOT NULL, f.url, f.ordinal, f.id
 		LIMIT $2`, labID, limit)
 	if err != nil {
-		return Ledger{}, err
+		return Ledger{}, texts{}, err
 	}
 
 	l := Ledger{}
@@ -99,11 +104,12 @@ func (s *PostgresStore) ledger(ctx context.Context, ownerID, labID string, limit
 		return f, err
 	})
 	if err != nil {
-		return Ledger{}, err
+		return Ledger{}, texts{}, err
 	}
 
-	if err := s.relateLedger(ctx, &l); err != nil {
-		return Ledger{}, err
+	t, err := s.relateLedger(ctx, &l)
+	if err != nil {
+		return Ledger{}, texts{}, err
 	}
 
 	var seconds *float64
@@ -121,14 +127,14 @@ func (s *PostgresStore) ledger(ctx context.Context, ownerID, labID string, limit
 			(SELECT count(*) FROM fact_skips k JOIN kept USING (url) JOIN page_reviews r ON r.url = k.url AND r.content_hash = k.review_hash)`,
 		labID).Scan(&l.Pages, &l.Digested, &l.Chunks, &l.Rejected, &seconds, &l.Waiting)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return Ledger{}, err
+		return Ledger{}, texts{}, err
 	}
 
 	if seconds != nil {
 		l.Seconds = *seconds
 	}
 
-	return l, nil
+	return l, t, nil
 }
 
 type factLink struct {
@@ -138,7 +144,7 @@ type factLink struct {
 
 // relateLedger groups the live facts that say the same and marks those
 // something contradicts, from the pairs compared.
-func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
+func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) (texts, error) {
 	var ids []string
 	for _, f := range l.Facts {
 		if !f.Stale {
@@ -148,7 +154,7 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 
 	rows, err := s.pool.Query(ctx, `SELECT a, b, relation FROM fact_links WHERE relation <> 'different' AND a = ANY($1) AND b = ANY($1)`, ids)
 	if err != nil {
-		return err
+		return texts{}, err
 	}
 	defer rows.Close()
 
@@ -156,14 +162,14 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 	for rows.Next() {
 		var lk factLink
 		if err := rows.Scan(&lk.a, &lk.b, &lk.relation); err != nil {
-			return err
+			return texts{}, err
 		}
 
 		links = append(links, lk)
 	}
 
 	if err := rows.Err(); err != nil {
-		return err
+		return texts{}, err
 	}
 
 	var all []string
@@ -175,12 +181,12 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 
 	t, err := s.textsOf(ctx, all)
 	if err != nil {
-		return err
+		return texts{}, err
 	}
 
 	applyLedgerLinks(l, links, t)
 
-	return nil
+	return t, nil
 }
 
 func applyLedgerLinks(l *Ledger, links []factLink, t texts) {

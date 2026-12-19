@@ -12,6 +12,7 @@ type FactService interface {
 	Ledger(ctx context.Context, ownerID, labID string) (facts.Ledger, error)
 	Find(ctx context.Context, ownerID, labID string, q facts.FactQuery) (facts.Found, error)
 	Changes(ctx context.Context, ownerID, labID string, since time.Time) (facts.Changes, error)
+	EvidenceGraph(ctx context.Context, ownerID, labID string) (facts.EvidenceGraph, error)
 }
 
 type factsHandler struct {
@@ -49,5 +50,17 @@ func (h *factsHandler) changes(w http.ResponseWriter, r *http.Request) {
 	h.labs.withLab(w, r, func(ctx context.Context, owner, lab string) (int, any, error) {
 		c, err := h.service.Changes(ctx, owner, lab, since)
 		return http.StatusOK, c, err
+	})
+}
+
+func (h *factsHandler) evidenceGraph(w http.ResponseWriter, r *http.Request) {
+	if h.service == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "facts are not kept on this server"})
+		return
+	}
+
+	h.labs.withLab(w, r, func(ctx context.Context, owner, lab string) (int, any, error) {
+		g, err := h.service.EvidenceGraph(ctx, owner, lab)
+		return http.StatusOK, g, err
 	})
 }
