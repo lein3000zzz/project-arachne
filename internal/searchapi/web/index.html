@@ -223,8 +223,10 @@ api("/api/base").then((b) => {
     return;
   }
   const more = [b.waiting ? `${plural(b.waiting, "page")} waiting to be indexed` : null, b.crawling ? `${plural(b.crawling, "crawl")} running` : null].filter(Boolean);
-  $("baseStats").replaceChildren(`Searches ${plural(b.pages, "page")} from ${plural(b.sites, "site")}, and your labs.`,
-    more.length ? el("span", { class: "more" }, more.join(" · ")) : null);
+  $("baseStats").replaceChildren(...[
+    `Searches ${plural(b.pages, "page")} from ${plural(b.sites, "site")}, and your labs.`,
+    more.length ? el("span", { class: "more" }, more.join(" · ")) : null,
+  ].filter(Boolean));
 }).catch(() => {});
 
 // ---- labs: ticks under the search box, cards in Labs ----

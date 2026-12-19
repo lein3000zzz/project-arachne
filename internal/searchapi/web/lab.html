@@ -512,8 +512,10 @@ async function loadFacts() {
     stale ? `${stale} no longer on their page` : null,
     ledger.rejected ? `${ledger.rejected} offered by the model were not borne out by their sentences and left out` : null,
   ].filter(Boolean);
-  $("factsSummary").replaceChildren(el("span", {}, said.filter(Boolean).join(" · ") + "."),
-    how.length ? el("span", { class: "facts-how" }, how.join(" · ") + ".") : null);
+  $("factsSummary").replaceChildren(...[
+    el("span", {}, said.filter(Boolean).join(" · ") + "."),
+    how.length ? el("span", { class: "facts-how" }, how.join(" · ") + ".") : null,
+  ].filter(Boolean));
 
   // Digesting takes minutes a page: the list catches up while it is looked at.
   if (digesting && current === "facts") factsPolling = setTimeout(loadFacts, 15000);
