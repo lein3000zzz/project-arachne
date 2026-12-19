@@ -84,6 +84,9 @@ type Services struct {
 	Turns           Turns
 	Usage           UsageService
 	Diagnostics     DiagnosticsService
+	Brain           BrainService
+	TopicAgent      TopicAgentService
+	Atlas           AtlasService
 }
 
 func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.Handler {
@@ -220,6 +223,52 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/labs/{id}/compare", signIn.api(harnessAPI.compare))
 	mux.Handle("POST /api/labs/{id}/decompose", signIn.api(harnessAPI.decompose))
 
+	brainAPI := &brainHandler{
+		logger:         logger,
+		service:        services.Brain,
+		answerer:       services.Answerer,
+		harness:        harnessAnswer,
+		searcher:       searcher,
+		turns:          services.Turns,
+		requestTimeout: cfg.RequestTimeout,
+		answerTimeout:  cfg.AnswerTimeout,
+		defaultLimit:   cfg.DefaultLimit,
+		maxLimit:       cfg.MaxLimit,
+	}
+	mux.Handle("GET /api/brain/topics", signIn.api(brainAPI.topics))
+	mux.Handle("POST /api/brain/scope/preview", signIn.api(brainAPI.previewScope))
+	mux.Handle("POST /api/brain/ask", signIn.api(brainAPI.ask))
+	mux.Handle("POST /api/brain/search", signIn.api(brainAPI.search))
+	mux.Handle("POST /api/brain/topics/{id}/pages", signIn.api(brainAPI.tagPage))
+	mux.Handle("DELETE /api/brain/topics/{id}/pages", signIn.api(brainAPI.untagPage))
+
+	topicAgentAPI := &topicAgentHandler{
+		logger:         logger,
+		service:        services.TopicAgent,
+		labs:           labsAPI,
+		refreshTimeout: cfg.AnswerTimeout,
+	}
+	mux.Handle("GET /api/intents", signIn.api(topicAgentAPI.intents))
+	mux.Handle("GET /api/topics/{id}/entry", signIn.api(topicAgentAPI.getEntry))
+	mux.Handle("POST /api/topics/{id}/entry/refresh", signIn.api(topicAgentAPI.refreshEntry))
+	mux.Handle("PUT /api/topics/{id}/intent", signIn.api(topicAgentAPI.setIntent))
+	mux.Handle("GET /api/topics/{id}/suggestions", signIn.api(topicAgentAPI.suggestions))
+	mux.Handle("POST /api/topics/{id}/agent", signIn.api(topicAgentAPI.dispatch))
+	mux.Handle("GET /api/topics/{id}/agent/missions", signIn.api(topicAgentAPI.listMissions))
+	mux.Handle("GET /api/briefings", signIn.api(topicAgentAPI.listBriefings))
+	mux.Handle("POST /api/briefings/{id}/status", signIn.api(topicAgentAPI.setBriefingStatus))
+	mux.Handle("POST /api/briefings/scan", signIn.api(topicAgentAPI.scanBriefings))
+
+	atlasAPI := &atlasInteropHandler{
+		logger:   logger,
+		atlas:    services.Atlas,
+		importer: services.Labs,
+	}
+	mux.Handle("GET /api/atlas/graph", signIn.api(atlasAPI.atlasGraph))
+	mux.Handle("GET /api/export/obsidian", signIn.api(atlasAPI.exportObsidian))
+	mux.Handle("GET /api/export/zotero", signIn.api(atlasAPI.exportZotero))
+	mux.Handle("POST /api/topics/{id}/import/zotero", signIn.api(atlasAPI.importZotero))
+
 	artifactsAPI := &artifactsHandler{logger: logger, service: services.Artifacts, recent: recent, draftTimeout: cfg.AnswerTimeout}
 	mux.Handle("POST /api/labs/{id}/artifacts/outline", signIn.api(artifactsAPI.draft))
 	mux.Handle("POST /api/labs/{id}/artifacts", signIn.api(artifactsAPI.build))
@@ -260,6 +309,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 		mux.Handle(mcpPath, newMCPHandler(signIn, &mcpTools{
 			logger: logger, cfg: cfg, searcher: searcher, answers: answers, labs: labsAPI, research: researchAPI, artifacts: artifactsAPI,
 			counter: counterAPI, hypotheses: hypothesesAPI, matrices: matricesAPI, protocol: protocolAPI, diagnostics: diagnosticsAPI, harness: harnessAPI,
+			brain: brainAPI, topicAgent: topicAgentAPI, atlas: atlasAPI,
 			history: services.History, facts: services.Facts, usage: services.Usage,
 		}))
 	}
@@ -310,6 +360,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 
 	mux.Handle("GET /{$}", signIn.page(serveIndex))
 	mux.Handle("GET /labs/{id}", signIn.page(serveLab))
+	mux.Handle("GET /topics/{id}", signIn.page(serveLab))
 	mux.Handle("GET /labs/{id}/artifacts/{artifact}", signIn.page(serveArtifact))
 	mux.HandleFunc("GET /favicon.svg", serveFavicon)
 	mux.HandleFunc("GET /api/ui", func(w http.ResponseWriter, _ *http.Request) {
