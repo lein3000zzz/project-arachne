@@ -70,6 +70,21 @@ func (s *PostgresStore) PageFacts(ctx context.Context, urls, among []string) ([]
 
 	for i := range list {
 		list[i].Agree = t.independent(stating[i])
+		var langs []string
+		for j, st := range stating[i] {
+			lang := detectLang(st.quote)
+			if lang == "" && j == 0 {
+				lang = factLang(list[i])
+			}
+			if lang != "" && !slices.Contains(langs, lang) {
+				langs = append(langs, lang)
+			}
+		}
+		slices.Sort(langs)
+		if len(langs) > 0 {
+			list[i].Languages = langs
+		}
+		list[i].CrossLanguage = list[i].Agree > 1 && len(langs) >= 2
 	}
 
 	return list, nil

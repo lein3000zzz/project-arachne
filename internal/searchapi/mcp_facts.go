@@ -15,7 +15,7 @@ import (
 type findFactsInput struct {
 	Lab   string `json:"lab" jsonschema:"the lab's id, from list_labs"`
 	Query string `json:"query,omitempty" jsonschema:"what the facts are to be about, a question or a statement, in any language the lab's pages use or another; none lists them all"`
-	Only  string `json:"only,omitempty" jsonschema:"agreed: stated by two independent texts or more; contested: something in the lab contradicts it; copied: one text on several pages"`
+	Only  string `json:"only,omitempty" jsonschema:"agreed: stated by two independent texts or more; contested: something in the lab contradicts it; copied: one text on several pages; cross_language: corroborated by independent texts in two or more languages"`
 	Limit int    `json:"limit,omitempty" jsonschema:"how many, 15 by default, 50 at most"`
 }
 
@@ -25,9 +25,9 @@ func (t *mcpTools) findFacts(ctx context.Context, user auth.User, _ *mcp.CallToo
 	}
 
 	switch in.Only {
-	case "", facts.OnlyAgreed, facts.OnlyContested, facts.OnlyCopied:
+	case "", facts.OnlyAgreed, facts.OnlyContested, facts.OnlyCopied, facts.OnlyCrossLang:
 	default:
-		return "", fmt.Errorf("only is one of %s, %s or %s", facts.OnlyAgreed, facts.OnlyContested, facts.OnlyCopied)
+		return "", fmt.Errorf("only is one of %s, %s, %s or %s", facts.OnlyAgreed, facts.OnlyContested, facts.OnlyCopied, facts.OnlyCrossLang)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, labsTimeout)
@@ -93,13 +93,26 @@ func factsText(found facts.Found, in findFactsInput) string {
 	for i, g := range found.Groups {
 		fmt.Fprintf(&b, "\n%d. %s", i+1, g.Facts[0].Claim)
 
+		var notes []string
 		switch pages := g.Pages(); {
 		case g.Agree > 1 && pages > g.Agree:
-			fmt.Fprintf(&b, " (%d texts agree, on %d pages)", g.Agree, pages)
+			notes = append(notes, fmt.Sprintf("%d texts agree, on %d pages", g.Agree, pages))
 		case g.Agree > 1:
-			fmt.Fprintf(&b, " (%d texts agree)", g.Agree)
+			notes = append(notes, fmt.Sprintf("%d texts agree", g.Agree))
 		case pages > 1:
-			fmt.Fprintf(&b, " (one text, on %d pages)", pages)
+			notes = append(notes, fmt.Sprintf("one text, on %d pages", pages))
+		}
+
+		if g.CrossLanguage {
+			if len(g.Languages) > 0 {
+				notes = append(notes, "cross-language: "+strings.Join(g.Languages, "+"))
+			} else {
+				notes = append(notes, "cross-language")
+			}
+		}
+
+		if len(notes) > 0 {
+			fmt.Fprintf(&b, " (%s)", strings.Join(notes, ", "))
 		}
 
 		b.WriteString("\n")
