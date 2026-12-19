@@ -13,7 +13,7 @@ GO           ?= go
 ENV_FILE     ?= main.env
 EMBEDDERS    := ollama vllm
 # Every optional profile, so down and reset stop whatever a previous run started.
-ALL_PROFILES := ollama,vllm,reranker,documents,observability,tools
+ALL_PROFILES := ollama,vllm,llama-embed,reranker,documents,observability,tools
 # Opt-in tracing and Kafka UI (OBSERVABILITY=1); off by default to keep single-node
 # deployments lean. Tracing exports asynchronously when Jaeger is absent.
 OBSERVABILITY ?= 0

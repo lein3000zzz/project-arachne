@@ -153,7 +153,7 @@ func (c *openAIClient) attempt(ctx context.Context, payload []byte, onDelta func
 	if httpResp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(httpResp.Body, errorBodyLimit))
 		return Response{}, false, retryableStatus(httpResp.StatusCode),
-			fmt.Errorf("%w: HTTP %d: %s", ErrRequest, httpResp.StatusCode, truncate(body))
+			statusError(httpResp.StatusCode, truncate(body))
 	}
 
 	var (

@@ -89,6 +89,15 @@ func (s *Service) run(id, ownerID string, lab labs.Detail, request string, budge
 		stopped = StopTime
 	case errors.Is(err, llm.ErrNoModel):
 		status, errText = StatusFailed, llm.ErrNoModel.Error()
+	case errors.Is(err, llm.ErrQuota):
+		status, errText = StatusFailed, "the chat provider rejected the request: out of credits or quota (or lower max_tokens)"
+		s.logger.Warnw("Research failed", "run", id, "error", err)
+	case errors.Is(err, llm.ErrRateLimit):
+		status, errText = StatusFailed, "the chat provider rate-limited the request: try again shortly"
+		s.logger.Warnw("Research failed", "run", id, "error", err)
+	case errors.Is(err, llm.ErrAuth):
+		status, errText = StatusFailed, "the chat provider rejected the API key"
+		s.logger.Warnw("Research failed", "run", id, "error", err)
 	case errors.Is(err, llm.ErrRequest):
 		status, errText = StatusFailed, "the chat model failed the request - unreachable, a wrong model name or a bad key: the server log says which"
 		s.logger.Warnw("Research failed", "run", id, "error", err)
