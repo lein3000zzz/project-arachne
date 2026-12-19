@@ -49,6 +49,7 @@ type Lab struct {
 	WatchHours  int        `json:"watch_hours"`
 	WatchLastAt *time.Time `json:"watch_last_at,omitempty"`
 	WatchNextAt *time.Time `json:"watch_next_at,omitempty"`
+	Protocol    Protocol   `json:"protocol,omitzero"`
 }
 
 type DueWatch struct {
