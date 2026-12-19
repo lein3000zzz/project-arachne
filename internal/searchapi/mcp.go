@@ -34,6 +34,7 @@ Use find_counter_evidence to test a claim against web criticism and caveats, and
 Use report_proposals to review update suggestions when a report's cited sources have changed, and set_lab_watch to keep a lab's sources refreshed on a schedule.
 Use evidence_graph to inspect a lab's contradictions, copy clusters, echo chambers, and zombie claims, and create_hypothesis/evaluate_hypothesis to test hypotheses against the fact ledger.
 Use build_matrix and read_matrix to build and export quote-anchored evidence tables across a lab's sources in Markdown, CSV, or LaTeX.
+Use usage_stats to inspect server LLM call/token usage and budget limits (globally or per lab), or to pause/resume background LLM loops live.
 You steer, you never write what a lab knows: add sources by URL, ask, research, request reports. Long work (crawling sources, research, reports, matrices) runs in the background: check on it with get_lab, read_map, read_report or read_matrix.`
 
 // mcpTools are the same services as the pages, as tools for agents that sign
@@ -52,6 +53,7 @@ type mcpTools struct {
 	matrices   *matricesHandler
 	history    HistoryService
 	facts      FactService
+	usage      UsageService
 }
 
 // Stateless: every call stands alone, so nothing is kept between calls and
@@ -216,6 +218,9 @@ func (t *mcpTools) register(s *mcp.Server) {
 	addTextTool(s, &mcp.Tool{Name: "read_matrix", Annotations: readOnly("Read an evidence matrix"),
 		Description: "Read a quote-anchored evidence matrix as Markdown (default, with quote anchors), CSV, or LaTeX. While it is building, reports its status."},
 		t.readMatrix)
+	addTextTool(s, &mcp.Tool{Name: "usage_stats", Annotations: changes("Show LLM usage and toggle background pause", false),
+		Description: "Inspect server LLM call counts, prompt/completion/cached tokens, rolling budget limits, and background pause status (globally or for one lab). Optionally set pause_background to pause or resume background LLM loops (digest, relate) live."},
+		t.usageStats)
 }
 
 // progressOf reports how a long call is going when the agent asked to hear.

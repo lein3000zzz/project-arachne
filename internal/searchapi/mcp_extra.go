@@ -13,6 +13,7 @@ import (
 	"web-crawler/internal/auth"
 	"web-crawler/internal/history"
 	"web-crawler/internal/labs"
+	"web-crawler/internal/llm"
 	"web-crawler/internal/weblookup"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -587,4 +588,161 @@ func (t *mcpTools) setLabWatch(ctx context.Context, user auth.User, _ *mcp.CallT
 	}
 
 	return setLabWatchOutput{Lab: id, WatchEveryHours: in.EveryHours}, nil
+}
+
+// ---- usage_stats ----
+
+type usageStatsInput struct {
+	Lab             string `json:"lab,omitempty" jsonschema:"optional lab id, from list_labs, to inspect usage scoped to that lab"`
+	PauseBackground *bool  `json:"pause_background,omitempty" jsonschema:"optional: set true to pause background LLM loops (digest, relate) or false to resume them before returning current usage"`
+}
+
+func (t *mcpTools) usageStats(ctx context.Context, user auth.User, _ *mcp.CallToolRequest, in usageStatsInput) (string, error) {
+	if t.usage == nil {
+		return "", errors.New("usage tracking is not available on this server")
+	}
+
+	var (
+		labID   string
+		labName string
+	)
+
+	if raw := strings.TrimSpace(in.Lab); raw != "" {
+		if t.labs == nil || t.labs.service == nil {
+			return "", errors.New("labs are not available")
+		}
+
+		id, ok := parseID(raw)
+		if !ok {
+			return "", t.labFailed(labs.ErrNotFound)
+		}
+
+		labCtx, cancel := context.WithTimeout(ctx, labsTimeout)
+		defer cancel()
+
+		detail, err := t.labs.service.Get(labCtx, user.ID, id)
+		if err != nil {
+			return "", t.labFailed(err)
+		}
+
+		labID, labName = id, detail.Name
+	}
+
+	if in.PauseBackground != nil {
+		t.usage.SetBackgroundPaused(*in.PauseBackground)
+	}
+
+	global := t.usage.Snapshot()
+	if labID != "" {
+		return labUsageText(labName, t.usage.LabSnapshot(labID), global.BackgroundPaused, global.Limits), nil
+	}
+
+	return globalUsageText(global), nil
+}
+
+func globalUsageText(snap llm.UsageSnapshot) string {
+	var b strings.Builder
+
+	b.WriteString("# LLM Usage\n\n")
+	writeUsageStatus(&b, snap.BackgroundPaused, snap.Limits)
+	b.WriteString("\n## Totals\n")
+	writeUsageTotals(&b, snap.Totals)
+	writeUsageByScope(&b, snap.ByScope)
+
+	return b.String()
+}
+
+func labUsageText(labName string, snap llm.LabUsageSnapshot, backgroundPaused bool, limits llm.UsageLimits) string {
+	var b strings.Builder
+
+	if name := oneLine(labName); name != "" {
+		fmt.Fprintf(&b, "# LLM Usage: %s (%s)\n\n", name, snap.LabID)
+	} else {
+		fmt.Fprintf(&b, "# LLM Usage: %s\n\n", snap.LabID)
+	}
+
+	writeUsageStatus(&b, backgroundPaused, limits)
+	b.WriteString("\n## Lab totals\n")
+	writeUsageTotals(&b, snap.Totals)
+	writeUsageByScope(&b, snap.ByScope)
+
+	return b.String()
+}
+
+func writeUsageStatus(b *strings.Builder, backgroundPaused bool, limits llm.UsageLimits) {
+	status := "active"
+	if backgroundPaused {
+		status = "paused"
+	}
+
+	fmt.Fprintf(b, "Background LLM loops: %s\n", status)
+	b.WriteString("Budget limits:\n")
+
+	if limits.MaxCallsPerHour > 0 {
+		fmt.Fprintf(b, "- Hourly calls: %d / %d\n", limits.CallsLastHour, limits.MaxCallsPerHour)
+	} else {
+		fmt.Fprintf(b, "- Hourly calls: %d (unlimited)\n", limits.CallsLastHour)
+	}
+
+	if limits.MaxTokensPerDay > 0 {
+		fmt.Fprintf(b, "- Daily tokens: %d / %d\n", limits.TokensLastDay, limits.MaxTokensPerDay)
+	} else {
+		fmt.Fprintf(b, "- Daily tokens: %d (unlimited)\n", limits.TokensLastDay)
+	}
+}
+
+func writeUsageTotals(b *strings.Builder, st llm.UsageStats) {
+	if st.Errors > 0 {
+		fmt.Fprintf(b, "- Calls: %d (%d errors)\n", st.Calls, st.Errors)
+	} else {
+		fmt.Fprintf(b, "- Calls: %d\n", st.Calls)
+	}
+
+	fmt.Fprintf(b, "- Tokens: %d prompt, %d completion, %d cached", st.PromptTokens, st.CompletionTokens, st.CachedTokens)
+	if st.EstimatedTokens > 0 {
+		fmt.Fprintf(b, ", %d estimated", st.EstimatedTokens)
+	}
+
+	b.WriteString("\n")
+
+	if st.TotalDurationMs > 0 {
+		fmt.Fprintf(b, "- Duration: %d ms\n", st.TotalDurationMs)
+	}
+}
+
+func writeUsageByScope(b *strings.Builder, byScope map[string]llm.UsageStats) {
+	if len(byScope) == 0 {
+		return
+	}
+
+	scopes := make([]string, 0, len(byScope))
+	for k := range byScope {
+		scopes = append(scopes, k)
+	}
+
+	slices.Sort(scopes)
+
+	b.WriteString("\n## By scope\n")
+	for _, scope := range scopes {
+		st := byScope[scope]
+		fmt.Fprintf(b, "- %s: %s", scope, callCount(st.Calls))
+		if st.Errors > 0 {
+			fmt.Fprintf(b, " (%d errors)", st.Errors)
+		}
+
+		fmt.Fprintf(b, " | %d prompt, %d completion, %d cached", st.PromptTokens, st.CompletionTokens, st.CachedTokens)
+		if st.EstimatedTokens > 0 {
+			fmt.Fprintf(b, ", %d estimated", st.EstimatedTokens)
+		}
+
+		b.WriteString("\n")
+	}
+}
+
+func callCount(n int64) string {
+	if n == 1 {
+		return "1 call"
+	}
+
+	return fmt.Sprintf("%d calls", n)
 }

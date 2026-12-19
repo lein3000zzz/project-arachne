@@ -184,7 +184,7 @@ func TestMCPToolsAreListedWithHints(t *testing.T) {
 
 	want := []string{"add_sources", "ask", "build_matrix", "create_hypothesis", "create_lab", "draft_report", "evaluate_hypothesis", "evidence_graph",
 		"find_counter_evidence", "find_facts", "get_lab", "list_history", "list_hypotheses", "list_labs", "list_matrices",
-		"read_history", "read_map", "read_matrix", "read_report", "report_proposals", "research", "save_answer", "search", "set_lab_watch", "set_work", "write_report"}
+		"read_history", "read_map", "read_matrix", "read_report", "report_proposals", "research", "save_answer", "search", "set_lab_watch", "set_work", "usage_stats", "write_report"}
 	if slices.Sort(names); !slices.Equal(names, want) {
 		t.Errorf("tools %v", names)
 	}
