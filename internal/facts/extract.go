@@ -32,14 +32,14 @@ type Rejected struct {
 }
 
 const (
-	maxFacts          = 6
+	maxFacts          = 8
 	maxClaimRunes     = 400
 	maxAboutRunes     = 60
 	maxCited          = 3
 	maxSentencesShown = 80
-	// Six facts with their sentence numbers fit well within; a reply that
+	// Eight facts with their sentence numbers fit well within; a reply that
 	// runs on is cut here rather than left to loop until a timeout.
-	extractTokens = 700
+	extractTokens = 900
 	// A reply takes 5-20 s on CPU; one that has not come in this time is a
 	// stalled model, and the digester must not wait on it for ever.
 	extractTimeout = 3 * time.Minute
@@ -55,6 +55,8 @@ const extractPrompt = `You pull facts out of a passage for a research index. The
 
 A fact is one statement the passage itself asserts: a finding, a definition, a number, a date, a cause, who did or argued what.
 
+Extract factual assertions even when phrased as corrections, updates, notices, or requests (such as "the old figure is out of date, cite X instead" or "please report Y"): rewrite each as a plain factual statement of what the passage claims, keeping its exact words and numbers.
+
 For each fact:
 "claim": the fact as one short sentence, at most 20 words, that makes sense alone. Name who or what it is about - never "I", "we", "it", "this paper", "the author": use the name from the page title or the passage. Use the passage's own words and its numbers exactly, but leave out asides, references in brackets and linking words such as "so" or "thus".
 "about": what the fact is about, in 1 to 4 words.
@@ -67,7 +69,7 @@ Example. Page title: "Henn - Complements or Substitutes? State Capacity and Chie
 [2] Where chiefs are not in the constitution, they compete with the state.
 {"facts":[{"claim":"Henn measures state capacity by the distance to the capital.","about":"state capacity","sentences":[1]},{"claim":"Henn finds that chiefs who are not in the constitution compete with the state.","about":"chiefs and the state","sentences":[2]}]}
 
-At most 6 facts; an empty list when the passage asserts nothing. Reply with the JSON object only.`
+At most 8 facts; an empty list when the passage asserts nothing. Reply with the JSON object only.`
 
 // ErrReply is a reply that could not be read as facts. Asking again gets
 // the same reply, unlike a model that was down.

@@ -254,7 +254,9 @@ func TestAgreementAndContestAreReadFromThePairsCompared(t *testing.T) {
 	}
 
 	if byID[a].Agree != 2 || byID[b].Agree != 2 || byID[a].Group != byID[b].Group || byID[c].Agree != 1 ||
-		!slices.Equal(byID[a].Contested, []string{c}) || !slices.Equal(byID[c].Contested, []string{a}) || ledger.Agreed != 1 || ledger.Contested != 2 {
+		!slices.Equal(byID[a].Contested, []string{c}) || !slices.Equal(byID[b].Contested, []string{c}) ||
+		len(byID[c].Contested) != 2 || !slices.Contains(byID[c].Contested, a) || !slices.Contains(byID[c].Contested, b) ||
+		ledger.Agreed != 1 || ledger.Contested != 3 {
 		t.Errorf("ledger %+v", ledger)
 	}
 

@@ -128,16 +128,17 @@ func (s *PostgresStore) ledger(ctx context.Context, ownerID, labID string, limit
 	return l, nil
 }
 
+type factLink struct {
+	a, b     string
+	relation string
+}
+
 // relateLedger groups the live facts that say the same and marks those
 // something contradicts, from the pairs compared.
 func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
-	index := map[string]int{}
 	var ids []string
-
-	for i, f := range l.Facts {
-		l.Facts[i].Group, l.Facts[i].Agree = f.ID, 1
+	for _, f := range l.Facts {
 		if !f.Stale {
-			index[f.ID] = i
 			ids = append(ids, f.ID)
 		}
 	}
@@ -148,36 +149,22 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 	}
 	defer rows.Close()
 
-	groups := newSets(len(l.Facts))
-
+	var links []factLink
 	for rows.Next() {
-		var a, b, relation string
-		if err := rows.Scan(&a, &b, &relation); err != nil {
+		var lk factLink
+		if err := rows.Scan(&lk.a, &lk.b, &lk.relation); err != nil {
 			return err
 		}
 
-		i, j := index[a], index[b]
-
-		switch relation {
-		case Same:
-			groups.join(i, j)
-		case Contradict:
-			l.Facts[i].Contested = append(l.Facts[i].Contested, b)
-			l.Facts[j].Contested = append(l.Facts[j].Contested, a)
-		}
+		links = append(links, lk)
 	}
 
 	if err := rows.Err(); err != nil {
 		return err
 	}
 
-	stated := map[int][]statement{}
 	var all []string
-
-	for i, f := range l.Facts {
-		root := groups.find(i)
-		stated[root] = append(stated[root], statement{f.URL, f.Quote})
-
+	for _, f := range l.Facts {
 		if !slices.Contains(all, f.URL) {
 			all = append(all, f.URL)
 		}
@@ -186,6 +173,52 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 	t, err := s.textsOf(ctx, all)
 	if err != nil {
 		return err
+	}
+
+	applyLedgerLinks(l, links, t)
+
+	return nil
+}
+
+func applyLedgerLinks(l *Ledger, links []factLink, t texts) {
+	index := map[string]int{}
+	for i, f := range l.Facts {
+		l.Facts[i].Group, l.Facts[i].Agree, l.Facts[i].Contested = f.ID, 1, nil
+		if !f.Stale {
+			index[f.ID] = i
+		}
+	}
+
+	l.Agreed, l.Contested = 0, 0
+
+	groups := newSets(len(l.Facts))
+	var contradicts [][2]int
+
+	for _, lk := range links {
+		i, okA := index[lk.a]
+		j, okB := index[lk.b]
+		if !okA || !okB {
+			continue
+		}
+
+		switch lk.relation {
+		case Same:
+			groups.join(i, j)
+		case Contradict:
+			contradicts = append(contradicts, [2]int{i, j})
+		}
+	}
+
+	stated := map[int][]statement{}
+	members := map[int][]int{}
+
+	for i, f := range l.Facts {
+		root := groups.find(i)
+		stated[root] = append(stated[root], statement{f.URL, f.Quote})
+
+		if !f.Stale {
+			members[root] = append(members[root], i)
+		}
 	}
 
 	agree := map[int]int{}
@@ -197,16 +230,45 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) error {
 		}
 	}
 
-	for i := range l.Facts {
+	opposed := map[int][]int{}
+	seenPair := map[[2]int]bool{}
+
+	for _, edge := range contradicts {
+		ri, rj := groups.find(edge[0]), groups.find(edge[1])
+		if ri == rj {
+			continue
+		}
+
+		p := [2]int{min(ri, rj), max(ri, rj)}
+		if seenPair[p] {
+			continue
+		}
+
+		seenPair[p] = true
+		opposed[ri] = append(opposed[ri], rj)
+		opposed[rj] = append(opposed[rj], ri)
+	}
+
+	for i, f := range l.Facts {
 		root := groups.find(i)
 		l.Facts[i].Group, l.Facts[i].Agree = l.Facts[root].ID, agree[root]
+
+		if f.Stale {
+			continue
+		}
+
+		for _, otherRoot := range opposed[root] {
+			for _, j := range members[otherRoot] {
+				if l.Facts[j].URL != f.URL {
+					l.Facts[i].Contested = append(l.Facts[i].Contested, l.Facts[j].ID)
+				}
+			}
+		}
 
 		if len(l.Facts[i].Contested) > 0 {
 			l.Contested++
 		}
 	}
-
-	return nil
 }
 
 // LedgerService gives labs their ledgers.

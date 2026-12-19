@@ -134,8 +134,9 @@ func (e *wordEmbedder) Embed(_ context.Context, texts []string) ([][]float32, er
 func (*wordEmbedder) Model() string { return "words" }
 
 type judge struct {
-	asked []string
-	err   error
+	asked  []string
+	system string
+	err    error
 }
 
 func (j *judge) Stream(_ context.Context, req llm.Request, _ func(string) error) (llm.Response, error) {
@@ -143,6 +144,7 @@ func (j *judge) Stream(_ context.Context, req llm.Request, _ func(string) error)
 		return llm.Response{}, j.err
 	}
 
+	j.system = req.System
 	q := req.Messages[0].Content
 	j.asked = append(j.asked, q)
 
@@ -475,5 +477,199 @@ func TestALabRelatedAnotherWayHasOnlyItsNewPairsAskedAbout(t *testing.T) {
 
 	if len(model.asked) != 2*2 || len(store.links) != 3 || store.how["lab"] != r.stateKey() {
 		t.Errorf("asked %q, links %v, state %q: the two pairs a number apart, and not 1-3 again", model.asked, store.links, store.how["lab"])
+	}
+}
+
+func TestClaimsDifferingInNegationPolarityAreAskedAboutThoughLessAlike(t *testing.T) {
+	store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "lake freezes in winter"},
+		{ID: "2", URL: "b", Text: "loch never freezes in winter"},
+		{ID: "3", URL: "c", Text: "loch doesn't freeze in winter"},
+		{ID: "4", URL: "d", Text: "loch freezes in winter"},
+		{ID: "5", URL: "e", Text: "lake doesn't freeze in winter"},
+		{ID: "6", URL: "f", Text: "river never freezes in winter"},
+	}}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, &judge{}, noSketches{}, RelateConfig{})
+	ctx := context.Background()
+
+	_ = r.Embed(ctx)
+	if err := r.Relate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.HasSuffix(r.stateKey(), "+numbers+negation") {
+		t.Errorf("stateKey = %q, want +numbers+negation suffix", r.stateKey())
+	}
+
+	// Between NumberShortlist (0.50) and Shortlist (0.62), lake-loch (0.55) pairs
+	// are shortlisted only when negation polarity differs: 1-2, 1-3, 4-5.
+	// Same-vector pairs (1-5, 2-3, 2-4, 3-4) are above Shortlist.
+	// Both-positive (1-4), both-negated (2-5, 3-5), and far-apart river pairs are skipped.
+	want := [][2]string{
+		{"1", "2"}, {"1", "3"}, {"4", "5"},
+		{"1", "5"}, {"2", "3"}, {"2", "4"}, {"3", "4"},
+	}
+	if len(store.links) != len(want) {
+		t.Errorf("asked about %v, want %v", store.links, want)
+	}
+
+	for _, k := range want {
+		if _, ok := store.links[key(k[0], k[1])]; !ok {
+			t.Errorf("%v not asked about", k)
+		}
+	}
+
+	for _, skip := range [][2]string{{"1", "4"}, {"2", "5"}, {"3", "5"}, {"1", "6"}} {
+		if _, ok := store.links[key(skip[0], skip[1])]; ok {
+			t.Errorf("%v should not have been asked about", skip)
+		}
+	}
+}
+
+func TestRelateJudgeReceivesAboutAndTitleContextWhenPresent(t *testing.T) {
+	store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "chiefs signed the charter in 1911", About: "first charter", Title: "Charter History 1911"},
+		{ID: "2", URL: "b", Text: "chiefs signed the amendment in 1924", About: "later amendment"},
+		{ID: "3", URL: "c", Text: "chiefs signed the treaty in 1930"},
+	}}
+	model := &judge{}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{Shortlist: 0.7})
+	ctx := context.Background()
+
+	_ = r.Embed(ctx)
+	if err := r.Relate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(model.system, `not "contradict"`) {
+		t.Errorf("relatePrompt should clarify different milestones/releases are not contradict: %q", model.system)
+	}
+
+	var sawBothContext, sawOnlyAbout, sawNoContext bool
+	for _, q := range model.asked {
+		if q == "A: chiefs signed the charter in 1911 (about: first charter; source: Charter History 1911)\nB: chiefs signed the amendment in 1924 (about: later amendment)" {
+			sawBothContext = true
+		}
+
+		if q == "A: chiefs signed the amendment in 1924 (about: later amendment)\nB: chiefs signed the treaty in 1930" {
+			sawOnlyAbout = true
+		}
+	}
+
+	if !sawBothContext || !sawOnlyAbout {
+		t.Errorf("expected context in prompts, got:\n%s", strings.Join(model.asked, "\n---\n"))
+	}
+
+	// Empty About and Title preserve the exact plain "A: ...\nB: ..." format.
+	plain := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "chiefs compete"},
+		{ID: "2", URL: "b", Text: "chiefs rival"},
+	}}
+	plainJudge := &judge{}
+	pr := NewRelater(zap.NewNop().Sugar(), plain, &wordEmbedder{}, plainJudge, noSketches{}, RelateConfig{Shortlist: 0.7})
+	_ = pr.Embed(ctx)
+	if err := pr.Relate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, q := range plainJudge.asked {
+		if q == "A: chiefs compete\nB: chiefs rival" {
+			sawNoContext = true
+		}
+	}
+
+	if !sawNoContext {
+		t.Errorf("plain prompt format changed: %q", plainJudge.asked)
+	}
+}
+
+func TestContradictionsPropagateAcrossSameGroups(t *testing.T) {
+	l := Ledger{
+		Facts: []LabFact{
+			// Group A (a1, a2) vs Group B (b1, b2) via one direct contradiction + duplicate edge.
+			{ID: "a1", URL: "https://u1.dev/", Quote: "quote a1 unique words here"},
+			{ID: "a2", URL: "https://u2.dev/", Quote: "quote a2 different phrasing"},
+			{ID: "b1", URL: "https://u3.dev/", Quote: "quote b1 opposing claim"},
+			{ID: "b2", URL: "https://u4.dev/", Quote: "quote b2 second opposing claim"},
+			// Group C (c1, c2, c3) with an internal contradiction that must not self-contest.
+			{ID: "c1", URL: "https://u5.dev/", Quote: "quote c1"},
+			{ID: "c2", URL: "https://u6.dev/", Quote: "quote c2"},
+			{ID: "c3", URL: "https://u7.dev/", Quote: "quote c3"},
+			// Group D (d1@u8, d2@u9) vs Group E (e1@u8, e2@u10): same-URL pair d1/e1 must not contest each other.
+			{ID: "d1", URL: "https://u8.dev/", Quote: "quote d1"},
+			{ID: "d2", URL: "https://u9.dev/", Quote: "quote d2"},
+			{ID: "e1", URL: "https://u8.dev/", Quote: "quote e1"},
+			{ID: "e2", URL: "https://u10.dev/", Quote: "quote e2"},
+			// Group F (f1@u11, f2@u12) vs singleton G (g1@u11): f1 shares URL with g1, so f1 stays uncontested.
+			{ID: "f1", URL: "https://u11.dev/", Quote: "quote f1"},
+			{ID: "f2", URL: "https://u12.dev/", Quote: "quote f2"},
+			{ID: "g1", URL: "https://u11.dev/", Quote: "quote g1"},
+			// Stale fact must be ignored even if referenced in links.
+			{ID: "stale1", URL: "https://u13.dev/", Quote: "quote stale", Stale: true},
+		},
+	}
+
+	links := []factLink{
+		// Contradict before Same to ensure propagation is order-independent.
+		{a: "a1", b: "b1", relation: Contradict},
+		{a: "a2", b: "b1", relation: Contradict},
+		{a: "a1", b: "a2", relation: Same},
+		{a: "b1", b: "b2", relation: Same},
+
+		{a: "c1", b: "c2", relation: Same},
+		{a: "c2", b: "c3", relation: Same},
+		{a: "c1", b: "c3", relation: Contradict},
+
+		{a: "d1", b: "d2", relation: Same},
+		{a: "e1", b: "e2", relation: Same},
+		{a: "d2", b: "e2", relation: Contradict},
+
+		{a: "f1", b: "f2", relation: Same},
+		{a: "f2", b: "g1", relation: Contradict},
+
+		{a: "a1", b: "stale1", relation: Same},
+		{a: "b1", b: "stale1", relation: Contradict},
+	}
+
+	applyLedgerLinks(&l, links, texts{})
+
+	byID := map[string]LabFact{}
+	for _, f := range l.Facts {
+		byID[f.ID] = f
+	}
+
+	wantContested := map[string][]string{
+		"a1":     {"b1", "b2"},
+		"a2":     {"b1", "b2"},
+		"b1":     {"a1", "a2"},
+		"b2":     {"a1", "a2"},
+		"c1":     nil,
+		"c2":     nil,
+		"c3":     nil,
+		"d1":     {"e2"},
+		"d2":     {"e1", "e2"},
+		"e1":     {"d2"},
+		"e2":     {"d1", "d2"},
+		"f1":     nil,
+		"f2":     {"g1"},
+		"g1":     {"f2"},
+		"stale1": nil,
+	}
+
+	for id, want := range wantContested {
+		got := byID[id].Contested
+		if !slices.Equal(got, want) {
+			t.Errorf("%s.Contested = %v, want %v", id, got, want)
+		}
+	}
+
+	// Contested facts: a1, a2, b1, b2, d1, d2, e1, e2, f2, g1 = 10.
+	if l.Contested != 10 {
+		t.Errorf("l.Contested = %d, want 10", l.Contested)
+	}
+
+	// Agreed groups (Agree > 1): A, B, C, D, E, F = 6.
+	if l.Agreed != 6 {
+		t.Errorf("l.Agreed = %d, want 6", l.Agreed)
 	}
 }
