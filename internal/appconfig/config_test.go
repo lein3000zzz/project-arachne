@@ -247,6 +247,29 @@ func TestShippedChatOverlaysAreValid(t *testing.T) {
 	}
 }
 
+func TestShippedBothubOverlayIsValid(t *testing.T) {
+	cfg, err := Load("../../configs/config.yml,../../configs/bothub.yml")
+	if err != nil {
+		t.Fatalf("bothub overlay: %v", err)
+	}
+
+	if cfg.Embedding.QueryPrefix != "" {
+		t.Errorf("query_prefix = %q, want empty for Cohere embeddings", cfg.Embedding.QueryPrefix)
+	}
+
+	if cfg.Embedding.Model == Default().Embedding.Model {
+		t.Error("bothub overlay must override embedding model")
+	}
+
+	if cfg.Rerank.Model == Default().Rerank.Model {
+		t.Error("bothub overlay must override rerank model")
+	}
+
+	if cfg.Chat.Model == Default().Chat.Model {
+		t.Error("bothub overlay must override chat model")
+	}
+}
+
 func TestLoadRejectsUnknownChatProvider(t *testing.T) {
 	if _, err := Load(writeConfig(t, "chat:\n  provider: gemini\n")); err == nil {
 		t.Error("an unknown chat provider must be rejected at startup")

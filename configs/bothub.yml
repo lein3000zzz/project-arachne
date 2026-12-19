@@ -1,0 +1,31 @@
+embedding:
+  model: embed-5-fast
+  batch_size: 32
+  query_prefix: ""
+
+rerank:
+  model: rerank-5-fast
+
+chat:
+  provider: openai-compatible
+  model: deepseek-v4.1-flash-1214
+  max_tokens: 2048
+  # Cohere rerank returns [0, 1] probabilities rather than unbounded logits.
+  min_relevance: 0.15
+
+# Extra token headroom because deepseek-v4.1-flash emits brief reasoning before content.
+review:
+  max_tokens: 600
+
+verify:
+  max_tokens: 512
+
+weblookup:
+  choose_tokens: 512
+
+research:
+  max_tokens: 1600
+
+artifacts:
+  outline_tokens: 800
+  section_tokens: 1200

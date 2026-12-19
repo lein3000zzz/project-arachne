@@ -1,6 +1,7 @@
 deployments/opt
 
 # Ultimate Go gitignore
+.env
 main.env
 .DS_Store
 local

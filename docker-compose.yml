@@ -52,7 +52,7 @@ services:
     volumes:
       - ./configs:/root/configs:ro
     ports:
-      - "8090:8090"
+      - "${SEARCH_PORT:-8090}:8090"
     restart: always
     mem_limit: 2g
     environment:
@@ -128,7 +128,7 @@ services:
       - ./deployments/opt/vault/data:/vault/data
       - ./deployments/vault/config:/vault/config
     ports:
-      - "8200:8200"
+      - "${VAULT_PORT:-8200}:8200"
     cap_add:
       - IPC_LOCK
     command: "server" # -config=/vault/config/vault.hcl # Конфиг подтягивается автоматически из файлов
@@ -145,7 +145,7 @@ services:
       # Postgres 18 images keep the data under a versioned subdirectory of this.
       - ./deployments/opt/postgres:/var/lib/postgresql
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U arachne -d arachne"]
       interval: 5s
@@ -157,7 +157,7 @@ services:
     image: 'redis'
     command: ["sh", "-c", "redis-server --requirepass \"$$REDIS_PASSWORD\""]
     ports:
-      - '6379:6379'
+      - "${REDIS_PORT:-6379}:6379"
     env_file:
       - main.env
     healthcheck:
@@ -175,14 +175,14 @@ services:
     volumes:
       - ./deployments/kafka/kafka_server_jaas.conf:/etc/kafka/kafka_server_jaas.conf
     ports:
-      - "29092:29092"
+      - "${KAFKA_PORT:-29092}:29092"
 
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
     env_file:
       - deployments/kafka/kafkaui.env
     ports:
-      - "8080:8080"
+      - "${KAFKA_UI_PORT:-8080}:8080"
     depends_on:
       - broker
     restart: unless-stopped
@@ -190,9 +190,9 @@ services:
   jaeger:
     image: jaegertracing/jaeger:latest
     ports:
-      - "16686:16686"
-      - "4317:4317"
-      - "4318:4318"
+      - "${JAEGER_UI_PORT:-16686}:16686"
+      - "${JAEGER_OTLP_GRPC_PORT:-4317}:4317"
+      - "${JAEGER_OTLP_HTTP_PORT:-4318}:4318"
     environment:
       - LOG_LEVEL=debug
 
@@ -215,8 +215,8 @@ services:
       - ./deployments/milvus/embedEtcd.yaml:/milvus/configs/embedEtcd.yaml:ro
       - ./deployments/milvus/user.yaml:/milvus/configs/user.yaml:ro
     ports:
-      - "19530:19530"
-      - "9091:9091"
+      - "${MILVUS_PORT:-19530}:19530"
+      - "${MILVUS_METRICS_PORT:-9091}:9091"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
       interval: 10s
@@ -257,7 +257,7 @@ services:
     volumes:
       - ./deployments/searxng:/etc/searxng:ro
     ports:
-      - "127.0.0.1:8888:8080"
+      - "127.0.0.1:${SEARXNG_PORT:-8888}:8080"
     mem_limit: 512m
     restart: always
     healthcheck:
@@ -279,7 +279,7 @@ services:
       # Tesseract's own threads on top of Tika's would oversubscribe the cores.
       OMP_THREAD_LIMIT: "1"
     ports:
-      - "127.0.0.1:9998:9998"
+      - "127.0.0.1:${TIKA_PORT:-9998}:9998"
     restart: always
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://127.0.0.1:9998/tika >/dev/null || exit 1"]
