@@ -126,6 +126,7 @@
   <div id="knowledge" hidden>
     <div class="subtabs" role="tablist" aria-label="Knowledge views">
       <button type="button" class="subtab" role="tab" data-tab="facts" id="tabFacts" hidden>Facts Ledger <span class="count" id="countFacts"></span></button>
+      <button type="button" class="subtab" role="tab" data-tab="egraph" id="tabEGraph" hidden>Evidence Graph</button>
       <button type="button" class="subtab" role="tab" data-tab="sources">Sources &amp; Uploads <span class="count" id="countSources"></span></button>
       <button type="button" class="subtab" role="tab" data-tab="pages">Pages <span class="count" id="countPages"></span></button>
       <button type="button" class="subtab" role="tab" data-tab="references" id="tabReferences" hidden>References <span class="count" id="countReferences"></span></button>
@@ -134,6 +135,37 @@
     <section class="panel" id="facts" role="tabpanel" hidden>
       <p class="note" id="factsSummary" aria-live="polite"></p>
       <div id="factList"></div>
+    </section>
+
+    <section class="panel" id="egraph" role="tabpanel" hidden>
+      <div class="graph egraph" id="evidenceGraph">
+        <div class="graph-tools egraph-tools">
+          <div class="egraph-filters" id="egFilters" role="group" aria-label="Evidence filters">
+            <button type="button" class="eg-pill" data-eg-filter="all" aria-pressed="true">All <span class="eg-n" id="egNAll"></span></button>
+            <button type="button" class="eg-pill bad" data-eg-filter="contested" aria-pressed="false">Contested <span class="eg-n" id="egNContested"></span></button>
+            <button type="button" class="eg-pill" data-eg-filter="echo" aria-pressed="false">Echo chambers <span class="eg-n" id="egNEcho"></span></button>
+            <button type="button" class="eg-pill" data-eg-filter="single" aria-pressed="false">Single-source <span class="eg-n" id="egNSingle"></span></button>
+            <button type="button" class="eg-pill" data-eg-filter="cross" aria-pressed="false">Cross-language <span class="eg-n" id="egNCross"></span></button>
+          </div>
+          <div class="egraph-controls">
+            <div class="segmented small" id="egModeSwitch" role="group" aria-label="Evidence view">
+              <button type="button" class="seg" data-eg-mode="network" aria-pressed="true">Network</button>
+              <button type="button" class="seg" data-eg-mode="timeline" aria-pressed="false">Timeline <span class="eg-n" id="egNZombie"></span></button>
+            </div>
+            <span class="graph-actions" id="egNetActions">
+              <button type="button" class="action small" id="egFit" title="Fit the whole graph in view">fit</button>
+              <button type="button" class="action small" id="egFull" aria-pressed="false" title="Full screen (Esc to leave)">full screen</button>
+            </span>
+          </div>
+        </div>
+        <p class="note" id="egNote" aria-live="polite"></p>
+        <div class="graph-body" id="egNetworkWrap">
+          <div id="egCanvas" class="graph-canvas" role="img" aria-label="Evidence graph: sources, claims, support links, copy clusters, and contradictions"></div>
+          <aside id="egSide" class="graph-side egraph-side"></aside>
+        </div>
+        <div class="eg-timeline" id="egTimelineWrap" hidden></div>
+        <p class="note graph-legend" id="egLegend">□ source &nbsp; ◌ copy cluster &nbsp; ● claim &nbsp; <span class="eg-leg-red">● contested / contradicts</span> &nbsp; ◎ cross-lang &nbsp;·&nbsp; click any node to inspect</p>
+      </div>
     </section>
 
     <section class="panel" id="sources" role="tabpanel" hidden>
@@ -211,6 +243,10 @@
     </div>
     <div class="graph" id="researchGraph" hidden>
       <div class="graph-tools">
+        <div class="segmented small" id="graphLayoutSwitch" role="group" aria-label="Graph layout">
+          <button type="button" class="seg" data-layout="cluster" aria-pressed="true">Cluster</button>
+          <button type="button" class="seg" data-layout="lineage" aria-pressed="false">Lineage</button>
+        </div>
         <div class="segmented" role="group" aria-label="Works shown">
           <button type="button" class="seg" id="gMaybe" aria-pressed="false">+ maybe</button>
           <button type="button" class="seg" id="gPending" aria-pressed="false">+ not judged</button>
@@ -226,7 +262,7 @@
         <div id="graphCanvas" class="graph-canvas" role="img" aria-label="The research map as a graph: works and the citations between them"></div>
         <aside id="graphSide" class="graph-side"></aside>
       </div>
-      <p class="note graph-legend">● in the index &nbsp; ◐ being read &nbsp; ○ not read &nbsp; ◌ kept out &nbsp;·&nbsp; bigger: cited more by the map's own works
+      <p class="note graph-legend" id="graphLegend">● in the index &nbsp; ◐ being read &nbsp; ○ not read &nbsp; ◌ kept out &nbsp;·&nbsp; bigger: cited more by the map's own works
         &nbsp;·&nbsp; hover a dot for its title, pick one to see its citations</p>
     </div>
     <div class="map" id="researchMap" hidden>
@@ -363,9 +399,9 @@ $("labAskForm").addEventListener("submit", (e) => {
 });
 
 // ---- 4-view navigation (Workspace, Knowledge subviews, Research Map, Reports + Settings) ----
-const tabs = ["overview", "sources", "research", "facts", "references", "artifacts", "pages", "settings"];
-const knowledgeSubs = ["facts", "sources", "pages", "references"];
-const tabAliases = { web: "research", reports: "artifacts" };
+const tabs = ["overview", "sources", "research", "facts", "egraph", "references", "artifacts", "pages", "settings"];
+const knowledgeSubs = ["facts", "egraph", "sources", "pages", "references"];
+const tabAliases = { web: "research", reports: "artifacts", graph: "egraph" };
 let current = "overview";
 let lastKnowledgeSub = "";
 
@@ -397,6 +433,7 @@ function showTab(name, focus) {
   history.replaceState(null, "", location.pathname + location.search + (name === "overview" ? "" : "#" + name));
   if (focus) $(focus).focus();
   if (name === "facts" && ledger && ledger.digested + ledger.waiting < ledger.pages) loadFacts();
+  if (name === "egraph") loadEvidenceGraph();
 }
 
 document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -561,10 +598,15 @@ function urlInLab(url) {
   return Boolean(url && (addedCounterURLs.has(url) || (lab && lab.sources && lab.sources.some((s) => s.url === url))));
 }
 
+function redrawCounterHosts() {
+  factList.redraw();
+  if (current === "egraph") showEgPicked();
+}
+
 async function searchFactCounter(f) {
   const state = { status: "loading", open: true, res: null, error: "", adding: new Set(), addingAll: false, addError: "" };
   factCounter.set(f.id, state);
-  factList.redraw();
+  redrawCounterHosts();
   try {
     state.res = await send("POST", "/api/counter-evidence", {
       claim: f.claim,
@@ -577,7 +619,7 @@ async function searchFactCounter(f) {
     state.status = "error";
     state.error = err.message;
   }
-  factList.redraw();
+  redrawCounterHosts();
 }
 
 async function addCounterSources(state, urls, bulk) {
@@ -586,7 +628,7 @@ async function addCounterSources(state, urls, bulk) {
   state.addError = "";
   if (bulk) state.addingAll = true;
   else fresh.forEach((u) => state.adding.add(u));
-  factList.redraw();
+  redrawCounterHosts();
   try {
     await send("POST", `${base}/sources`, { sources: fresh.map((url) => ({ url, scope: "page" })) });
     fresh.forEach((u) => addedCounterURLs.add(u));
@@ -596,14 +638,14 @@ async function addCounterSources(state, urls, bulk) {
   } finally {
     if (bulk) state.addingAll = false;
     else fresh.forEach((u) => state.adding.delete(u));
-    factList.redraw();
+    redrawCounterHosts();
   }
 }
 
 function counterButton(f) {
   const st = factCounter.get(f.id);
   const busy = Boolean(st && st.status === "loading");
-  const label = busy ? "Searching…" : st && st.status === "done" && st.open ? "↻ Search again" : "◎ Counter-evidence";
+  const label = busy ? "Searching…" : st && st.status === "done" && st.open ? "↻ Search again" : "◎ Find counter-evidence";
   return el("button", {
     type: "button",
     class: "action small fact-counter-btn",
@@ -611,7 +653,7 @@ function counterButton(f) {
     onclick: () => {
       if (st && st.status === "done" && !st.open) {
         st.open = true;
-        factList.redraw();
+        redrawCounterHosts();
         return;
       }
       searchFactCounter(f);
@@ -632,7 +674,7 @@ function factCounterPanel(f) {
     return el("div", { class: "fact-counter" },
       el("div", { class: "fact-counter-bar" },
         el("p", { class: "error" }, st.error),
-        el("button", { type: "button", class: "link", onclick: () => { st.open = false; factList.redraw(); } }, "hide")));
+        el("button", { type: "button", class: "link", onclick: () => { st.open = false; redrawCounterHosts(); } }, "hide")));
   }
 
   const res = st.res || {};
@@ -659,7 +701,7 @@ function factCounterPanel(f) {
         : el("span", { class: "work-meta" }, "Counter-evidence"),
       el("div", { class: "fact-counter-actions" },
         bulkAction,
-        el("button", { type: "button", class: "link", onclick: () => { st.open = false; factList.redraw(); } }, "hide"))),
+        el("button", { type: "button", class: "link", onclick: () => { st.open = false; redrawCounterHosts(); } }, "hide"))),
     st.addError ? el("p", { class: "error fact-counter-err", role: "alert" }, st.addError) : null,
     findings.length
       ? el("ul", { class: "counter-list" }, findings.slice(0, 6).map((item) => {
@@ -776,6 +818,7 @@ async function loadFacts() {
     const res = await call(`${base}/facts`);
     if (res.status === 503) {
       $("tabFacts").hidden = true;
+      $("tabEGraph").hidden = true;
       return false;
     }
     const l = await res.json();
@@ -789,6 +832,7 @@ async function loadFacts() {
   const live = ledger.facts.filter((f) => !f.stale).length, stale = ledger.facts.length - live;
   const digesting = ledger.digested + ledger.waiting < ledger.pages;
   $("tabFacts").hidden = false;
+  $("tabEGraph").hidden = ledger.facts.length === 0;
   $("countFacts").textContent = live || "";
   factList.set(groupsOfFacts(ledger.facts));
   const said = [
@@ -809,7 +853,8 @@ async function loadFacts() {
   ].filter(Boolean));
 
   // Digesting takes minutes a page: the list catches up while it is looked at.
-  if (digesting && current === "facts") factsPolling = setTimeout(loadFacts, 15000);
+  if (current === "egraph" && ledger.facts.length > 0) loadEvidenceGraph();
+  if (digesting && (current === "facts" || current === "egraph")) factsPolling = setTimeout(loadFacts, 15000);
   return digesting;
 }
 
@@ -1129,6 +1174,7 @@ function renderOverview() {
       ledger.cross_language ? [`${ledger.cross_language} cross-language`, () => { showTab("facts"); factList.show("cross"); }] : null,
       ledger.contested ? [`${ledger.contested} contested`, () => { showTab("facts"); factList.show("contested"); }] : null,
       stale ? [`${stale} no longer on their page`, () => { showTab("facts"); factList.show("stale"); }] : null,
+      ledger.facts.length ? ["Open Evidence Graph →", () => showTab("egraph")] : null,
     ]));
   }
 
@@ -1736,15 +1782,23 @@ async function loadResearch() {
   }
 }
 
-// ---- the map as a graph: works as dots in their subtopics' boxes, citations
-// as lines. Cytoscape loads only when the graph is first opened.
-let view = "list", lastMap = null, cy = null, graphShape = "", graphPick = null, cytoscapeLoading = null;
+// ---- the map as a graph: works as dots in their subtopics' boxes or along a
+// chronological lineage timeline. Cytoscape loads only when a graph is opened.
+let view = "list", graphLayout = "cluster", lastMap = null, cy = null, graphShape = "", graphPick = null, cytoscapeLoading = null;
+let lastBridgeInfo = new Map();
 
 document.querySelectorAll("#viewSwitch .seg").forEach((b) => b.addEventListener("click", () => {
   view = b.dataset.view;
   document.querySelectorAll("#viewSwitch .seg").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
   if (lastMap) renderMap(lastMap);
   if (view === "graph") renderGraph();
+}));
+
+document.querySelectorAll("#graphLayoutSwitch .seg").forEach((b) => b.addEventListener("click", () => {
+  if (graphLayout === b.dataset.layout) return;
+  graphLayout = b.dataset.layout;
+  document.querySelectorAll("#graphLayoutSwitch .seg").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+  renderGraph();
 }));
 
 const graphAlso = { gMaybe: "maybe", gPending: "pending", gDropped: "drop" };
@@ -1757,13 +1811,14 @@ $("graphFit").addEventListener("click", () => cy && cy.fit(undefined, 30));
 // Full screen is the browser's own where it has one; elsewhere - a phone -
 // the graph covers the window.
 const graphIsFull = () => $("researchGraph").classList.contains("full");
+const egGraphIsFull = () => $("evidenceGraph").classList.contains("full");
 
 async function setGraphFull(on) {
   const box = $("researchGraph");
   box.classList.toggle("full", on);
-  document.body.classList.toggle("no-scroll", on);
+  document.body.classList.toggle("no-scroll", on || egGraphIsFull());
   if (on && box.requestFullscreen && !document.fullscreenElement) await box.requestFullscreen().catch(() => {});
-  if (!on && document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+  if (!on && document.fullscreenElement === box) await document.exitFullscreen().catch(() => {});
   $("graphFull").setAttribute("aria-pressed", String(on));
   $("graphFull").textContent = on ? "leave full screen" : "full screen";
   if (cy) {
@@ -1772,10 +1827,32 @@ async function setGraphFull(on) {
   }
 }
 
+async function setEgFull(on) {
+  const box = $("evidenceGraph");
+  box.classList.toggle("full", on);
+  document.body.classList.toggle("no-scroll", on || graphIsFull());
+  if (on && box.requestFullscreen && !document.fullscreenElement) await box.requestFullscreen().catch(() => {});
+  if (!on && document.fullscreenElement === box) await document.exitFullscreen().catch(() => {});
+  $("egFull").setAttribute("aria-pressed", String(on));
+  $("egFull").textContent = on ? "leave full screen" : "full screen";
+  if (egCy) {
+    egCy.resize();
+    egCy.fit(undefined, 30);
+  }
+}
+
 $("graphFull").addEventListener("click", () => setGraphFull(!graphIsFull()));
+$("egFull").addEventListener("click", () => setEgFull(!egGraphIsFull()));
 // Esc leaves the browser's full screen by itself; the page follows.
-document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement && graphIsFull()) setGraphFull(false); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && graphIsFull() && !document.fullscreenElement) setGraphFull(false); });
+document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement && graphIsFull()) setGraphFull(false);
+  if (!document.fullscreenElement && egGraphIsFull()) setEgFull(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || document.fullscreenElement) return;
+  if (graphIsFull()) setGraphFull(false);
+  if (egGraphIsFull()) setEgFull(false);
+});
 
 function loadCytoscape() {
   if (window.cytoscape) return Promise.resolve();
@@ -1795,52 +1872,87 @@ const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyV
 // a map of a hundred works is a wall of overlapping text.
 function graphStyle() {
   // Plain colours only: the canvas cannot read "rgb(… / alpha)".
-  const fg = cssVar("--fg"), bg = cssVar("--bg"), muted = cssVar("--muted"), line = cssVar("--line");
+  const fg = cssVar("--fg"), bg = cssVar("--bg"), muted = cssVar("--muted"), line = cssVar("--line"), red = cssVar("--red") || fg;
   const mono = "ui-monospace, Menlo, monospace";
   return [
     { selector: "node.sub", style: {
       "background-color": line, "background-opacity": 0.18, "border-color": line, "border-width": 1, shape: "round-rectangle",
       label: "data(label)", "text-valign": "top", "text-halign": "center", "text-margin-y": -6, color: muted,
       "font-family": mono, "font-size": 12, padding: 18, "min-zoomed-font-size": 5 } },
+    { selector: "node.axis-year", style: {
+      width: 2, height: 2, "background-opacity": 0, "border-width": 0, label: "data(label)",
+      color: muted, "font-family": mono, "font-size": 11, "text-valign": "top", "text-halign": "center", "text-margin-y": -6,
+      events: "no", "z-index": 2 } },
+    { selector: "node.axis-anchor", style: { width: 1, height: 1, opacity: 0, events: "no" } },
+    { selector: "node.lane-label", style: {
+      width: 2, height: 2, "background-opacity": 0, "border-width": 0, label: "data(label)",
+      color: fg, "font-family": mono, "font-size": 11, "text-valign": "center", "text-halign": "right", "text-margin-x": -10,
+      "text-max-width": 160, "text-wrap": "ellipsis", events: "no", "z-index": 2 } },
     { selector: "node.work", style: {
-      width: "data(size)", height: "data(size)", "background-color": bg, "border-color": fg, "border-width": 1.5, label: "" } },
+      width: "data(size)", height: "data(size)", "background-color": bg, "border-color": fg, "border-width": 1.5, label: "", "z-index": 6 } },
     { selector: "node.in", style: { "background-color": fg } },
     { selector: "node.reading", style: { "background-color": fg, "background-opacity": 0.45 } },
     { selector: "node.out", style: { "border-color": muted, "border-style": "dashed" } },
     { selector: "node.maybe, node.pending, node.drop", style: { "border-color": muted, opacity: 0.7 } },
     { selector: "node.drop", style: { "border-style": "dotted" } },
+    { selector: "node.work.bridge", style: { "border-color": red, "border-width": 2.6, "z-index": 9 } },
     { selector: "node.landmark, node.named, node.hover", style: {
       label: "data(label)", "font-family": mono, "font-size": 11, color: fg, "text-valign": "bottom", "text-margin-y": 4,
       "text-max-width": 170, "text-wrap": "ellipsis", "text-background-color": bg, "text-background-opacity": 0.9,
       "text-background-padding": 2, "min-zoomed-font-size": 6, "z-index": 15 } },
     { selector: "node.hover", style: { "font-weight": 600, "z-index": 20 } },
-    { selector: "node.work:selected", style: { "border-width": 3, "border-color": cssVar("--pod") || fg, "overlay-opacity": 0, "z-index": 20 } },
-    // Faint until a work is picked: the boxes, not the lines, give the shape.
+    { selector: "node.work:selected", style: { "border-width": 3.2, "border-color": red, "overlay-opacity": 0, "z-index": 22 } },
+    // Faint until a work is picked in Cluster mode; directed in Lineage mode.
     { selector: "edge", style: { width: 1, "line-color": muted, opacity: 0.25, "curve-style": "haystack" } },
+    { selector: "edge.axis-grid, edge.lane-grid", style: {
+      width: 1, "line-color": line, "line-style": "dashed", opacity: 0.5, "curve-style": "straight", events: "no", "z-index": 0 } },
+    { selector: "edge.lineage-edge", style: {
+      "curve-style": "bezier", width: 1.15, "line-color": muted, opacity: 0.48, "target-arrow-shape": "triangle",
+      "target-arrow-color": muted, "arrow-scale": 0.65, "z-index": 4 } },
+    { selector: "edge.lineage-edge.bridge-edge", style: {
+      "line-color": red, "target-arrow-color": red, opacity: 0.58, width: 1.4, "z-index": 5 } },
     { selector: "edge.near", style: {
-      "curve-style": "bezier", width: 1.6, "line-color": fg, opacity: 1, "target-arrow-shape": "triangle", "target-arrow-color": fg,
-      "arrow-scale": 0.7, "z-index": 10 } },
+      "curve-style": "bezier", width: 1.7, "line-color": fg, opacity: 1, "target-arrow-shape": "triangle", "target-arrow-color": fg,
+      "arrow-scale": 0.72, "z-index": 12 } },
+    { selector: "edge.near.bridge-edge", style: {
+      "line-color": red, "target-arrow-color": red, width: 2 } },
     { selector: ".faded", style: { opacity: 0.12 } },
     { selector: "node.sub.faded", style: { opacity: 0.4 } },
   ];
 }
 
-// The graph's elements: the works shown, the citations between them, and a
-// box for each subtopic that holds any - and one for works in none.
+// The graph's elements: works, citations, and either subtopic boxes (Cluster)
+// or chronological year columns + subtopic lanes (Lineage).
 function graphElements(m) {
   const show = new Set(["keep"]);
   for (const [id, verdict] of Object.entries(graphAlso)) if ($(id).getAttribute("aria-pressed") === "true") show.add(verdict);
 
   const works = m.works.filter((w) => show.has(w.verdict));
-  const ids = new Set(works.map((w) => w.id));
-  const links = m.links.filter((l) => l.from !== l.to && ids.has(l.from) && ids.has(l.to));
+  const byID = new Map(works.map((w) => [w.id, w]));
+  const links = m.links.filter((l) => l.from !== l.to && byID.has(l.from) && byID.has(l.to));
   const cited = new Map();
   for (const l of links) cited.set(l.to, (cited.get(l.to) || 0) + 1);
 
-  const subs = new Set(m.subtopics.map((s) => s.id));
-  const boxOf = (w) => subs.has(w.subtopic_id) ? "s" + w.subtopic_id : "s-none";
+  const subNames = new Map(m.subtopics.map((s) => ["s" + s.id, s.name]));
+  subNames.set("s-none", "no subtopic");
+  const boxOf = (w) => subNames.has("s" + w.subtopic_id) ? "s" + w.subtopic_id : "s-none";
   const inBox = new Map();
   for (const w of works) inBox.set(boxOf(w), [...(inBox.get(boxOf(w)) || []), w]);
+
+  // Bridge works link across distinct subtopic clusters.
+  const bridgeSubs = new Map();
+  const bridgeEdges = new Set();
+  for (const l of links) {
+    const bf = boxOf(byID.get(l.from)), bt = boxOf(byID.get(l.to));
+    if (bf !== bt) {
+      bridgeEdges.add(`${l.from}-${l.to}`);
+      if (!bridgeSubs.has(l.from)) bridgeSubs.set(l.from, new Set());
+      if (!bridgeSubs.has(l.to)) bridgeSubs.set(l.to, new Set());
+      bridgeSubs.get(l.from).add(subNames.get(bt));
+      bridgeSubs.get(l.to).add(subNames.get(bf));
+    }
+  }
+  lastBridgeInfo = new Map([...bridgeSubs.entries()].map(([id, set]) => [id, [...set].sort()]));
 
   // Each box's most cited work, when the map cites it at all, keeps its
   // name: a landmark to find one's way by.
@@ -1852,21 +1964,122 @@ function graphElements(m) {
 
   const state = (w) => w.verdict !== "keep" ? w.verdict
     : w.read === "in" ? "in" : w.read === "reading" ? "reading" : w.read ? "out" : "unread";
-  const box = (id, name) => ({ group: "nodes", data: { id, label: `${name} · ${inBox.get(id).length}` }, classes: "sub" });
 
+  const lanes = [
+    ...m.subtopics.filter((s) => inBox.has("s" + s.id)).map((s) => ({ id: "s" + s.id, name: s.name })),
+    ...(inBox.has("s-none") ? [{ id: "s-none", name: "no subtopic" }] : []),
+  ];
+
+  if (graphLayout === "lineage") {
+    const elements = [];
+    if (!works.length) return { elements, works: 0, links: 0, bridges: 0 };
+
+    const years = [...new Set(works.map((w) => (w.year && w.year > 0 ? w.year : 0)))].sort((a, b) => a - b);
+    const colX = new Map();
+    const leftMargin = 200;
+    const colGap = Math.max(135, Math.min(200, Math.round(1150 / Math.max(1, years.length))));
+    years.forEach((y, i) => colX.set(y, leftMargin + i * colGap));
+    const rightEdge = leftMargin + Math.max(0, years.length - 1) * colGap + 70;
+
+    // Group works per (lane, year) cell so same-year items stack without overlap.
+    const cells = new Map();
+    for (const w of works) {
+      const k = `${boxOf(w)}|${w.year && w.year > 0 ? w.year : 0}`;
+      cells.set(k, [...(cells.get(k) || []), w]);
+    }
+    for (const list of cells.values()) list.sort((a, b) => (cited.get(b.id) || 0) - (cited.get(a.id) || 0));
+
+    const laneCenterY = new Map();
+    const laneBounds = [];
+    let cursorY = 72;
+    for (const lane of lanes) {
+      let maxStack = 1;
+      for (const y of years) {
+        const list = cells.get(`${lane.id}|${y}`);
+        if (list && list.length > maxStack) maxStack = list.length;
+      }
+      const height = Math.max(108, maxStack * 34 + 44);
+      laneCenterY.set(lane.id, cursorY + height / 2);
+      laneBounds.push({ lane, top: cursorY, bottom: cursorY + height });
+      cursorY += height;
+    }
+    const bottomEdge = cursorY + 12;
+
+    // Year axis ticks and vertical bands.
+    years.forEach((y, i) => {
+      const x = colX.get(y);
+      elements.push(
+        { group: "nodes", classes: "axis-year", selectable: false, grabbable: false, data: { id: "ax-t-" + i, label: y ? String(y) : "undated" }, position: { x, y: 42 } },
+        { group: "nodes", classes: "axis-anchor", selectable: false, grabbable: false, data: { id: "ax-b-" + i }, position: { x, y: bottomEdge } },
+        { group: "edges", classes: "axis-grid", selectable: false, data: { id: "ax-g-" + i, source: "ax-t-" + i, target: "ax-b-" + i } },
+      );
+    });
+
+    // Subtopic lane labels and horizontal separators.
+    laneBounds.forEach(({ lane, bottom }, i) => {
+      const cyY = laneCenterY.get(lane.id);
+      elements.push({
+        group: "nodes", classes: "lane-label", selectable: false, grabbable: false,
+        data: { id: "ln-lbl-" + i, label: `${lane.name} · ${inBox.get(lane.id).length}` },
+        position: { x: leftMargin - 52, y: cyY },
+      });
+      if (i < laneBounds.length - 1) {
+        elements.push(
+          { group: "nodes", classes: "axis-anchor", selectable: false, grabbable: false, data: { id: "ln-l-" + i }, position: { x: leftMargin - 42, y: bottom } },
+          { group: "nodes", classes: "axis-anchor", selectable: false, grabbable: false, data: { id: "ln-r-" + i }, position: { x: rightEdge, y: bottom } },
+          { group: "edges", classes: "lane-grid", selectable: false, data: { id: "ln-g-" + i, source: "ln-l-" + i, target: "ln-r-" + i } },
+        );
+      }
+    });
+
+    for (const [cellKey, list] of cells.entries()) {
+      const [laneID, rawY] = cellKey.split("|");
+      const baseX = colX.get(Number(rawY));
+      const baseY = laneCenterY.get(laneID);
+      list.forEach((w, idx) => {
+        const n = cited.get(w.id) || 0;
+        const offsetY = (idx - (list.length - 1) / 2) * 32;
+        const offsetX = list.length > 3 ? (idx % 2 ? 12 : -12) : 0;
+        const isBridge = lastBridgeInfo.has(w.id);
+        elements.push({
+          group: "nodes",
+          classes: "work " + state(w) + (landmarks.has(w.id) ? " landmark" : "") + (isBridge ? " bridge" : ""),
+          data: { id: "w" + w.id, work: w.id, size: 12 + 7 * Math.sqrt(n), cited: n, label: (w.title || host(w.url)) + (w.year ? ` (${w.year})` : "") },
+          position: { x: baseX + offsetX, y: baseY + offsetY },
+        });
+      });
+    }
+
+    for (const l of links) {
+      const isBridgeEdge = bridgeEdges.has(`${l.from}-${l.to}`);
+      elements.push({
+        group: "edges",
+        classes: "lineage-edge" + (isBridgeEdge ? " bridge-edge" : ""),
+        data: { id: `e${l.from}-${l.to}`, source: "w" + l.from, target: "w" + l.to },
+      });
+    }
+
+    return { elements, works: works.length, links: links.length, bridges: lastBridgeInfo.size };
+  }
+
+  const box = (id, name) => ({ group: "nodes", data: { id, label: `${name} · ${inBox.get(id).length}` }, classes: "sub" });
   const elements = [
-    ...m.subtopics.filter((s) => inBox.has("s" + s.id)).map((s) => box("s" + s.id, s.name)),
-    ...(inBox.has("s-none") ? [box("s-none", "no subtopic")] : []),
+    ...lanes.map((lane) => box(lane.id, lane.name)),
     ...works.map((w) => {
       const n = cited.get(w.id) || 0;
-      return { group: "nodes", classes: "work " + state(w) + (landmarks.has(w.id) ? " landmark" : ""), data: {
+      const isBridge = lastBridgeInfo.has(w.id);
+      return { group: "nodes", classes: "work " + state(w) + (landmarks.has(w.id) ? " landmark" : "") + (isBridge ? " bridge" : ""), data: {
         id: "w" + w.id, work: w.id, parent: boxOf(w), size: 12 + 7 * Math.sqrt(n), cited: n, label: w.title || host(w.url),
       } };
     }),
-    ...links.map((l) => ({ group: "edges", data: { id: `e${l.from}-${l.to}`, source: "w" + l.from, target: "w" + l.to } })),
+    ...links.map((l) => ({
+      group: "edges",
+      classes: bridgeEdges.has(`${l.from}-${l.to}`) ? "bridge-edge" : "",
+      data: { id: `e${l.from}-${l.to}`, source: "w" + l.from, target: "w" + l.to },
+    })),
   ];
 
-  return { elements, works: works.length, links: links.length };
+  return { elements, works: works.length, links: links.length, bridges: lastBridgeInfo.size };
 }
 
 async function renderGraph() {
@@ -1878,12 +2091,24 @@ async function renderGraph() {
     return;
   }
 
-  const { elements, works, links } = graphElements(lastMap);
-  $("graphNote").textContent = `${plural(works, "work")} · ${plural(links, "citation")}`;
+  const { elements, works, links, bridges } = graphElements(lastMap);
+  $("graphNote").textContent = [
+    plural(works, "work"),
+    plural(links, "citation"),
+    bridges ? plural(bridges, "bridge work") : null,
+  ].filter(Boolean).join(" · ");
+
+  $("graphLegend").replaceChildren(...(graphLayout === "lineage"
+    ? ["● in the index  ◐ being read  ○ not read  ◌ kept out · ",
+      el("span", { class: "eg-leg-red" }, "red ring: bridge work across subtopics"),
+      " · X: publication year · Y: subtopic lane · arrows show citation direction"]
+    : ["● in the index  ◐ being read  ○ not read  ◌ kept out · ",
+      el("span", { class: "eg-leg-red" }, "red ring: bridge work"),
+      " · bigger: cited more by the map's own works · hover a dot for its title, pick one to see its citations"]));
 
   // Polling redraws only what changed: a new layout every few seconds would
   // throw the dots around under the reader's eyes.
-  const shape = elements.map((e) => e.data.id + (e.data.parent || "")).join(",");
+  const shape = graphLayout + "|" + elements.map((e) => e.data.id + (e.data.parent || "") + (e.position ? `@${Math.round(e.position.x)},${Math.round(e.position.y)}` : "")).join(",");
   if (cy && shape === graphShape) {
     for (const e of elements) cy.getElementById(e.data.id).classes(e.classes || "").data(e.data);
     showPicked();
@@ -1896,7 +2121,8 @@ async function renderGraph() {
     container: $("graphCanvas"), elements, style: graphStyle(), wheelSensitivity: 0.3, minZoom: 0.1, maxZoom: 3,
     layout: { name: "preset" },
   });
-  arrange();
+  if (graphLayout === "cluster") arrange();
+  else cy.fit(undefined, 36);
   cy.on("mouseover", "node.work", (e) => e.target.addClass("hover"));
   cy.on("mouseout", "node.work", (e) => e.target.removeClass("hover"));
   cy.on("tap", "node.work", (e) => { graphPick = e.target.data("work"); showPicked(); });
@@ -1905,17 +2131,13 @@ async function renderGraph() {
 }
 
 // arrange lays each subtopic out as its own cluster, the most-cited works in
-// its middle, and the clusters in rows, each as wide as its works need. The
-// citations among the works of a map are few - a force layout would string
-// them out in rows - so the subtopics give the shape and the citations are
-// drawn across it.
+// its middle, and the clusters in rows, each as wide as its works need.
 function arrange() {
   const clusters = cy.nodes(".sub").map((sub) => sub.children());
+  if (!clusters.length) return;
   const sideOf = (nodes) => Math.max(110, Math.ceil(Math.sqrt(nodes.length)) * 46);
   const gap = 90;
 
-  // Rows about as wide as the canvas's shape asks for: wide on a desk,
-  // narrow on a phone.
   const aspect = cy.width() / Math.max(1, cy.height());
   const area = clusters.reduce((sum, nodes) => sum + (sideOf(nodes) + gap) ** 2, 0);
   const rowWidth = Math.max(...clusters.map(sideOf)) + gap, target = Math.max(rowWidth, Math.sqrt(area * aspect));
@@ -1953,16 +2175,562 @@ function showPicked() {
   }
   node.select();
   const near = node.closedNeighborhood();
-  cy.elements().not(near).not(near.nodes().parents()).addClass("faded");
+  cy.elements().not(near).not(near.nodes().parents()).not(".axis-year, .axis-anchor, .lane-label, .axis-grid, .lane-grid").addClass("faded");
   cy.nodes(".sub").not(near.nodes().parents()).addClass("faded");
-  node.connectedEdges().addClass("near");
-  near.nodes().addClass("named");
-  $("graphSide").replaceChildren(el("ol", { class: "works" }, workItem(w)));
+  node.connectedEdges().not(".axis-grid, .lane-grid").addClass("near");
+  near.nodes(".work").addClass("named");
+  const bridge = lastBridgeInfo.get(w.id);
+  $("graphSide").replaceChildren(...[
+    bridge && bridge.length ? el("div", { class: "bridge-note" },
+      el("span", { class: "bridge-note-head" }, "⇄ Bridge work"),
+      "Connects across subtopics: " + bridge.join(" ↔ ")) : null,
+    el("ol", { class: "works" }, workItem(w)),
+  ].filter(Boolean));
+}
+
+// ---- evidence & contradiction graph + claim timeline ----
+let egData = null, egCy = null, egShape = "", egPick = null, egFilter = "all", egMode = "network", egSort = "desc", egSeq = 0;
+
+function fmtDate(iso) {
+  if (!iso) return "";
+  return String(iso).slice(0, 10);
+}
+
+function fmtDateSpan(earliest, latest) {
+  const a = fmtDate(earliest), b = fmtDate(latest);
+  if (!a && !b) return "";
+  if (a && b && a !== b) return `${a} → ${b}`;
+  return a || b;
+}
+
+function claimIndependenceBadge(c) {
+  if (c.stale) return el("span", { class: "tag" }, "page changed");
+  if (c.echo_chamber) return el("span", { class: "tag", title: "Multiple pages share the same underlying text or wording" },
+    `echo chamber: ${c.pages} pages = ${plural(c.agree, "text")}`);
+  if (c.agree > 1) return el("span", { class: "tag lab" }, `${c.agree} texts agree`);
+  return el("span", { class: "tag" }, "single source");
+}
+
+function filteredEgClaims(data, filter) {
+  const list = data ? (data.claims || []) : [];
+  switch (filter) {
+    case "contested": return list.filter((c) => c.contested && !c.stale);
+    case "echo": return list.filter((c) => c.echo_chamber && !c.stale);
+    case "single": return list.filter((c) => c.single_source && !c.stale);
+    case "cross": return list.filter((c) => c.cross_language && !c.stale);
+    default: return list;
+  }
+}
+
+document.querySelectorAll("#egFilters .eg-pill").forEach((b) => b.addEventListener("click", () => {
+  egFilter = b.dataset.egFilter;
+  document.querySelectorAll("#egFilters .eg-pill").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+  renderEvidenceView();
+}));
+
+document.querySelectorAll("#egModeSwitch .seg").forEach((b) => b.addEventListener("click", () => {
+  egMode = b.dataset.egMode;
+  document.querySelectorAll("#egModeSwitch .seg").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+  renderEvidenceView();
+}));
+
+$("egFit").addEventListener("click", () => egCy && egCy.fit(undefined, 30));
+
+function egGraphStyle() {
+  const fg = cssVar("--fg"), bg = cssVar("--bg"), s2 = cssVar("--surface-2"), muted = cssVar("--muted"), red = cssVar("--red") || fg;
+  const mono = "ui-monospace, Menlo, monospace";
+  return [
+    { selector: "node.source", style: {
+      shape: "rectangle", width: "data(size)", height: "data(size)",
+      "background-color": bg, "border-color": fg, "border-width": 1.5, label: "", "z-index": 5 } },
+    { selector: "node.source.copy-cluster", style: {
+      "border-style": "dashed", "border-color": muted, "background-color": s2 } },
+    { selector: "node.claim", style: {
+      shape: "ellipse", width: "data(size)", height: "data(size)",
+      "background-color": fg, "border-color": fg, "border-width": 1.5, label: "", "z-index": 7 } },
+    { selector: "node.claim.single", style: {
+      "background-color": bg, "border-color": muted, "border-width": 1.4 } },
+    { selector: "node.claim.echo", style: {
+      "background-color": s2, "border-color": fg, "border-style": "dashed", "border-width": 2 } },
+    { selector: "node.claim.cross", style: {
+      "border-style": "double", "border-width": 4, "border-color": fg } },
+    { selector: "node.claim.contested", style: {
+      "background-color": red, "border-color": red, "border-width": 2.4, "z-index": 10 } },
+    { selector: "node.claim.stale", style: {
+      opacity: 0.35, "border-style": "dotted" } },
+    { selector: "node.landmark, node.named, node.hover", style: {
+      label: "data(label)", "font-family": mono, "font-size": 10.5, color: fg, "text-valign": "bottom", "text-margin-y": 4,
+      "text-max-width": 180, "text-wrap": "ellipsis", "text-background-color": bg, "text-background-opacity": 0.92,
+      "text-background-padding": 2, "min-zoomed-font-size": 6, "z-index": 18 } },
+    { selector: "node.hover", style: { "font-weight": 600, "z-index": 22 } },
+    { selector: "node:selected", style: { "border-width": 3.4, "border-color": red, "overlay-opacity": 0, "z-index": 25 } },
+    { selector: "node.claim.contested:selected", style: { "border-color": fg } },
+    { selector: "edge.supports", style: {
+      width: 1, "line-color": muted, opacity: 0.38, "curve-style": "bezier",
+      "target-arrow-shape": "triangle", "target-arrow-color": muted, "arrow-scale": 0.62, "z-index": 3 } },
+    { selector: "edge.supports.near", style: {
+      width: 1.6, "line-color": fg, "target-arrow-color": fg, opacity: 1, "z-index": 12 } },
+    { selector: "edge.contradicts", style: {
+      width: 2.2, "line-color": red, "line-style": "dashed", opacity: 0.88, "curve-style": "bezier",
+      "source-arrow-shape": "triangle", "target-arrow-shape": "triangle",
+      "source-arrow-color": red, "target-arrow-color": red, "arrow-scale": 0.68, "z-index": 9 } },
+    { selector: "edge.contradicts.near", style: {
+      width: 2.8, opacity: 1, "z-index": 16 } },
+    { selector: "edge.copy", style: {
+      width: 1.2, "line-color": muted, "line-style": "dotted", opacity: 0.72, "curve-style": "bezier", "z-index": 4 } },
+    { selector: "edge.copy.near", style: {
+      width: 1.8, "line-color": fg, opacity: 1, "z-index": 12 } },
+    { selector: ".faded", style: { opacity: 0.12 } },
+  ];
+}
+
+async function loadEvidenceGraph() {
+  const seq = ++egSeq;
+  if (!egData) $("egNote").textContent = "Loading evidence graph…";
+  try {
+    const res = await call(`${base}/evidence-graph`);
+    if (seq !== egSeq) return;
+    if (res.status === 503) {
+      $("tabEGraph").hidden = true;
+      return;
+    }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    egData = data;
+  } catch (err) {
+    if (seq !== egSeq) return;
+    $("egNote").replaceChildren(el("span", { class: "error" }, err.message));
+    return;
+  }
+
+  const st = egData.stats || {};
+  const contestedClaims = (egData.claims || []).filter((c) => c.contested && !c.stale).length;
+  $("egNAll").textContent = st.claims ? `(${st.claims})` : "";
+  $("egNContested").textContent = contestedClaims ? `(${contestedClaims})` : "(0)";
+  $("egNEcho").textContent = st.echo_chambers ? `(${st.echo_chambers})` : "(0)";
+  $("egNSingle").textContent = st.single_source ? `(${st.single_source})` : "(0)";
+  $("egNCross").textContent = st.cross_language ? `(${st.cross_language})` : "(0)";
+  const zombieEl = $("egNZombie");
+  zombieEl.textContent = st.zombie_claims ? `△ ${st.zombie_claims}` : "";
+  zombieEl.classList.toggle("alert", Boolean(st.zombie_claims));
+  const contestedBtn = document.querySelector('#egFilters .eg-pill[data-eg-filter="contested"]');
+  if (contestedBtn) contestedBtn.classList.toggle("has-hits", contestedClaims > 0);
+
+  renderEvidenceView();
+}
+
+function renderEvidenceView() {
+  if (!egData) return;
+  const isNet = egMode === "network";
+  $("egNetworkWrap").hidden = !isNet;
+  $("egNetActions").hidden = !isNet;
+  $("egLegend").hidden = !isNet;
+  $("egTimelineWrap").hidden = isNet;
+
+  if (isNet) renderEvidenceGraph();
+  else renderEvidenceTimeline();
+}
+
+async function renderEvidenceGraph() {
+  if (!egData || egMode !== "network") return;
+  try {
+    await loadCytoscape();
+  } catch (err) {
+    $("egNote").replaceChildren(el("span", { class: "error" }, err.message));
+    return;
+  }
+
+  const claims = filteredEgClaims(egData, egFilter);
+  const claimIDs = new Set(claims.map((c) => c.id));
+  const usedSources = new Set();
+  const visibleEdges = [];
+
+  for (const e of egData.edges || []) {
+    if (e.kind === "supports" && claimIDs.has(e.to)) {
+      usedSources.add(e.from);
+      visibleEdges.push(e);
+    } else if (e.kind === "contradicts" && claimIDs.has(e.from) && claimIDs.has(e.to)) {
+      visibleEdges.push(e);
+    }
+  }
+  for (const e of egData.edges || []) {
+    if (e.kind === "copy" && usedSources.has(e.from) && usedSources.has(e.to)) {
+      visibleEdges.push(e);
+    }
+  }
+
+  const sources = (egData.sources || []).filter((s) => usedSources.has(s.url));
+  const st = egData.stats || {};
+  $("egNote").textContent = [
+    plural(claims.length, "claim"),
+    plural(sources.length, "source"),
+    st.contradict_edges ? plural(st.contradict_edges, "contradiction") : null,
+    st.copy_clusters ? plural(st.copy_clusters, "copy cluster") : null,
+    st.zombie_claims ? plural(st.zombie_claims, "zombie claim") : null,
+  ].filter(Boolean).join(" · ");
+
+  if (!claims.length) {
+    egShape = "";
+    if (egCy) { egCy.destroy(); egCy = null; }
+    $("egCanvas").replaceChildren();
+    $("egSide").replaceChildren(el("p", { class: "note" }, "No claims match this diagnostic filter."));
+    return;
+  }
+
+  const compact = claims.length + sources.length <= 24;
+  const claimR = 140 + claims.length * 4;
+  const sourceR = 290 + sources.length * 5;
+  const elements = [];
+
+  claims.forEach((c, i) => {
+    const angle = (2 * Math.PI * i) / Math.max(1, claims.length);
+    const cls = ["claim",
+      c.contested ? "contested" : "",
+      c.echo_chamber ? "echo" : "",
+      c.cross_language ? "cross" : "",
+      c.single_source ? "single" : "",
+      c.stale ? "stale" : "",
+      (compact || c.contested || c.agree > 1) ? "landmark" : "",
+    ].filter(Boolean).join(" ");
+    elements.push({
+      group: "nodes",
+      classes: cls,
+      data: {
+        id: "c:" + c.id,
+        kind: "claim",
+        ref: c.id,
+        size: 14 + 6 * Math.min(6, Math.sqrt(Math.max(1, c.agree))),
+        label: c.claim,
+      },
+      position: { x: Math.cos(angle) * claimR, y: Math.sin(angle) * claimR },
+    });
+  });
+
+  sources.forEach((s, i) => {
+    const angle = (2 * Math.PI * i) / Math.max(1, sources.length);
+    const cls = ["source",
+      s.cluster_size > 1 ? "copy-cluster" : "",
+      compact ? "landmark" : "",
+    ].filter(Boolean).join(" ");
+    elements.push({
+      group: "nodes",
+      classes: cls,
+      data: {
+        id: "s:" + s.url,
+        kind: "source",
+        ref: s.url,
+        size: 14 + 4 * Math.min(8, Math.sqrt(Math.max(1, s.fact_count))),
+        label: s.title || s.host || host(s.url),
+      },
+      position: { x: Math.cos(angle) * sourceR, y: Math.sin(angle) * sourceR },
+    });
+  });
+
+  visibleEdges.forEach((e) => {
+    const src = e.kind === "contradicts" ? "c:" + e.from : "s:" + e.from;
+    const dst = e.kind === "copy" ? "s:" + e.to : "c:" + e.to;
+    elements.push({
+      group: "edges",
+      classes: e.kind,
+      data: { id: `eg:${e.kind}:${src}->${dst}`, source: src, target: dst, kind: e.kind },
+    });
+  });
+
+  const shape = egFilter + "|" + elements.map((e) => e.data.id).join(",");
+  if (egCy && shape === egShape) {
+    for (const e of elements) egCy.getElementById(e.data.id).classes(e.classes || "").data(e.data);
+    egCy.resize();
+    showEgPicked();
+    return;
+  }
+
+  egShape = shape;
+  if (egCy) egCy.destroy();
+  egCy = cytoscape({
+    container: $("egCanvas"),
+    elements,
+    style: egGraphStyle(),
+    wheelSensitivity: 0.3,
+    minZoom: 0.12,
+    maxZoom: 3,
+    layout: visibleEdges.length
+      ? { name: "cose", animate: false, randomize: false, fit: true, padding: 36, nodeOverlap: 24, idealEdgeLength: 92, nodeRepulsion: 5500, numIter: 320 }
+      : { name: "grid", animate: false, fit: true, padding: 36 },
+  });
+
+  egCy.on("mouseover", "node", (e) => e.target.addClass("hover"));
+  egCy.on("mouseout", "node", (e) => e.target.removeClass("hover"));
+  egCy.on("tap", "node", (e) => {
+    egPick = { kind: e.target.data("kind"), id: e.target.data("ref") };
+    showEgPicked();
+  });
+  egCy.on("tap", (e) => {
+    if (e.target === egCy) {
+      egPick = null;
+      showEgPicked();
+    }
+  });
+  showEgPicked();
+}
+
+async function jumpToEgNode(nodeID) {
+  const isClaim = nodeID.startsWith("c:");
+  egPick = { kind: isClaim ? "claim" : "source", id: nodeID.slice(2) };
+  if (egMode !== "network") {
+    egMode = "network";
+    document.querySelectorAll("#egModeSwitch .seg").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.egMode === "network")));
+    renderEvidenceView();
+  }
+  await loadCytoscape().catch(() => {});
+  if (!egCy || egCy.getElementById(nodeID).empty()) {
+    egFilter = "all";
+    document.querySelectorAll("#egFilters .eg-pill").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.egFilter === "all")));
+    await renderEvidenceGraph();
+  }
+  if (!egCy) return;
+  const node = egCy.getElementById(nodeID);
+  if (node && !node.empty()) {
+    egCy.elements().unselect();
+    node.select();
+    showEgPicked();
+    egCy.animate({ center: { eles: node } }, { duration: 180 });
+  }
+}
+
+function egOpposingClaims(claimID) {
+  if (!egData) return [];
+  const byID = new Map((egData.claims || []).map((c) => [c.id, c]));
+  const opp = [];
+  for (const e of egData.edges || []) {
+    if (e.kind !== "contradicts") continue;
+    const other = e.from === claimID ? e.to : e.to === claimID ? e.from : null;
+    if (other && byID.has(other)) opp.push(byID.get(other));
+  }
+  return opp;
+}
+
+function showEgPicked() {
+  const side = $("egSide");
+  if (!egData) {
+    side.replaceChildren();
+    return;
+  }
+
+  if (egCy) egCy.elements().removeClass("near named faded");
+
+  if (!egPick) {
+    const st = egData.stats || {};
+    const statBox = (val, lbl, bad) => el("div", { class: "eg-stat" + (bad ? " bad" : "") },
+      el("span", { class: "eg-stat-val" }, String(val || 0)),
+      el("span", { class: "eg-stat-lbl" }, lbl));
+    side.replaceChildren(...[
+      el("p", { class: "eyebrow" }, "Evidence diagnostics"),
+      el("div", { class: "eg-summary-grid" },
+        statBox(st.claims, "Claims"),
+        statBox(st.sources, "Sources"),
+        statBox(st.contradict_edges, "Contradictions", st.contradict_edges > 0),
+        statBox(st.echo_chambers, "Echo chambers"),
+        statBox(st.copy_clusters, "Copy clusters"),
+        statBox(st.zombie_claims, "Zombie claims", st.zombie_claims > 0)),
+      el("p", { class: "note" }, "Click any claim (●) or source (□) node to inspect verbatim quotes, contradictions, copy clusters, and counter-evidence."),
+    ].filter(Boolean));
+    return;
+  }
+
+  const nodeID = (egPick.kind === "claim" ? "c:" : "s:") + egPick.id;
+  if (egCy) {
+    const node = egCy.getElementById(nodeID);
+    if (node && !node.empty()) {
+      node.select();
+      const near = node.closedNeighborhood();
+      egCy.elements().not(near).addClass("faded");
+      node.connectedEdges().addClass("near");
+      near.nodes().addClass("named");
+    }
+  }
+
+  if (egPick.kind === "claim") {
+    const c = (egData.claims || []).find((x) => x.id === egPick.id);
+    if (!c) { egPick = null; showEgPicked(); return; }
+
+    const rep = (c.statements && c.statements[0]) || null;
+    const opp = egOpposingClaims(c.id);
+    const zombie = (egData.zombies || []).find((z) => z.claim_id === c.id);
+    const span = fmtDateSpan(c.earliest_date, c.latest_date);
+
+    side.replaceChildren(...[
+      el("div", { class: "eg-side-head" },
+        el("div", { class: "eg-side-meta" },
+          el("span", {}, "● CLAIM" + (c.about ? " · " + c.about : "")),
+          span ? el("span", {}, span) : null),
+        el("p", { class: "eg-side-title" }, c.claim),
+        el("div", { class: "eg-badges" },
+          claimIndependenceBadge(c),
+          c.cross_language ? el("span", { class: "tag cross-lang" },
+            c.languages && c.languages.length ? "cross-lang · " + c.languages.join("+") : "cross-lang") : null,
+          c.contested ? el("span", { class: "tag bad" }, "contested") : null)),
+      zombie ? el("div", { class: "eg-zombie-box" },
+        el("p", { class: "eg-zombie-head" }, "△ Zombie / Outdated Echo"),
+        el("p", { class: "eg-zombie-meta" },
+          `Origin ${fmtDate(zombie.origin_date)} · contradicted ${fmtDate(zombie.contested_date)} by “${zombie.contested_by}”`),
+        el("p", { class: "eg-zombie-meta" },
+          "Echoed by ",
+          el("a", { href: pageHref(zombie.echo_url), target: "_blank", rel: "noopener noreferrer" }, zombie.echo_title || host(zombie.echo_url)),
+          zombie.echo_date ? ` (${fmtDate(zombie.echo_date)})` : "")) : null,
+      !c.stale && rep ? el("div", { class: "eg-section" },
+        counterButton(rep),
+        factCounterPanel(rep)) : null,
+      opp.length ? el("div", { class: "eg-section" },
+        el("p", { class: "eg-section-title" }, `⇄ Contradicting claims (${opp.length})`),
+        el("ul", { class: "eg-list" }, opp.map((o) => el("li", { class: "eg-card contested" },
+          el("button", { type: "button", class: "eg-jump", onclick: () => jumpToEgNode("c:" + o.id) }, o.claim),
+          el("div", { class: "eg-side-meta" },
+            el("span", {}, `${plural(o.agree, "text")} · ${plural(o.pages, "page")}`),
+            fmtDateSpan(o.earliest_date, o.latest_date) ? el("span", {}, fmtDateSpan(o.earliest_date, o.latest_date)) : null))))) : null,
+      el("div", { class: "eg-section" },
+        el("p", { class: "eg-section-title" }, `Supporting statements (${(c.statements || []).length})`),
+        el("ul", { class: "eg-list" }, (c.statements || []).map((st) => el("li", { class: "eg-card" },
+          el("blockquote", { class: "fact-quote" }, st.quote),
+          el("div", { class: "eg-side-meta" },
+            el("a", { href: pageHref(st.url), target: "_blank", rel: "noopener noreferrer" }, st.title || host(st.url)),
+            st.published ? el("span", {}, fmtDate(st.published)) : null),
+          el("div", {},
+            el("button", { type: "button", class: "eg-jump-inline", onclick: () => jumpToEgNode("s:" + st.url) }, "inspect source →")))))),
+    ].filter(Boolean));
+    return;
+  }
+
+  // Source node inspector.
+  const s = (egData.sources || []).find((x) => x.url === egPick.id);
+  if (!s) { egPick = null; showEgPicked(); return; }
+
+  const siblings = s.cluster_size > 1
+    ? (egData.sources || []).filter((x) => x.cluster === s.cluster && x.url !== s.url)
+    : [];
+  const claimByID = new Map((egData.claims || []).map((c) => [c.id, c]));
+  const supported = (egData.edges || [])
+    .filter((e) => e.kind === "supports" && e.from === s.url)
+    .map((e) => claimByID.get(e.to))
+    .filter(Boolean);
+
+  side.replaceChildren(...[
+    el("div", { class: "eg-side-head" },
+      el("div", { class: "eg-side-meta" },
+        el("span", {}, "□ SOURCE"),
+        s.published ? el("span", {}, fmtDate(s.published)) : null),
+      el("p", { class: "eg-side-title" },
+        el("a", { href: pageHref(s.url), target: "_blank", rel: "noopener noreferrer" }, s.title || s.host || host(s.url))),
+      el("div", { class: "eg-side-meta" },
+        el("span", {}, s.host || host(s.url)),
+        el("span", {}, plural(s.fact_count, "fact"))),
+      s.cluster_size > 1 ? el("div", { class: "eg-badges" },
+        el("span", { class: "tag" }, `copy cluster · ${s.cluster_size} pages`)) : null),
+    siblings.length ? el("div", { class: "eg-section" },
+      el("p", { class: "eg-section-title" }, `Copy-cluster siblings (${siblings.length})`),
+      el("ul", { class: "eg-list" }, siblings.map((sib) => el("li", { class: "eg-card" },
+        el("button", { type: "button", class: "eg-jump", onclick: () => jumpToEgNode("s:" + sib.url) }, sib.title || sib.host || host(sib.url)),
+        el("div", { class: "eg-side-meta" },
+          el("span", {}, sib.host || host(sib.url)),
+          sib.published ? el("span", {}, fmtDate(sib.published)) : null))))) : null,
+    el("div", { class: "eg-section" },
+      el("p", { class: "eg-section-title" }, `Claims from this source (${supported.length})`),
+      el("ul", { class: "eg-list" }, supported.map((c) => el("li", { class: "eg-card" + (c.contested ? " contested" : "") },
+        el("button", { type: "button", class: "eg-jump", onclick: () => jumpToEgNode("c:" + c.id) }, c.claim),
+        el("div", { class: "eg-badges" },
+          claimIndependenceBadge(c),
+          c.cross_language ? el("span", { class: "tag cross-lang" }, "cross-lang") : null,
+          c.contested ? el("span", { class: "tag bad" }, "contested") : null))))),
+  ].filter(Boolean));
+}
+
+function renderEvidenceTimeline() {
+  const hostEl = $("egTimelineWrap");
+  if (!egData) {
+    hostEl.replaceChildren();
+    return;
+  }
+
+  const claims = filteredEgClaims(egData, egFilter);
+  const dated = claims.filter((c) => c.earliest_date || c.latest_date);
+  const undated = claims.filter((c) => !c.earliest_date && !c.latest_date);
+  const zombies = egData.zombies || [];
+  const zombieIDs = new Set(zombies.map((z) => z.claim_id));
+
+  const stampOf = (c) => Date.parse(c.latest_date || c.earliest_date) || 0;
+  dated.sort((a, b) => egSort === "asc" ? stampOf(a) - stampOf(b) : stampOf(b) - stampOf(a));
+
+  $("egNote").textContent = [
+    plural(dated.length, "dated claim"),
+    undated.length ? plural(undated.length, "undated") : null,
+    zombies.length ? plural(zombies.length, "zombie alert") : null,
+  ].filter(Boolean).join(" · ");
+
+  const sortSwitch = el("div", { class: "segmented small", role: "group", "aria-label": "Timeline order" },
+    el("button", { type: "button", class: "seg", "aria-pressed": String(egSort === "desc"),
+      onclick: () => { egSort = "desc"; renderEvidenceTimeline(); } }, "Newest first"),
+    el("button", { type: "button", class: "seg", "aria-pressed": String(egSort === "asc"),
+      onclick: () => { egSort = "asc"; renderEvidenceTimeline(); } }, "Oldest first"));
+
+  const zombieBox = zombies.length ? el("div", { class: "eg-zombie-box" },
+    el("p", { class: "eg-zombie-head" }, `△ Zombie / Outdated Echo Alerts (${zombies.length})`),
+    el("ul", { class: "eg-zombie-list" }, zombies.map((z) => el("li", { class: "eg-zombie-item" },
+      el("p", { class: "eg-zombie-claim" }, z.claim),
+      el("p", { class: "eg-zombie-meta" },
+        `origin ${fmtDate(z.origin_date)} · contradicted ${fmtDate(z.contested_date)}: “${z.contested_by}”`),
+      el("div", { class: "eg-tl-foot" },
+        el("span", {}, "echo: ",
+          el("a", { href: pageHref(z.echo_url), target: "_blank", rel: "noopener noreferrer" }, z.echo_title || host(z.echo_url)),
+          z.echo_date ? ` (${fmtDate(z.echo_date)})` : ""),
+        el("button", { type: "button", class: "eg-jump-inline", onclick: () => jumpToEgNode("c:" + z.claim_id) }, "inspect in graph →")))))) : null;
+
+  const timelineList = dated.length
+    ? el("ol", { class: "eg-tl-list" }, dated.map((c) => {
+      const opp = egOpposingClaims(c.id);
+      const hosts = [...new Set((c.statements || []).map((s) => host(s.url)))].slice(0, 3);
+      return el("li", { class: "eg-tl-item" + (c.contested ? " contested" : "") },
+        el("div", { class: "eg-tl-head" },
+          el("span", { class: "eg-date-pill" }, fmtDateSpan(c.earliest_date, c.latest_date)),
+          el("div", { class: "eg-badges" },
+            claimIndependenceBadge(c),
+            c.cross_language ? el("span", { class: "tag cross-lang" },
+              c.languages && c.languages.length ? "cross-lang · " + c.languages.join("+") : "cross-lang") : null,
+            c.contested ? el("span", { class: "tag bad" }, "contested") : null,
+            zombieIDs.has(c.id) ? el("span", { class: "tag bad" }, "zombie") : null)),
+        el("p", { class: "eg-tl-claim" }, c.claim),
+        opp.length ? el("div", {}, opp.map((o) => el("p", { class: "eg-tl-opp" },
+          `⇄ opposed by: ${o.claim}`,
+          fmtDateSpan(o.earliest_date, o.latest_date) ? ` (${fmtDateSpan(o.earliest_date, o.latest_date)})` : ""))) : null,
+        el("div", { class: "eg-tl-foot" },
+          el("span", {}, hosts.join(", ") + (c.pages > hosts.length ? ` +${c.pages - hosts.length}` : "")),
+          el("button", { type: "button", class: "eg-jump-inline", onclick: () => jumpToEgNode("c:" + c.id) }, "inspect in graph →")));
+    }))
+    : el("p", { class: "note" }, "No dated claims match this filter. Pages need publication dates to appear on the chronological timeline.");
+
+  const undatedBox = undated.length ? el("details", { class: "options eg-undated" },
+    el("summary", {}, `Undated claims (${undated.length})`),
+    el("ul", { class: "eg-list" }, undated.map((c) => el("li", { class: "eg-card" + (c.contested ? " contested" : "") },
+      el("button", { type: "button", class: "eg-jump", onclick: () => jumpToEgNode("c:" + c.id) }, c.claim),
+      el("div", { class: "eg-badges" },
+        claimIndependenceBadge(c),
+        c.contested ? el("span", { class: "tag bad" }, "contested") : null))))) : null;
+
+  hostEl.replaceChildren(...[
+    zombieBox,
+    el("div", { class: "eg-tl-bar" },
+      el("p", { class: "note" }, `${plural(dated.length, "dated claim")} plotted chronologically` + (undated.length ? ` · ${undated.length} undated below` : "")),
+      sortSwitch),
+    timelineList,
+    undatedBox,
+  ].filter(Boolean));
 }
 
 // The colours come from the page's theme: redrawn when it changes.
-new MutationObserver(() => cy && cy.style(graphStyle())).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => cy && cy.style(graphStyle()));
+function refreshGraphThemes() {
+  if (cy) cy.style(graphStyle());
+  if (egCy) egCy.style(egGraphStyle());
+}
+new MutationObserver(refreshGraphThemes).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", refreshGraphThemes);
 
 $("researchForm").addEventListener("submit", async (e) => {
   e.preventDefault();

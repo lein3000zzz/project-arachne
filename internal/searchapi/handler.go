@@ -132,6 +132,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	factsAPI := &factsHandler{service: services.Facts, labs: labsAPI}
 	mux.Handle("GET /api/labs/{id}/facts", signIn.api(factsAPI.ledger))
 	mux.Handle("GET /api/labs/{id}/facts/changes", signIn.api(factsAPI.changes))
+	mux.Handle("GET /api/labs/{id}/evidence-graph", signIn.api(factsAPI.evidenceGraph))
 
 	questionsAPI := &questionsHandler{log: services.Questions, labs: labsAPI}
 	mux.Handle("GET /api/labs/{id}/questions", signIn.api(questionsAPI.gaps))
