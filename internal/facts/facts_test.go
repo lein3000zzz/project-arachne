@@ -3,6 +3,7 @@ package facts
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"web-crawler/internal/copies"
@@ -250,5 +251,74 @@ func TestExtractorKeepsUpToEightFactsAndHandlesCorrectionClaims(t *testing.T) {
 		if !strings.Contains(strings.ToLower(gotReq.System), strings.ToLower(want)) {
 			t.Errorf("extractPrompt missing %q", want)
 		}
+	}
+}
+
+func TestApplyLedgerLinksCrossLanguageCorroboration(t *testing.T) {
+	mirror, other := make(copies.Sketch, 64), make(copies.Sketch, 64)
+	for i := range other {
+		other[i] = uint32(i + 1)
+	}
+
+	pages := texts{
+		sketches: map[string]copies.Sketch{
+			"https://mirror-en.dev/": mirror,
+			"https://mirror-ru.dev/": mirror,
+			"https://en1.dev/":       other,
+		},
+	}
+
+	l := Ledger{
+		Facts: []LabFact{
+			{ID: "en1", URL: "https://en1.dev/", Claim: "The bridge opened in 2016.", Quote: "The southern bridge opened to traffic in 2016."},
+			{ID: "ru1", URL: "https://ru1.dev/", Claim: "Мост открылся в 2016 году.", Quote: "Южный мост был открыт для движения в 2016 году."},
+			{ID: "en2", URL: "https://en2.dev/", Claim: "Rainfall averages 950 mm.", Quote: "Annual rainfall averages 950 millimeters along the coast."},
+			{ID: "en3", URL: "https://en3.dev/", Claim: "Coastal rainfall averages 950 mm.", Quote: "Along the coast, precipitation averages 950 mm each year."},
+			{ID: "copy1", URL: "https://mirror-en.dev/", Claim: "Same sketch English.", Quote: "Identical source translated with matching document sketch."},
+			{ID: "copy2", URL: "https://mirror-ru.dev/", Claim: "Тот же текст.", Quote: "Тот же источник с совпадающим отпечатком документа."},
+			{ID: "num", URL: "https://num.dev/", Claim: "2016", Quote: "2016"},
+		},
+	}
+
+	links := []factLink{
+		{a: "en1", b: "ru1", relation: Same},
+		{a: "en2", b: "en3", relation: Same},
+		{a: "copy1", b: "copy2", relation: Same},
+	}
+
+	applyLedgerLinks(&l, links, pages)
+
+	if l.Agreed != 2 || l.CrossLanguage != 1 {
+		t.Fatalf("ledger Agreed=%d CrossLanguage=%d, want 2 and 1", l.Agreed, l.CrossLanguage)
+	}
+
+	byID := map[string]LabFact{}
+	for _, f := range l.Facts {
+		byID[f.ID] = f
+	}
+
+	for _, id := range []string{"en1", "ru1"} {
+		f := byID[id]
+		if !f.CrossLanguage || f.Agree != 2 || !slices.Equal(f.Languages, []string{"en", "ru"}) {
+			t.Errorf("%s: CrossLanguage=%v Agree=%d Languages=%v, want true 2 [en ru]", id, f.CrossLanguage, f.Agree, f.Languages)
+		}
+	}
+
+	for _, id := range []string{"en2", "en3"} {
+		f := byID[id]
+		if f.CrossLanguage || f.Agree != 2 || !slices.Equal(f.Languages, []string{"en"}) {
+			t.Errorf("%s: CrossLanguage=%v Agree=%d Languages=%v, want false 2 [en]", id, f.CrossLanguage, f.Agree, f.Languages)
+		}
+	}
+
+	for _, id := range []string{"copy1", "copy2"} {
+		f := byID[id]
+		if f.CrossLanguage || f.Agree != 1 || !slices.Equal(f.Languages, []string{"en", "ru"}) {
+			t.Errorf("%s: CrossLanguage=%v Agree=%d Languages=%v, want false 1 [en ru]", id, f.CrossLanguage, f.Agree, f.Languages)
+		}
+	}
+
+	if len(byID["num"].Languages) != 0 || byID["num"].CrossLanguage {
+		t.Errorf("num: Languages=%v CrossLanguage=%v, want empty and false", byID["num"].Languages, byID["num"].CrossLanguage)
 	}
 }

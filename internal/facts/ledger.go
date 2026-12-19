@@ -25,8 +25,10 @@ type LabFact struct {
 	Stale     bool       `json:"stale"`
 	// Facts of other pages that say the same share a group; Agree is how many
 	// independent texts its group spans, itself included.
-	Group string `json:"group"`
-	Agree int    `json:"agree"`
+	Group         string   `json:"group"`
+	Agree         int      `json:"agree"`
+	Languages     []string `json:"languages,omitempty"`
+	CrossLanguage bool     `json:"cross_language,omitempty"`
 	// The facts of the lab that cannot be true along with this one.
 	Contested []string `json:"contested,omitempty"`
 	// Read for an answer: the facts it is a restatement of.
@@ -46,8 +48,9 @@ type Ledger struct {
 	Rejected int     `json:"rejected"`
 	Seconds  float64 `json:"seconds_per_chunk"`
 	// Groups that two or more pages state, and facts something contests.
-	Agreed    int `json:"agreed"`
-	Contested int `json:"contested"`
+	Agreed        int `json:"agreed"`
+	Contested     int `json:"contested"`
+	CrossLanguage int `json:"cross_language,omitempty"`
 }
 
 // Most facts a lab shows at once; a find looks through far more.
@@ -184,12 +187,13 @@ func applyLedgerLinks(l *Ledger, links []factLink, t texts) {
 	index := map[string]int{}
 	for i, f := range l.Facts {
 		l.Facts[i].Group, l.Facts[i].Agree, l.Facts[i].Contested = f.ID, 1, nil
+		l.Facts[i].Languages, l.Facts[i].CrossLanguage = nil, false
 		if !f.Stale {
 			index[f.ID] = i
 		}
 	}
 
-	l.Agreed, l.Contested = 0, 0
+	l.Agreed, l.Contested, l.CrossLanguage = 0, 0, 0
 
 	groups := newSets(len(l.Facts))
 	var contradicts [][2]int
@@ -211,10 +215,15 @@ func applyLedgerLinks(l *Ledger, links []factLink, t texts) {
 
 	stated := map[int][]statement{}
 	members := map[int][]int{}
+	langs := map[int][]string{}
 
 	for i, f := range l.Facts {
 		root := groups.find(i)
 		stated[root] = append(stated[root], statement{f.URL, f.Quote})
+
+		if lang := factLang(f); lang != "" && !slices.Contains(langs[root], lang) {
+			langs[root] = append(langs[root], lang)
+		}
 
 		if !f.Stale {
 			members[root] = append(members[root], i)
@@ -222,11 +231,17 @@ func applyLedgerLinks(l *Ledger, links []factLink, t texts) {
 	}
 
 	agree := map[int]int{}
+	crossLang := map[int]bool{}
 	for root, group := range stated {
 		agree[root] = t.independent(group)
+		slices.Sort(langs[root])
 
 		if agree[root] > 1 {
 			l.Agreed++
+			if len(langs[root]) >= 2 {
+				crossLang[root] = true
+				l.CrossLanguage++
+			}
 		}
 	}
 
@@ -252,6 +267,10 @@ func applyLedgerLinks(l *Ledger, links []factLink, t texts) {
 	for i, f := range l.Facts {
 		root := groups.find(i)
 		l.Facts[i].Group, l.Facts[i].Agree = l.Facts[root].ID, agree[root]
+		if len(langs[root]) > 0 {
+			l.Facts[i].Languages = slices.Clone(langs[root])
+		}
+		l.Facts[i].CrossLanguage = crossLang[root]
 
 		if f.Stale {
 			continue

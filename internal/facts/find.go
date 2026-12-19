@@ -24,6 +24,7 @@ const (
 	OnlyAgreed    = "agreed"
 	OnlyContested = "contested"
 	OnlyCopied    = "copied"
+	OnlyCrossLang = "cross_language"
 )
 
 // FactQuery picks a lab's facts for an agent to read: by meaning when the
@@ -39,9 +40,11 @@ type FactQuery struct {
 type Group struct {
 	Facts []LabFact
 	// Independent texts stating it: copies and quotations of one text once.
-	Agree   int
-	Against []LabFact
-	Score   float64
+	Agree         int
+	Languages     []string
+	CrossLanguage bool
+	Against       []LabFact
+	Score         float64
 }
 
 // Pages is how many pages state the group, copies included.
@@ -155,6 +158,16 @@ func groupsOf(facts []LabFact) []Group {
 			order = append(order, f.Group)
 		}
 
+		if f.CrossLanguage {
+			g.CrossLanguage = true
+		}
+
+		for _, lang := range f.Languages {
+			if lang != "" && !slices.Contains(g.Languages, lang) {
+				g.Languages = append(g.Languages, lang)
+			}
+		}
+
 		g.Facts = append(g.Facts, f)
 	}
 
@@ -162,6 +175,7 @@ func groupsOf(facts []LabFact) []Group {
 
 	for _, k := range order {
 		g := byKey[k]
+		slices.Sort(g.Languages)
 		mine := map[string]bool{}
 
 		for _, f := range g.Facts {
@@ -190,6 +204,8 @@ func keeps(g Group, only string) bool {
 		return len(g.Against) > 0
 	case OnlyCopied:
 		return g.Pages() > g.Agree
+	case OnlyCrossLang:
+		return g.CrossLanguage
 	}
 
 	return true
