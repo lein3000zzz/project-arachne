@@ -13,6 +13,7 @@ import (
 	"web-crawler/internal/endpoints"
 	"web-crawler/internal/facts"
 	"web-crawler/internal/history"
+	"web-crawler/internal/hypotheses"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/pages"
@@ -292,6 +293,8 @@ func main() {
 	if cfg.Facts.Enabled {
 		services.Facts = facts.NewLedgerService(factStore).FindsBy(embedder)
 	}
+
+	services.Hypotheses = hypotheses.NewService(hypotheses.NewPostgresStore(db), labService, services.Facts, chat)
 
 	services.Questions = questions.NewStore(db)
 	services.History = history.NewService(history.NewPostgresStore(db))
