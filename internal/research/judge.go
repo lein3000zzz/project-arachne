@@ -211,23 +211,7 @@ type verdict struct {
 // judge has the model judge a batch of works by what they show. A work its
 // answer leaves out stays pending, for a later batch or run.
 func (s *Service) judge(ctx context.Context, lab labs.Detail, subs []Subtopic, batch []Work) ([]verdict, error) {
-	var b strings.Builder
-
-	fmt.Fprintf(&b, "TOPIC: %s\n\nSUBTOPICS:\n", topicOf(lab))
-
-	for i, sub := range subs {
-		fmt.Fprintf(&b, "%d. %s: %s\n", i+1, sub.Name, sub.Focus)
-	}
-
-	b.WriteString("\nWORKS:\n")
-
-	for i, w := range batch {
-		fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, strings.Join(described(w), ", "), cut(titleOf(w), 200))
-
-		if w.Snippet != "" {
-			fmt.Fprintf(&b, "   %s\n", cut(w.Snippet, snippetRunes))
-		}
-	}
+	prompt := buildJudgePrompt(lab, subs, batch)
 
 	var reply struct {
 		Works []struct {
@@ -238,7 +222,7 @@ func (s *Service) judge(ctx context.Context, lab labs.Detail, subs []Subtopic, b
 		} `json:"works"`
 	}
 
-	if err := s.ask(ctx, judgePrompt, b.String(), &reply); err != nil {
+	if err := s.ask(ctx, judgePrompt, prompt, &reply); err != nil {
 		return nil, err
 	}
 
@@ -268,6 +252,79 @@ func (s *Service) judge(ctx context.Context, lab labs.Detail, subs []Subtopic, b
 	}
 
 	return out, nil
+}
+
+func buildJudgePrompt(lab labs.Detail, subs []Subtopic, batch []Work) string {
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "TOPIC: %s\n\nSUBTOPICS:\n", topicOf(lab))
+
+	for i, sub := range subs {
+		fmt.Fprintf(&b, "%d. %s: %s\n", i+1, sub.Name, sub.Focus)
+	}
+
+	b.WriteString("\nWORKS:\n")
+
+	for i, w := range batch {
+		fmt.Fprintf(&b, "%d. [%s] %s\n", i+1, strings.Join(described(w), ", "), cut(titleOf(w), 200))
+
+		if w.Snippet != "" {
+			fmt.Fprintf(&b, "   %s\n", cut(w.Snippet, snippetRunes))
+		}
+	}
+
+	if block := formatProtocolCriteria(lab.Protocol); block != "" {
+		b.WriteString("\n")
+		b.WriteString(block)
+	}
+
+	return b.String()
+}
+
+func formatProtocolCriteria(p labs.Protocol) string {
+	if p.IsEmpty() {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("Protocol criteria:\n")
+
+	if q := strings.TrimSpace(p.ResearchQuestion); q != "" {
+		fmt.Fprintf(&b, "- Research question: %s\n", cut(q, 300))
+	}
+
+	if len(p.InclusionCriteria) > 0 {
+		fmt.Fprintf(&b, "- Inclusion: %s\n", strings.Join(p.InclusionCriteria, "; "))
+	}
+
+	if len(p.ExclusionCriteria) > 0 {
+		fmt.Fprintf(&b, "- Exclusion: %s\n", strings.Join(p.ExclusionCriteria, "; "))
+	}
+
+	switch {
+	case p.MinYear > 0 && p.MaxYear > 0:
+		fmt.Fprintf(&b, "- Year range: %d-%d\n", p.MinYear, p.MaxYear)
+	case p.MinYear > 0:
+		fmt.Fprintf(&b, "- Year range: >= %d\n", p.MinYear)
+	case p.MaxYear > 0:
+		fmt.Fprintf(&b, "- Year range: <= %d\n", p.MaxYear)
+	}
+
+	if len(p.Languages) > 0 {
+		fmt.Fprintf(&b, "- Languages: %s\n", strings.Join(p.Languages, ", "))
+	}
+
+	if len(p.SourceTypes) > 0 {
+		fmt.Fprintf(&b, "- Source types: %s\n", strings.Join(p.SourceTypes, ", "))
+	}
+
+	if notes := strings.TrimSpace(p.Notes); notes != "" {
+		fmt.Fprintf(&b, "- Notes: %s\n", cut(notes, 300))
+	}
+
+	b.WriteString("Apply these protocol criteria and cite the matched or violated criterion in each verdict reason.\n")
+
+	return b.String()
 }
 
 func described(w Work) []string {

@@ -2,6 +2,7 @@ package labs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 	"web-crawler/internal/copies"
@@ -41,7 +42,7 @@ const (
 			JOIN pages p ON p.id = sp.page_id
 			JOIN page_reviews r ON r.url = p.url
 			WHERE s.lab_id = l.id AND p.status BETWEEN 200 AND 299 AND r.decision = 'skip'),
-		l.engines, l.watch_hours, l.watch_last_at, l.watch_next_at`
+		l.engines, l.watch_hours, l.watch_last_at, l.watch_next_at, l.protocol`
 
 	sourceColumns = `
 		s.id, s.lab_id, s.kind, s.url, s.scope, s.max_depth, s.max_links, s.created_at, s.query, s.engines, s.reason,
@@ -52,11 +53,24 @@ const (
 )
 
 func scanLab(row pgx.CollectableRow) (Lab, error) {
-	var l Lab
-	err := row.Scan(&l.ID, &l.Name, &l.Topic, &l.CreatedAt, &l.UpdatedAt, &l.Sources, &l.Pages, &l.SetAside, &l.Engines,
-		&l.WatchHours, &l.WatchLastAt, &l.WatchNextAt)
+	var (
+		l           Lab
+		rawProtocol []byte
+	)
 
-	return l, err
+	err := row.Scan(&l.ID, &l.Name, &l.Topic, &l.CreatedAt, &l.UpdatedAt, &l.Sources, &l.Pages, &l.SetAside, &l.Engines,
+		&l.WatchHours, &l.WatchLastAt, &l.WatchNextAt, &rawProtocol)
+	if err != nil {
+		return Lab{}, err
+	}
+
+	if len(rawProtocol) > 0 {
+		if err := json.Unmarshal(rawProtocol, &l.Protocol); err != nil {
+			return Lab{}, err
+		}
+	}
+
+	return l, nil
 }
 
 func scanSource(row pgx.CollectableRow) (Source, error) {
@@ -149,6 +163,46 @@ func (s *PostgresStore) SetWatch(ctx context.Context, ownerID, labID string, hou
 	}
 
 	return s.Get(ctx, ownerID, labID)
+}
+
+func (s *PostgresStore) GetProtocol(ctx context.Context, ownerID, labID string) (Protocol, error) {
+	var raw []byte
+
+	err := s.pool.QueryRow(ctx, `SELECT protocol FROM labs WHERE id = $1 AND owner_id = $2`, labID, ownerID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Protocol{}, ErrNotFound
+	}
+
+	if err != nil {
+		return Protocol{}, err
+	}
+
+	var p Protocol
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return Protocol{}, err
+		}
+	}
+
+	return p, nil
+}
+
+func (s *PostgresStore) SetProtocol(ctx context.Context, ownerID, labID string, protocol Protocol) (Protocol, error) {
+	raw, err := json.Marshal(protocol)
+	if err != nil {
+		return Protocol{}, err
+	}
+
+	tag, err := s.pool.Exec(ctx, `UPDATE labs SET protocol = $3, updated_at = now() WHERE id = $1 AND owner_id = $2`, labID, ownerID, raw)
+	if err == nil && tag.RowsAffected() == 0 {
+		return Protocol{}, ErrNotFound
+	}
+
+	if err != nil {
+		return Protocol{}, err
+	}
+
+	return protocol, nil
 }
 
 func (s *PostgresStore) DueWatches(ctx context.Context, now time.Time, limit int) ([]DueWatch, error) {

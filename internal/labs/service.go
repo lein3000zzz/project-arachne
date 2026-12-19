@@ -18,6 +18,8 @@ type Store interface {
 	Create(ctx context.Context, ownerID string, name, topic string, engines []string) (Lab, error)
 	SetEngines(ctx context.Context, ownerID, labID string, engines []string) (Lab, error)
 	SetWatch(ctx context.Context, ownerID, labID string, hours int) (Lab, error)
+	GetProtocol(ctx context.Context, ownerID, labID string) (Protocol, error)
+	SetProtocol(ctx context.Context, ownerID, labID string, protocol Protocol) (Protocol, error)
 	DueWatches(ctx context.Context, now time.Time, limit int) ([]DueWatch, error)
 	MarkWatched(ctx context.Context, labID string, at, nextAt time.Time) error
 	Rename(ctx context.Context, ownerID, labID, name, topic string) (Lab, error)
@@ -186,6 +188,19 @@ func (s *Service) SetWatch(ctx context.Context, ownerID, labID string, hours int
 	}
 
 	return s.store.SetWatch(ctx, ownerID, labID, hours)
+}
+
+func (s *Service) GetProtocol(ctx context.Context, ownerID, labID string) (Protocol, error) {
+	return s.store.GetProtocol(ctx, ownerID, labID)
+}
+
+func (s *Service) SetProtocol(ctx context.Context, ownerID, labID string, protocol Protocol) (Protocol, error) {
+	clean, err := protocol.Normalize()
+	if err != nil {
+		return Protocol{}, err
+	}
+
+	return s.store.SetProtocol(ctx, ownerID, labID, clean)
 }
 
 // Rename sets what the lab is called and what it is about - the model's draft
@@ -480,6 +495,10 @@ func (s *Service) forget(ctx context.Context, ownerID string, sources []Source) 
 
 func (s *Service) Pages(ctx context.Context, ownerID, labID string, limit int) ([]Page, error) {
 	return s.store.Pages(ctx, ownerID, labID, limit)
+}
+
+func (s *Service) QualityPages(ctx context.Context, ownerID, labID string) ([]QualityPage, error) {
+	return s.store.QualityPages(ctx, ownerID, labID)
 }
 
 // PageURLs returns the pages a search restricted to these labs may return.
