@@ -3,6 +3,7 @@ package labs
 import (
 	"context"
 	"errors"
+	"time"
 	"web-crawler/internal/copies"
 
 	"github.com/jackc/pgx/v5"
@@ -40,7 +41,7 @@ const (
 			JOIN pages p ON p.id = sp.page_id
 			JOIN page_reviews r ON r.url = p.url
 			WHERE s.lab_id = l.id AND p.status BETWEEN 200 AND 299 AND r.decision = 'skip'),
-		l.engines`
+		l.engines, l.watch_hours, l.watch_last_at, l.watch_next_at`
 
 	sourceColumns = `
 		s.id, s.lab_id, s.kind, s.url, s.scope, s.max_depth, s.max_links, s.created_at, s.query, s.engines, s.reason,
@@ -52,7 +53,8 @@ const (
 
 func scanLab(row pgx.CollectableRow) (Lab, error) {
 	var l Lab
-	err := row.Scan(&l.ID, &l.Name, &l.Topic, &l.CreatedAt, &l.UpdatedAt, &l.Sources, &l.Pages, &l.SetAside, &l.Engines)
+	err := row.Scan(&l.ID, &l.Name, &l.Topic, &l.CreatedAt, &l.UpdatedAt, &l.Sources, &l.Pages, &l.SetAside, &l.Engines,
+		&l.WatchHours, &l.WatchLastAt, &l.WatchNextAt)
 
 	return l, err
 }
@@ -130,6 +132,71 @@ func (s *PostgresStore) SetEngines(ctx context.Context, ownerID, labID string, e
 	}
 
 	return s.Get(ctx, ownerID, labID)
+}
+
+func (s *PostgresStore) SetWatch(ctx context.Context, ownerID, labID string, hours int) (Lab, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE labs
+		SET watch_hours = $3,
+		    watch_next_at = CASE WHEN $3 > 0 THEN now() + make_interval(hours => $3) ELSE NULL END
+		WHERE id = $1 AND owner_id = $2`, labID, ownerID, hours)
+	if err == nil && tag.RowsAffected() == 0 {
+		return Lab{}, ErrNotFound
+	}
+
+	if err != nil {
+		return Lab{}, err
+	}
+
+	return s.Get(ctx, ownerID, labID)
+}
+
+func (s *PostgresStore) DueWatches(ctx context.Context, now time.Time, limit int) ([]DueWatch, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, owner_id, watch_hours
+		FROM labs
+		WHERE watch_hours > 0 AND watch_next_at <= $1
+		ORDER BY watch_next_at ASC, id ASC
+		LIMIT $2`, now, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (DueWatch, error) {
+		var d DueWatch
+		err := row.Scan(&d.ID, &d.OwnerID, &d.WatchHours)
+		return d, err
+	})
+}
+
+func (s *PostgresStore) MarkWatched(ctx context.Context, labID string, at, nextAt time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE labs
+		SET watch_last_at = $2,
+		    watch_next_at = CASE WHEN watch_hours > 0 THEN $3 ELSE NULL END
+		WHERE id = $1`, labID, at, nextAt)
+
+	return err
+}
+
+const watchLockKey = 0x6c61627761746368
+
+// TryWatchLock holds the lab watch advisory lock across search processes until release.
+func (s *PostgresStore) TryWatchLock(ctx context.Context) (release func(), ok bool, err error) {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, watchLockKey).Scan(&ok); err != nil || !ok {
+		conn.Release()
+		return nil, false, err
+	}
+
+	return func() {
+		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, watchLockKey)
+		conn.Release()
+	}, true, nil
 }
 
 func (s *PostgresStore) Rename(ctx context.Context, ownerID, labID, name, topic string) (Lab, error) {

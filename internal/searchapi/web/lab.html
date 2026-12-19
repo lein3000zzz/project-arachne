@@ -264,6 +264,18 @@
       <p class="note" id="engineNote" aria-live="polite"></p>
     </div>
     <div class="settings-card">
+      <h2>Scheduled watch</h2>
+      <p class="note">Re-crawls this lab's web sources on a schedule. Off by default.</p>
+      <div class="segmented" id="watchControl" role="group" aria-label="Scheduled watch">
+        <button type="button" class="seg" data-watch="0" aria-pressed="true">Off</button>
+        <button type="button" class="seg" data-watch="24" aria-pressed="false">Daily</button>
+        <button type="button" class="seg" data-watch="168" aria-pressed="false">Weekly</button>
+        <button type="button" class="seg" data-watch="720" aria-pressed="false">Monthly</button>
+      </div>
+      <p class="note" id="watchSchedule"></p>
+      <p class="note" id="watchNote" aria-live="polite"></p>
+    </div>
+    <div class="settings-card">
       <h2>Delete</h2>
       <div class="buttons">
         <button type="button" class="action danger" id="deleteLab">Delete lab</button>
@@ -799,6 +811,7 @@ async function load() {
 
   sources.set(lab.sources);
   renderEngines(lab.engines);
+  renderWatch(lab);
 
   const [researching, building] = await Promise.all([loadResearch(), loadArtifacts(), loadPages(), loadReferences(), loadQuality(), loadFacts(), loadGaps(), loadChanges()]);
   const kCount = (ledger && ledger.facts ? ledger.facts.length : 0) || allPages.length || lab.sources.length || "";
@@ -1193,6 +1206,44 @@ async function saveEngines() {
     $("engineNote").replaceChildren(el("span", { class: "error" }, err.message));
   }
 }
+
+function formatWatchTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function renderWatch(l) {
+  const hours = l && l.watch_hours ? l.watch_hours : 0;
+  document.querySelectorAll("#watchControl .seg").forEach((b) => {
+    b.setAttribute("aria-pressed", String(Number(b.dataset.watch) === hours));
+  });
+  const parts = [];
+  if (hours > 0 && l.watch_next_at) parts.push("Next run: " + formatWatchTime(l.watch_next_at));
+  if (l && l.watch_last_at) parts.push("Last run: " + formatWatchTime(l.watch_last_at));
+  $("watchSchedule").textContent = parts.join(" · ");
+}
+
+document.querySelectorAll("#watchControl .seg").forEach((b) => b.addEventListener("click", async () => {
+  const hours = Number(b.dataset.watch);
+  if (lab && (lab.watch_hours || 0) === hours) return;
+  const buttons = document.querySelectorAll("#watchControl .seg");
+  buttons.forEach((x) => { x.disabled = true; });
+  $("watchNote").textContent = "";
+  try {
+    const updated = await send("PUT", `${base}/watch`, { watch_hours: hours });
+    lab.watch_hours = updated.watch_hours;
+    lab.watch_last_at = updated.watch_last_at;
+    lab.watch_next_at = updated.watch_next_at;
+    renderWatch(lab);
+    $("watchNote").textContent = hours ? "Saved." : "Watch turned off.";
+  } catch (err) {
+    $("watchNote").replaceChildren(el("span", { class: "error" }, err.message));
+  } finally {
+    buttons.forEach((x) => { x.disabled = false; });
+  }
+}));
 
 const stopNames = {
   saturated: "new rounds found little new", budget: "the judging budget was spent: research again to go on",

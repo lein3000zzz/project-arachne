@@ -19,6 +19,7 @@ type LabService interface {
 	List(ctx context.Context, ownerID string) ([]labs.Lab, error)
 	Create(ctx context.Context, ownerID, name, topic string, sources []labs.SourceRequest, engines []string) (labs.Detail, error)
 	SetEngines(ctx context.Context, ownerID, labID string, engines []string) (labs.Lab, error)
+	SetWatch(ctx context.Context, ownerID, labID string, hours int) (labs.Lab, error)
 	Rename(ctx context.Context, ownerID, labID, name, topic string) (labs.Lab, error)
 	Get(ctx context.Context, ownerID, labID string) (labs.Detail, error)
 	Delete(ctx context.Context, ownerID, labID string) error
@@ -62,6 +63,10 @@ type enginesRequest struct {
 	Engines []string `json:"engines"`
 }
 
+type watchRequest struct {
+	WatchHours *int `json:"watch_hours"`
+}
+
 type addSourcesRequest struct {
 	Sources []labs.SourceRequest `json:"sources"`
 }
@@ -102,6 +107,23 @@ func (h *labsHandler) setEngines(w http.ResponseWriter, r *http.Request) {
 
 	h.withLab(w, r, func(ctx context.Context, owner, lab string) (int, any, error) {
 		updated, err := h.service.SetEngines(ctx, owner, lab, req.Engines)
+		return http.StatusOK, updated, err
+	})
+}
+
+func (h *labsHandler) setWatch(w http.ResponseWriter, r *http.Request) {
+	var req watchRequest
+	if !decodeLabBody(w, r, &req, "body must be JSON: {watch_hours: 0|24|168|720}") {
+		return
+	}
+
+	if req.WatchHours == nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "body must be JSON: {watch_hours: 0|24|168|720}"})
+		return
+	}
+
+	h.withLab(w, r, func(ctx context.Context, owner, lab string) (int, any, error) {
+		updated, err := h.service.SetWatch(ctx, owner, lab, *req.WatchHours)
 		return http.StatusOK, updated, err
 	})
 }
@@ -300,7 +322,7 @@ func labFailure(logger *zap.SugaredLogger, err error) (int, string) {
 		return http.StatusNotFound, err.Error()
 	case errors.Is(err, labs.ErrNameTaken), errors.Is(err, labs.ErrSourceExists):
 		return http.StatusConflict, err.Error()
-	case errors.Is(err, labs.ErrInvalid):
+	case errors.Is(err, labs.ErrInvalid), errors.Is(err, labs.ErrInvalidWatch):
 		return http.StatusBadRequest, err.Error()
 	case errors.Is(err, labs.ErrCrawlingDisabled), errors.Is(err, labs.ErrUploadsDisabled):
 		return http.StatusServiceUnavailable, err.Error()

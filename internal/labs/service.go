@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 	"web-crawler/internal/llm"
@@ -16,6 +17,9 @@ import (
 type Store interface {
 	Create(ctx context.Context, ownerID string, name, topic string, engines []string) (Lab, error)
 	SetEngines(ctx context.Context, ownerID, labID string, engines []string) (Lab, error)
+	SetWatch(ctx context.Context, ownerID, labID string, hours int) (Lab, error)
+	DueWatches(ctx context.Context, now time.Time, limit int) ([]DueWatch, error)
+	MarkWatched(ctx context.Context, labID string, at, nextAt time.Time) error
 	Rename(ctx context.Context, ownerID, labID, name, topic string) (Lab, error)
 	Get(ctx context.Context, ownerID, labID string) (Lab, error)
 	List(ctx context.Context, ownerID string) ([]Lab, error)
@@ -173,6 +177,14 @@ func (s *Service) SetEngines(ctx context.Context, ownerID, labID string, engines
 	}
 
 	return s.store.SetEngines(ctx, ownerID, labID, engines)
+}
+
+func (s *Service) SetWatch(ctx context.Context, ownerID, labID string, hours int) (Lab, error) {
+	if !ValidWatchHours(hours) {
+		return Lab{}, ErrInvalidWatch
+	}
+
+	return s.store.SetWatch(ctx, ownerID, labID, hours)
 }
 
 // Rename sets what the lab is called and what it is about - the model's draft

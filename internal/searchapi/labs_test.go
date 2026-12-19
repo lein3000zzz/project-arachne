@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"web-crawler/internal/answer"
 	"web-crawler/internal/labs"
 )
@@ -16,13 +17,15 @@ import (
 type fakeLabs struct {
 	LabService
 
-	owner   string
-	labIDs  []string
-	created createLabRequest
-	request string
-	picks   []labs.Cited
-	files   []labs.File
-	err     error
+	owner      string
+	labIDs     []string
+	created    createLabRequest
+	request    string
+	picks      []labs.Cited
+	files      []labs.File
+	watchHours int
+	watchCalls int
+	err        error
 }
 
 func (f *fakeLabs) AddUploads(_ context.Context, owner, lab string, files []labs.File) (labs.Detail, error) {
@@ -58,6 +61,22 @@ func (f *fakeLabs) Get(_ context.Context, owner, lab string) (labs.Detail, error
 func (f *fakeLabs) Rename(_ context.Context, owner, lab, name, topic string) (labs.Lab, error) {
 	f.owner, f.labIDs, f.created = owner, []string{lab}, createLabRequest{Name: name, Topic: topic}
 	return labs.Lab{ID: lab, Name: name, Topic: topic}, f.err
+}
+
+func (f *fakeLabs) SetWatch(_ context.Context, owner, lab string, hours int) (labs.Lab, error) {
+	f.owner, f.labIDs, f.watchHours = owner, []string{lab}, hours
+	f.watchCalls++
+	if f.err != nil {
+		return labs.Lab{}, f.err
+	}
+
+	out := labs.Lab{ID: lab, WatchHours: hours}
+	if hours > 0 {
+		next := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC).Add(time.Duration(hours) * time.Hour)
+		out.WatchNextAt = &next
+	}
+
+	return out, nil
 }
 
 func (f *fakeLabs) Delete(_ context.Context, owner, lab string) error {
@@ -185,6 +204,7 @@ func TestLabErrorsMapToStatuses(t *testing.T) {
 		{labs.ErrNameTaken, http.StatusConflict},
 		{labs.ErrSourceExists, http.StatusConflict},
 		{fmt.Errorf("%w: bad", labs.ErrInvalid), http.StatusBadRequest},
+		{labs.ErrInvalidWatch, http.StatusBadRequest},
 		{labs.ErrCrawlingDisabled, http.StatusServiceUnavailable},
 		{context.DeadlineExceeded, http.StatusGatewayTimeout},
 		{errors.New("postgres is down"), http.StatusInternalServerError},
@@ -263,5 +283,49 @@ func TestALabIsRenamed(t *testing.T) {
 
 	if rec := serveLabs(&fakeLabs{}, http.MethodPut, "/api/labs/7", `{"name":"Zig"}`); rec.Code != http.StatusNotFound {
 		t.Errorf("an old numeric id: %d", rec.Code)
+	}
+}
+
+func TestLabWatchEndpoint(t *testing.T) {
+	f := &fakeLabs{}
+	handler := newTestHandler(Services{Labs: f}, testConfig())
+
+	unauth := do(handler, httptest.NewRequest(http.MethodPut, "/api/labs/"+tid(7)+"/watch", strings.NewReader(`{"watch_hours":24}`)))
+	if unauth.Code != http.StatusUnauthorized || f.watchCalls != 0 {
+		t.Fatalf("unauthenticated: %d, calls=%d", unauth.Code, f.watchCalls)
+	}
+
+	for _, hours := range []int{0, 24, 168, 720} {
+		rec := serveLabs(f, http.MethodPut, "/api/labs/"+tid(7)+"/watch", fmt.Sprintf(`{"watch_hours":%d}`, hours))
+		if rec.Code != http.StatusOK || f.owner != testUser.ID || f.labIDs[0] != tid(7) || f.watchHours != hours {
+			t.Errorf("hours=%d: %d %s (owner=%s ids=%v got=%d)", hours, rec.Code, rec.Body, f.owner, f.labIDs, f.watchHours)
+		}
+
+		hasNext := strings.Contains(rec.Body.String(), `"watch_next_at"`)
+		if (hours > 0) != hasNext {
+			t.Errorf("hours=%d: watch_next_at present=%v in %s", hours, hasNext, rec.Body)
+		}
+	}
+
+	for _, body := range []string{`{}`, `{"watch_hours":24,"extra":1}`, `{"watch_hours":"24"}`, `not-json`} {
+		if rec := serveLabs(&fakeLabs{}, http.MethodPut, "/api/labs/"+tid(7)+"/watch", body); rec.Code != http.StatusBadRequest {
+			t.Errorf("body %s: %d, want 400", body, rec.Code)
+		}
+	}
+
+	if rec := serveLabs(&fakeLabs{err: labs.ErrInvalidWatch}, http.MethodPut, "/api/labs/"+tid(7)+"/watch", `{"watch_hours":12}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("invalid watch interval: %d, want 400", rec.Code)
+	}
+
+	if rec := serveLabs(&fakeLabs{err: labs.ErrNotFound}, http.MethodPut, "/api/labs/"+tid(7)+"/watch", `{"watch_hours":24}`); rec.Code != http.StatusNotFound {
+		t.Errorf("missing lab: %d, want 404", rec.Code)
+	}
+
+	if rec := serveLabs(&fakeLabs{}, http.MethodPut, "/api/labs/7/watch", `{"watch_hours":24}`); rec.Code != http.StatusNotFound {
+		t.Errorf("malformed lab id: %d, want 404", rec.Code)
+	}
+
+	if rec := serveLabs(nil, http.MethodPut, "/api/labs/"+tid(7)+"/watch", `{"watch_hours":24}`); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("nil labs service: %d, want 503", rec.Code)
 	}
 }

@@ -14,7 +14,24 @@ var (
 	ErrNameTaken    = errors.New("you already have a lab with that name")
 	ErrSourceExists = errors.New("the lab already has that source")
 	ErrInvalid      = errors.New("invalid lab request")
+	ErrInvalidWatch = errors.New("watch_hours must be 0, 24, 168, or 720")
 )
+
+const (
+	WatchOff     = 0
+	WatchDaily   = 24
+	WatchWeekly  = 168
+	WatchMonthly = 720
+)
+
+func ValidWatchHours(hours int) bool {
+	switch hours {
+	case WatchOff, WatchDaily, WatchWeekly, WatchMonthly:
+		return true
+	default:
+		return false
+	}
+}
 
 type Lab struct {
 	ID        string    `json:"id"`
@@ -28,7 +45,16 @@ type Lab struct {
 	// Of those, turned down on review before indexing.
 	SetAside int `json:"set_aside"`
 	// The external search engines research may use for this lab.
-	Engines []string `json:"engines"`
+	Engines     []string   `json:"engines"`
+	WatchHours  int        `json:"watch_hours"`
+	WatchLastAt *time.Time `json:"watch_last_at,omitempty"`
+	WatchNextAt *time.Time `json:"watch_next_at,omitempty"`
+}
+
+type DueWatch struct {
+	ID         string
+	OwnerID    string
+	WatchHours int
 }
 
 const (

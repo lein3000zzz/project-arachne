@@ -209,7 +209,8 @@ func main() {
 
 	uploadStore := uploads.NewStore(db, func(ctx context.Context, url string) error { return store.Replace(ctx, url, nil) })
 
-	labService := labs.NewService(labs.NewPostgresStore(db), labRuns, chat, labs.Limits{
+	labStore := labs.NewPostgresStore(db)
+	labService := labs.NewService(labStore, labRuns, chat, labs.Limits{
 		MaxSources:     cfg.Labs.MaxSources,
 		DefaultEngines: cfg.WebSearch.DefaultEngines,
 		Documents:      cfg.Documents.Enabled,
@@ -332,6 +333,10 @@ func main() {
 
 	// Reports are checked against the pages they cite whenever one changes.
 	go artifacts.Watch(ctx, logger, artifacts.NewPostgresStore(db), store, time.Minute)
+
+	if labRuns != nil {
+		go labs.NewWatcher(logger, labStore, labService, 5*time.Minute).Run(ctx)
+	}
 
 	if digester != nil {
 		go digester.Run(ctx)
