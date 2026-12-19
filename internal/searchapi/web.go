@@ -16,6 +16,9 @@ var loginHTML []byte
 //go:embed web/lab.html
 var labHTML []byte
 
+//go:embed web/atlas.html
+var atlasHTML []byte
+
 //go:embed web/artifact.html
 var artifactHTML []byte
 
@@ -43,6 +46,8 @@ func servePage(w http.ResponseWriter, page []byte) {
 func serveIndex(w http.ResponseWriter, _ *http.Request) { servePage(w, indexHTML) }
 
 func serveLab(w http.ResponseWriter, _ *http.Request) { servePage(w, labHTML) }
+
+func serveAtlas(w http.ResponseWriter, _ *http.Request) { servePage(w, atlasHTML) }
 
 func serveArtifact(w http.ResponseWriter, _ *http.Request) { servePage(w, artifactHTML) }
 

@@ -361,6 +361,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("GET /{$}", signIn.page(serveIndex))
 	mux.Handle("GET /labs/{id}", signIn.page(serveLab))
 	mux.Handle("GET /topics/{id}", signIn.page(serveLab))
+	mux.Handle("GET /atlas", signIn.page(serveAtlas))
 	mux.Handle("GET /labs/{id}/artifacts/{artifact}", signIn.page(serveArtifact))
 	mux.HandleFunc("GET /favicon.svg", serveFavicon)
 	mux.HandleFunc("GET /api/ui", func(w http.ResponseWriter, _ *http.Request) {
