@@ -13,10 +13,15 @@ GO           ?= go
 ENV_FILE     ?= main.env
 EMBEDDERS    := ollama vllm
 # Every optional profile, so down and reset stop whatever a previous run started.
-ALL_PROFILES := ollama,vllm,reranker,documents,tools
+ALL_PROFILES := ollama,vllm,reranker,documents,observability,tools
+# Opt-in tracing and Kafka UI (OBSERVABILITY=1); off by default to keep single-node
+# deployments lean. Tracing exports asynchronously when Jaeger is absent.
+OBSERVABILITY ?= 0
+OBSERVABILITY_PROFILE := $(if $(filter 1 true yes,$(OBSERVABILITY)),observability)
+JAEGER_SERVICE        := $(if $(OBSERVABILITY_PROFILE),jaeger)
 # Not waited on: nothing depends on the UI, and it fails its first start whenever
 # it beats the broker up.
-UI           := kafka-ui
+UI := $(if $(OBSERVABILITY_PROFILE),kafka-ui)
 
 REDIS_PASSWORD             ?= arachne-redis
 POSTGRES_PASSWORD          ?= arachne-postgres
@@ -89,9 +94,9 @@ ifeq ($(filter $(RERANKER),local external off),)
 $(error RERANKER is local, external or off, not "$(RERANKER)")
 endif
 
-export COMPOSE_PROFILES := $(subst $(space),$(comma),$(strip $(MODEL_SERVICES) $(DOCUMENTS_PROFILE)))
+export COMPOSE_PROFILES := $(subst $(space),$(comma),$(strip $(MODEL_SERVICES) $(DOCUMENTS_PROFILE) $(OBSERVABILITY_PROFILE)))
 
-INFRA := vault postgres redis broker jaeger milvus searxng $(MODEL_SERVICES) $(DOCUMENTS_SERVICE)
+INFRA := $(strip vault postgres redis broker $(JAEGER_SERVICE) milvus searxng $(MODEL_SERVICES) $(DOCUMENTS_SERVICE))
 
 
 EMBEDDING_MODEL ?= $(call config_value,embedding,model)
@@ -168,7 +173,10 @@ help:
 	@echo ""
 	@echo "research:  make up OPENALEX_API_KEY=...   free key from openalex.org: 10x the keyless daily budget"
 	@echo ""
-	@echo "UI: kafka-ui http://localhost:8080  jaeger http://localhost:16686"
+	@echo "observability (off by default to save RAM on single-node hosts):"
+	@echo "         OBSERVABILITY=1 make up   also start Jaeger and Kafka UI"
+	@echo ""
+	@echo "UI: kafka-ui http://localhost:8080  jaeger http://localhost:16686 (with OBSERVABILITY=1)"
 	@echo "    postgres localhost:5432          vault  http://localhost:8200"
 	@echo "    milvus   localhost:19530         ollama http://localhost:11434  vllm http://localhost:8001"
 
@@ -187,7 +195,9 @@ $(ENV_FILE):
 up: env
 	@$(MAKE) --no-print-directory stop-other-embedders
 	$(COMPOSE) up -d --wait $(INFRA)
+ifneq ($(UI),)
 	$(COMPOSE) up -d $(UI)
+endif
 	$(BOOTSTRAP) docker
 	$(MAKE) models
 	$(COMPOSE) up -d --build crawler search ranker
@@ -198,7 +208,9 @@ dev: env
 	@$(COMPOSE) stop crawler 2>/dev/null || true
 	@$(MAKE) --no-print-directory stop-other-embedders
 	$(COMPOSE_HOST) up -d --wait $(INFRA)
+ifneq ($(UI),)
 	$(COMPOSE_HOST) up -d $(UI)
+endif
 	$(BOOTSTRAP) host
 	$(MAKE) models
 	@echo ""
