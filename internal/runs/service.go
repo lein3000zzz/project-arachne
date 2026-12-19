@@ -27,6 +27,7 @@ type Request struct {
 	Links    int    `json:"links"`
 	Scope    string `json:"scope"`
 	UseCache bool   `json:"use_cache"`
+	Render   bool   `json:"render,omitempty"`
 	// An uploaded file's address; set only by labs, never read from a body.
 	Upload bool `json:"-"`
 }
@@ -78,7 +79,7 @@ func (s *Service) Prepare(req Request) (Request, error) {
 		req.Scope = ScopeSite
 	}
 
-	return Request{URL: run.StartURL, Depth: run.MaxDepth, Links: run.MaxLinks, Scope: req.Scope, UseCache: req.UseCache}, nil
+	return Request{URL: run.StartURL, Depth: run.MaxDepth, Links: run.MaxLinks, Scope: req.Scope, UseCache: req.UseCache, Render: req.Render}, nil
 }
 
 // Submit records the run, then puts it on the runs topic, where the crawler takes
@@ -145,11 +146,17 @@ func (s *Service) build(req Request) (*config.Run, error) {
 		return nil, err
 	}
 
+	var extra *config.ExtraTaskFlags
+	if req.Render {
+		extra = &config.ExtraTaskFlags{ParseRenderedHTML: true}
+	}
+
 	return &config.Run{
 		ID:           id,
 		UseCacheFlag: req.UseCache,
 		MaxDepth:     depth,
 		MaxLinks:     links,
+		ExtraFlags:   extra,
 		StartURL:     start,
 		Scope:        scope,
 	}, nil

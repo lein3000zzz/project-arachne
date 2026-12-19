@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 	"web-crawler/internal/auth"
 	"web-crawler/internal/hypotheses"
@@ -119,6 +120,18 @@ func (h *hypothesesHandler) markdown(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "" {
+		format = "md"
+	}
+
+	switch format {
+	case "md", "tex", "bib":
+	default:
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "format must be md, tex, or bib"})
+		return
+	}
+
 	lab, ok := parseID(r.PathValue("id"))
 	if !ok {
 		writeJSON(w, http.StatusNotFound, errorResponse{Error: labs.ErrNotFound.Error()})
@@ -136,15 +149,40 @@ func (h *hypothesesHandler) markdown(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), hypothesesTimeout)
 	defer cancel()
 
-	body, err := h.service.ExportMarkdown(ctx, user.ID, lab, id)
+	var (
+		body        string
+		contentType string
+		err         error
+	)
+
+	switch format {
+	case "md":
+		contentType = "text/markdown; charset=utf-8"
+		body, err = h.service.ExportMarkdown(ctx, user.ID, lab, id)
+	case "tex":
+		contentType = "application/x-tex; charset=utf-8"
+		var hyp hypotheses.Hypothesis
+		hyp, err = h.service.Get(ctx, user.ID, lab, id)
+		if err == nil {
+			body = hypotheses.ExportLaTeX(hyp)
+		}
+	case "bib":
+		contentType = "text/x-bibtex; charset=utf-8"
+		var hyp hypotheses.Hypothesis
+		hyp, err = h.service.Get(ctx, user.ID, lab, id)
+		if err == nil {
+			body = hypotheses.ExportBibTeX(hyp)
+		}
+	}
+
 	if err != nil {
 		status, message := h.failure(err)
 		writeJSON(w, status, errorResponse{Error: message})
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="hypothesis-`+id+`.md"`)
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", `attachment; filename="hypothesis-`+id+`.`+format+`"`)
 	_, _ = io.WriteString(w, body)
 }
 

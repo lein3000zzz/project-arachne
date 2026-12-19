@@ -198,6 +198,56 @@ func TestHypothesesCRUDAndMarkdown(t *testing.T) {
 		t.Errorf("markdown body = %q", rec.Body.String())
 	}
 
+	// Format query parameter supports tex and bib, rejecting unknown formats.
+	pub := time.Date(2025, 5, 1, 0, 0, 0, 0, time.UTC)
+	fh.item = hypotheses.Hypothesis{
+		ID:        hypID,
+		LabID:     labID,
+		Statement: "H1 updated",
+		Status:    hypotheses.StatusSupported,
+		Dossier: &hypotheses.Dossier{
+			Summary: "Supported.",
+			Supports: []hypotheses.EvidenceItem{{
+				FactID: "f1", Claim: "Confirmed", Quote: "Confirmed in lab.",
+				URL: "https://science.example/paper", Title: "Lab Study", Published: &pub, Stance: hypotheses.StanceSupports,
+			}},
+			Health: hypotheses.Health{SupportingTexts: 2, FactsChecked: 1},
+		},
+	}
+
+	rec = do(handler, signedIn(httptest.NewRequest(http.MethodGet, "/api/labs/"+labID+"/hypotheses/"+hypID+"/markdown?format=tex", nil)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tex: %d %s", rec.Code, rec.Body)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/x-tex; charset=utf-8" {
+		t.Errorf("tex Content-Type = %q", ct)
+	}
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "hypothesis-"+hypID+".tex") {
+		t.Errorf("tex Content-Disposition = %q", cd)
+	}
+	if !strings.Contains(rec.Body.String(), `\section{Hypothesis: H1 updated}`) {
+		t.Errorf("tex body = %s", rec.Body.String())
+	}
+
+	rec = do(handler, signedIn(httptest.NewRequest(http.MethodGet, "/api/labs/"+labID+"/hypotheses/"+hypID+"/markdown?format=bib", nil)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bib: %d %s", rec.Code, rec.Body)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "text/x-bibtex; charset=utf-8" {
+		t.Errorf("bib Content-Type = %q", ct)
+	}
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "hypothesis-"+hypID+".bib") {
+		t.Errorf("bib Content-Disposition = %q", cd)
+	}
+	if !strings.Contains(rec.Body.String(), "@online{science2025lab,") {
+		t.Errorf("bib body = %s", rec.Body.String())
+	}
+
+	rec = do(handler, signedIn(httptest.NewRequest(http.MethodGet, "/api/labs/"+labID+"/hypotheses/"+hypID+"/markdown?format=xml", nil)))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("invalid format: %d, want 400", rec.Code)
+	}
+
 	// Delete returns 204 No Content.
 	rec = do(handler, signedIn(httptest.NewRequest(http.MethodDelete, "/api/labs/"+labID+"/hypotheses/"+hypID, nil)))
 	if rec.Code != http.StatusNoContent {

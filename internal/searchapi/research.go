@@ -15,6 +15,7 @@ type ResearchService interface {
 	Map(ctx context.Context, ownerID, labID string) (research.Map, error)
 	SetVerdict(ctx context.Context, ownerID, labID, workID, verdict, subtopicID string) (research.Work, error)
 	ReadWork(ctx context.Context, ownerID, labID, workID string) (research.Work, error)
+	ReadNow(ctx context.Context, ownerID, labID, workID string, opts research.ReadOptions) (research.Work, error)
 	RenameSubtopic(ctx context.Context, ownerID, labID, subtopicID, name, focus string) (research.Subtopic, error)
 	MergeSubtopics(ctx context.Context, ownerID, labID, from, into string) error
 	// Coverage is how well each lab's research covers a question.
@@ -135,9 +136,23 @@ func (h *researchHandler) withSubtopic(w http.ResponseWriter, r *http.Request, d
 	h.withLab(w, r, func(ctx context.Context, owner, lab string) (int, any, error) { return do(ctx, owner, lab, subtopic) })
 }
 
+type readWorkRequest struct {
+	Render bool `json:"render"`
+}
+
 // readWork reads a work into the lab now.
 func (h *researchHandler) readWork(w http.ResponseWriter, r *http.Request) {
+	var req readWorkRequest
+	if !decodeOptionalLabBody(w, r, &req, "body must be JSON: {render?}") {
+		return
+	}
+
 	h.withWork(w, r, func(ctx context.Context, owner, lab, work string) (int, any, error) {
+		if req.Render {
+			read, err := h.service.ReadNow(ctx, owner, lab, work, research.ReadOptions{Render: true})
+			return http.StatusOK, read, err
+		}
+
 		read, err := h.service.ReadWork(ctx, owner, lab, work)
 		return http.StatusOK, read, err
 	})

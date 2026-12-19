@@ -184,8 +184,10 @@ type Work struct {
 	// Set once it is read: reading, in, set_aside or failed.
 	Read string `json:"read,omitempty"`
 	// For a copy: the page of the lab whose text it repeats.
-	CopyOf string `json:"copy_of,omitempty"`
-	Finds  []Find `json:"finds"`
+	CopyOf        string   `json:"copy_of,omitempty"`
+	AltURLs       []string `json:"alt_urls,omitempty"`
+	RenderedRetry bool     `json:"rendered_retry,omitempty"`
+	Finds         []Find   `json:"finds"`
 
 	ReferencesDone bool `json:"-"`
 	CitingDone     bool `json:"-"`
@@ -270,6 +272,8 @@ type Store interface {
 	// SetVerdict is the user's: it stands over the model's, now and later.
 	SetVerdict(ctx context.Context, labID, workID, verdict, subtopicID string) error
 	SetSource(ctx context.Context, workID, sourceID string) error
+	TryNextAltURL(ctx context.Context, workID string) (nextURL string, advanced bool, err error)
+	MarkRenderedRetry(ctx context.Context, workID string) error
 	Expanded(ctx context.Context, workID string, references, citing bool) error
 	Link(ctx context.Context, labID string, l Link) error
 	Links(ctx context.Context, labID string) ([]Link, error)
@@ -313,6 +317,10 @@ type Service struct {
 
 	embedder embedding.Embedder
 	fits     fitCache
+
+	// RetryRenderedEmpty enables a one-time JS-rendered crawl retry when a
+	// kept web work comes back empty after a static fetch.
+	RetryRenderedEmpty bool
 }
 
 // NewService takes a nil search or scholar when there is none; with neither,
@@ -499,31 +507,71 @@ func (s *Service) SetVerdict(ctx context.Context, ownerID, labID, workID, verdic
 	return s.work(ctx, labID, workID)
 }
 
+// ReadOptions configures optional behavior for ReadNow.
+type ReadOptions struct {
+	Render bool
+}
+
 // ReadWork reads a work into the lab now, whatever research would choose: the
 // user picked it, so it is kept as theirs too.
 func (s *Service) ReadWork(ctx context.Context, ownerID, labID, workID string) (Work, error) {
+	return s.ReadNow(ctx, ownerID, labID, workID, ReadOptions{})
+}
+
+// ReadNow reads a work into the lab now. If the work previously failed and has
+// an untried fallback URL, it advances to the next candidate; if opts.Render is
+// set on an empty page that has not been retried with a browser yet, it retries
+// the page with ParseRenderedHTML enabled.
+func (s *Service) ReadNow(ctx context.Context, ownerID, labID, workID string, opts ReadOptions) (Work, error) {
 	if _, err := s.labs.Get(ctx, ownerID, labID); err != nil {
 		return Work{}, err
 	}
 
 	w, err := s.work(ctx, labID, workID)
-
-	switch {
-	case err != nil:
+	if err != nil {
 		return Work{}, err
-	case w.SourceID != "":
-		return w, nil
-	case !readable(w):
+	}
+
+	if w.SourceID != "" {
+		switch {
+		case opts.Render && w.Read == ReadEmpty && !w.RenderedRetry && readable(w):
+			// Retry the same empty page once with browser rendering.
+		case unread(w.Read) && len(w.AltURLs) > 0:
+			_, advanced, err := s.store.TryNextAltURL(ctx, workID)
+			if err != nil {
+				return Work{}, err
+			}
+
+			if !advanced {
+				return w, nil
+			}
+
+			w, err = s.work(ctx, labID, workID)
+			if err != nil {
+				return Work{}, err
+			}
+		default:
+			return w, nil
+		}
+	}
+
+	if !readable(w) {
 		return Work{}, fmt.Errorf("%w: this work has no address to read it from", labs.ErrInvalid)
 	}
 
-	src, err := s.labs.AddResearched(ctx, ownerID, labID, labs.Researched{URL: w.URL, Reason: w.Reason})
+	src, err := s.labs.AddResearched(ctx, ownerID, labID, labs.Researched{URL: w.URL, Reason: w.Reason, Render: opts.Render})
 	if err != nil {
 		return Work{}, err
 	}
 
 	if err := s.store.SetSource(ctx, workID, src.ID); err != nil {
 		return Work{}, err
+	}
+
+	if opts.Render {
+		if err := s.store.MarkRenderedRetry(ctx, workID); err != nil {
+			return Work{}, err
+		}
 	}
 
 	if err := s.store.SetVerdict(ctx, labID, workID, VerdictKeep, ""); err != nil {
@@ -634,12 +682,31 @@ func (s *Service) paper(w openalex.Work) Work {
 		candidates = append(candidates, "https://doi.org/"+w.DOI)
 	}
 
-	candidates = append(candidates, "https://openalex.org/"+w.ID)
+	if w.ID != "" {
+		candidates = append(candidates, "https://openalex.org/"+w.ID)
+	}
+
+	var seen []string
 
 	for _, c := range candidates {
-		if u, ok := urlnorm.Canonical(c, nil); ok && c != "" {
+		if c == "" {
+			continue
+		}
+
+		u, ok := urlnorm.Canonical(c, nil)
+		if !ok || slices.Contains(seen, u) {
+			continue
+		}
+
+		seen = append(seen, u)
+
+		if out.URL == "" {
 			out.URL = u
-			break
+			continue
+		}
+
+		if hostOf(u) != "openalex.org" {
+			out.AltURLs = append(out.AltURLs, u)
 		}
 	}
 

@@ -17,15 +17,19 @@ type Coverage struct {
 	// Read, and the same text as a page the lab held already.
 	Copies int `json:"copies"`
 	// Absent while search or citations have found too few kept works.
-	Estimate  *Estimate          `json:"estimate,omitempty"`
-	Subtopics []SubtopicCoverage `json:"subtopics"`
+	Estimate   *Estimate          `json:"estimate,omitempty"`
+	Chao1Total int                `json:"chao1_total,omitempty"`
+	Chao1Share float64            `json:"chao1_share,omitempty"`
+	Subtopics  []SubtopicCoverage `json:"subtopics"`
 }
 
 type SubtopicCoverage struct {
-	ID       string    `json:"id"`
-	Kept     int       `json:"kept"`
-	In       int       `json:"in"`
-	Estimate *Estimate `json:"estimate,omitempty"`
+	ID         string    `json:"id"`
+	Kept       int       `json:"kept"`
+	In         int       `json:"in"`
+	Estimate   *Estimate `json:"estimate,omitempty"`
+	Chao1Total int       `json:"chao1_total,omitempty"`
+	Chao1Share float64   `json:"chao1_share,omitempty"`
 }
 
 // Estimate compares the kept works search found with those citations found:
@@ -89,6 +93,7 @@ func coverageOf(subtopics []Subtopic, works []Work) Coverage {
 	}
 
 	c.Estimate = estimate(kept)
+	c.Chao1Total, c.Chao1Share = chao1(kept)
 
 	for i, sub := range subtopics {
 		var mine []Work
@@ -109,6 +114,7 @@ func coverageOf(subtopics []Subtopic, works []Work) Coverage {
 		}
 
 		sc.Estimate = estimate(mine)
+		sc.Chao1Total, sc.Chao1Share = chao1(mine)
 		c.Subtopics[i] = sc
 	}
 
@@ -164,4 +170,32 @@ func estimate(kept []Work) *Estimate {
 	e.ShareLow, e.ShareHigh = float64(e.Found)/high, min(1, float64(e.Found)/low)
 
 	return &e
+}
+
+// chao1 is the bias-corrected Chao1 richness estimate based on singleton (f1)
+// and doubleton (f2) find frequencies among kept works.
+func chao1(kept []Work) (int, float64) {
+	sObs := len(kept)
+	if sObs < minCaptures {
+		return 0, 0
+	}
+
+	var f1, f2 int
+	for _, w := range kept {
+		switch len(w.Finds) {
+		case 1:
+			f1++
+		case 2:
+			f2++
+		}
+	}
+
+	if f1 == 0 {
+		return 0, 0
+	}
+
+	est := float64(sObs) + float64(f1*(f1-1))/(2*float64(f2+1))
+	total := max(sObs, int(math.Round(est)))
+
+	return total, float64(sObs) / float64(total)
 }

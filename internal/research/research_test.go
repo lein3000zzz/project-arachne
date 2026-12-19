@@ -40,6 +40,8 @@ type memStore struct {
 	startErr  error
 	// How reading a site's works goes; read works of other sites are in.
 	readAs map[string]string
+	// How reading a site's works goes after a rendered retry.
+	readAsRendered map[string]string
 }
 
 func newMemStore() *memStore {
@@ -167,6 +169,12 @@ func (m *memStore) Find(_ context.Context, _, runID string, w Work, f Find) (str
 				have.OpenAlexID = w.OpenAlexID
 			}
 
+			for _, alt := range w.AltURLs {
+				if alt != "" && alt != have.URL && !slices.Contains(have.AltURLs, alt) {
+					have.AltURLs = append(have.AltURLs, alt)
+				}
+			}
+
 			if !slices.Contains(have.Finds, f) {
 				have.Finds = append(have.Finds, f)
 			}
@@ -180,6 +188,7 @@ func (m *memStore) Find(_ context.Context, _, runID string, w Work, f Find) (str
 	}
 
 	w.ID = idOf(len(m.works) + 1)
+	w.AltURLs = slices.Clone(w.AltURLs)
 	w.Finds = []Find{f}
 	m.works = append(m.works, &w)
 
@@ -193,10 +202,17 @@ func (m *memStore) Works(context.Context, string) ([]Work, error) {
 	out := make([]Work, len(m.works))
 	for i, w := range m.works {
 		out[i] = *w
+		out[i].AltURLs = slices.Clone(w.AltURLs)
 		out[i].Finds = slices.Clone(w.Finds)
 
 		if w.SourceID != "" {
 			out[i].Read = ReadIn
+			if w.RenderedRetry {
+				if state, ok := m.readAsRendered[siteOf(w.URL)]; ok {
+					out[i].Read = state
+					continue
+				}
+			}
 			if state, ok := m.readAs[siteOf(w.URL)]; ok {
 				out[i].Read = state
 			}
@@ -246,6 +262,48 @@ func (m *memStore) SetSource(_ context.Context, id, sourceID string) error {
 
 	m.work(id).SourceID = sourceID
 
+	return nil
+}
+
+func (m *memStore) TryNextAltURL(_ context.Context, id string) (string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	w := m.work(id)
+	for len(w.AltURLs) > 0 {
+		cand := w.AltURLs[0]
+		w.AltURLs = w.AltURLs[1:]
+
+		if cand == "" || cand == w.URL || hostOf(cand) == "openalex.org" {
+			continue
+		}
+
+		taken := false
+		for _, other := range m.works {
+			if other.ID != w.ID && other.URL == cand {
+				taken = true
+				break
+			}
+		}
+		if taken {
+			continue
+		}
+
+		w.URL = cand
+		w.SourceID = ""
+		w.RenderedRetry = false
+		return cand, true, nil
+	}
+
+	w.AltURLs = nil
+	return "", false, nil
+}
+
+func (m *memStore) MarkRenderedRetry(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.work(id).RenderedRetry = true
 	return nil
 }
 
@@ -305,11 +363,12 @@ func (m *memStore) byURL(u string) *Work {
 }
 
 type fakeLabs struct {
-	mu     sync.Mutex
-	lab    labs.Detail
-	read   []string
-	limit  int
-	getErr error
+	mu           sync.Mutex
+	lab          labs.Detail
+	read         []string
+	readRendered []string
+	limit        int
+	getErr       error
 }
 
 func (f *fakeLabs) Get(context.Context, string, string) (labs.Detail, error) {
@@ -328,6 +387,9 @@ func (f *fakeLabs) AddResearched(_ context.Context, _, _ string, r labs.Research
 	}
 
 	f.read = append(f.read, r.URL)
+	if r.Render {
+		f.readRendered = append(f.readRendered, r.URL)
+	}
 
 	return labs.Source{ID: idOf(100 + len(f.read)), URL: r.URL, Kind: labs.KindResearch}, nil
 }
@@ -384,10 +446,12 @@ func (f *fakeScholar) ByDOI(_ context.Context, doi string) (*openalex.Work, erro
 // model answers each kind of question research asks: a plan, queries, and
 // verdicts - every work kept but those titled as junk.
 type model struct {
-	mu      sync.Mutex
-	plan    string
-	queries string
-	judged  int
+	mu         sync.Mutex
+	plan       string
+	queries    string
+	queriesSeq []string
+	queryCalls int
+	judged     int
 }
 
 var workLine = regexp.MustCompile(`(?m)^(\d+)\. \[[^\]]*\] (.*)$`)
@@ -400,6 +464,14 @@ func (m *model) Stream(_ context.Context, req llm.Request, _ func(string) error)
 	case planPrompt:
 		return llm.Response{Text: m.plan}, nil
 	case queriesPrompt:
+		if len(m.queriesSeq) > 0 {
+			idx := m.queryCalls
+			m.queryCalls++
+			if idx < len(m.queriesSeq) {
+				return llm.Response{Text: m.queriesSeq[idx]}, nil
+			}
+			return llm.Response{Text: `{}`}, nil
+		}
 		return llm.Response{Text: m.queries}, nil
 	}
 
@@ -646,15 +718,23 @@ func TestPapersAreReadFromTheirOpenCopyFirst(t *testing.T) {
 	if w.URL != "https://arxiv.org/abs/2401.00001" {
 		t.Errorf("without PDFs: %s", w.URL)
 	}
-
-	cfg.Documents = true
-	if w := NewService(zap.NewNop().Sugar(), nil, nil, nil, nil, nil, cfg).paper(openalex.Work{ID: "W1", LandingURL: "https://dl.acm.org/x",
-		PDFURL: "https://arxiv.org/pdf/2401.00001"}); w.URL != "https://arxiv.org/pdf/2401.00001" {
-		t.Errorf("with PDFs: %s", w.URL)
+	if !slices.Equal(w.AltURLs, []string{"https://dl.acm.org/doi/10.1145/1", "https://doi.org/10.1145/1"}) {
+		t.Errorf("without PDFs alt_urls: %v", w.AltURLs)
 	}
 
-	if w := s.paper(openalex.Work{ID: "W2", LandingURL: "https://dl.acm.org/x"}); w.URL != "https://dl.acm.org/x" {
-		t.Errorf("no open copy: %s", w.URL)
+	cfg.Documents = true
+	if w := NewService(zap.NewNop().Sugar(), nil, nil, nil, nil, nil, cfg).paper(openalex.Work{ID: "W1", DOI: "10.1145/1",
+		LandingURL: "https://dl.acm.org/x", OALandingURL: "https://arxiv.org/abs/2401.00001", PDFURL: "https://arxiv.org/pdf/2401.00001"}); w.URL != "https://arxiv.org/pdf/2401.00001" ||
+		!slices.Equal(w.AltURLs, []string{"https://arxiv.org/abs/2401.00001", "https://dl.acm.org/x", "https://doi.org/10.1145/1"}) {
+		t.Errorf("with PDFs: url=%s alt=%v", w.URL, w.AltURLs)
+	}
+
+	if w := s.paper(openalex.Work{ID: "W2", LandingURL: "https://dl.acm.org/x"}); w.URL != "https://dl.acm.org/x" || len(w.AltURLs) != 0 {
+		t.Errorf("no open copy: url=%s alt=%v", w.URL, w.AltURLs)
+	}
+
+	if w := s.paper(openalex.Work{ID: "W3"}); w.URL != "https://openalex.org/W3" || readable(w) || len(w.AltURLs) != 0 {
+		t.Errorf("openalex-only record must remain unreadable with no alt_urls: %+v", w)
 	}
 
 	if got := siteOf("https://levelup.medium.com/a"); got != "medium.com" {
@@ -753,6 +833,37 @@ func TestCoverageIsEstimatedFromWhatSearchAndCitationsBothFound(t *testing.T) {
 
 	if coverageOf(nil, works[:8]).Estimate != nil {
 		t.Error("too few found by citations to say anything")
+	}
+
+	// Chao1: S_obs=14, f1=10, f2=4 => 14 + 10*9/(2*5) = 23, share = 14/23.
+	if c.Chao1Total != 23 || c.Chao1Share < 0.60 || c.Chao1Share > 0.61 {
+		t.Errorf("chao1 = %d / %.4f, want 23 / 0.6087", c.Chao1Total, c.Chao1Share)
+	}
+	if c.Subtopics[0].Chao1Total != 23 || c.Subtopics[0].Chao1Share < 0.60 || c.Subtopics[0].Chao1Share > 0.61 {
+		t.Errorf("subtopic chao1 = %+v", c.Subtopics[0])
+	}
+
+	// With f2=0, bias-corrected denominator is 2*(0+1)=2: 8 + 8*7/2 = 36.
+	c8 := coverageOf(nil, works[:8])
+	if c8.Chao1Total != 36 || c8.Chao1Share < 0.22 || c8.Chao1Share > 0.23 {
+		t.Errorf("chao1 f2=0: %d / %.4f, want 36 / 0.2222", c8.Chao1Total, c8.Chao1Share)
+	}
+
+	// Below minCaptures, Chao1 is omitted.
+	if cSmall := coverageOf(nil, works[:4]); cSmall.Chao1Total != 0 || cSmall.Chao1Share != 0 {
+		t.Errorf("below minCaptures chao1 should be zero: %+v", cSmall)
+	}
+
+	// When f1 == 0, Chao1 is omitted.
+	var allDoubles []Work
+	for i := range 6 {
+		allDoubles = append(allDoubles, Work{
+			ID: idOf(i + 1), Verdict: VerdictKeep,
+			Finds: []Find{{Channel: ChannelSearch}, {Channel: ChannelCiting}},
+		})
+	}
+	if cNone := coverageOf(nil, allDoubles); cNone.Chao1Total != 0 || cNone.Chao1Share != 0 {
+		t.Errorf("f1=0 chao1 should be zero: %+v", cNone)
 	}
 }
 
@@ -1019,4 +1130,220 @@ func TestTheUserRenamesAndMergesSubtopics(t *testing.T) {
 	if _, err := s.RenameSubtopic(ctx, idOf(9), idOf(3), idOf(1), "Mine", ""); !errors.Is(err, labs.ErrNotFound) {
 		t.Errorf("another user's lab: %v", err)
 	}
+}
+
+func TestAltURLFallbackDuringRunAndManualRead(t *testing.T) {
+	t.Run("automatic fallback during run", func(t *testing.T) {
+		store := newMemStore()
+		store.readAs = map[string]string{"acm.org": ReadBlocked}
+		lab := &fakeLabs{lab: labs.Detail{Lab: labs.Lab{ID: idOf(3), Name: "ResNets", Engines: []string{"brave"}}}}
+
+		scholar := &fakeScholar{
+			search: map[string][]openalex.Work{
+				"resnet": {{
+					ID: "W1", DOI: "10.1145/1", Title: "Blocked First Paper",
+					PDFURL:       "https://dl.acm.org/doi/pdf/10.1145/1",
+					OALandingURL: "https://arxiv.org/abs/2401.00001",
+				}},
+			},
+		}
+
+		chat := &model{
+			plan:    `{"subtopics": [{"name": "A", "focus": "a", "queries": ["resnet"]}, {"name": "B", "focus": "b"}]}`,
+			queries: `{}`,
+		}
+		s := NewService(zap.NewNop().Sugar(), store, lab, nil, scholar, chat, testConfig())
+
+		run, err := s.Start(context.Background(), idOf(1), idOf(3), Ask{Read: ptr(5)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitDone(t, store, run.ID)
+
+		if !slices.Equal(lab.read, []string{"https://dl.acm.org/doi/pdf/10.1145/1", "https://arxiv.org/abs/2401.00001"}) {
+			t.Fatalf("read order = %v, want primary then alt URL", lab.read)
+		}
+
+		works, _ := store.Works(context.Background(), idOf(3))
+		if len(works) != 1 || works[0].URL != "https://arxiv.org/abs/2401.00001" || works[0].Read != ReadIn {
+			t.Errorf("work after fallback = %+v", works)
+		}
+	})
+
+	t.Run("manual ReadWork advances to alt URL on failure", func(t *testing.T) {
+		store := newMemStore()
+		store.readAs = map[string]string{"acm.org": ReadBlocked}
+		store.works = []*Work{{
+			ID:       idOf(1),
+			URL:      "https://dl.acm.org/doi/pdf/10.1145/1",
+			AltURLs:  []string{"https://arxiv.org/abs/2401.00001", "https://doi.org/10.1145/1"},
+			Kind:     KindPaper,
+			Verdict:  VerdictKeep,
+			SourceID: idOf(50),
+		}}
+		lab := &fakeLabs{lab: labs.Detail{Lab: labs.Lab{ID: idOf(3), Name: "ResNets"}}}
+		s := NewService(zap.NewNop().Sugar(), store, lab, nil, nil, nil, testConfig())
+
+		w, err := s.ReadWork(context.Background(), idOf(1), idOf(3), idOf(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w.URL != "https://arxiv.org/abs/2401.00001" || w.Read != ReadIn || !slices.Equal(w.AltURLs, []string{"https://doi.org/10.1145/1"}) {
+			t.Errorf("manual fallback work = %+v", w)
+		}
+		if !slices.Equal(lab.read, []string{"https://arxiv.org/abs/2401.00001"}) {
+			t.Errorf("lab.read = %v", lab.read)
+		}
+	})
+}
+
+func TestRenderedRetryForEmptyWebPages(t *testing.T) {
+	t.Run("manual ReadNow with Render retries once", func(t *testing.T) {
+		store := newMemStore()
+		store.readAs = map[string]string{"spa.example": ReadEmpty}
+		store.readAsRendered = map[string]string{"spa.example": ReadEmpty}
+		store.works = []*Work{{
+			ID:       idOf(1),
+			URL:      "https://spa.example/app",
+			Kind:     KindWeb,
+			Verdict:  VerdictKeep,
+			SourceID: idOf(50),
+		}}
+		lab := &fakeLabs{lab: labs.Detail{Lab: labs.Lab{ID: idOf(3), Name: "SPA"}}}
+		s := NewService(zap.NewNop().Sugar(), store, lab, nil, nil, nil, testConfig())
+
+		// Without Render, an already-read empty web page with no alt URLs is a no-op.
+		if _, err := s.ReadNow(context.Background(), idOf(1), idOf(3), idOf(1), ReadOptions{}); err != nil || len(lab.read) != 0 {
+			t.Fatalf("without render: err=%v read=%v", err, lab.read)
+		}
+
+		// With Render: true, retries once and sets RenderedRetry.
+		w, err := s.ReadNow(context.Background(), idOf(1), idOf(3), idOf(1), ReadOptions{Render: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !w.RenderedRetry || !slices.Equal(lab.readRendered, []string{"https://spa.example/app"}) {
+			t.Fatalf("first rendered retry: work=%+v rendered=%v", w, lab.readRendered)
+		}
+
+		// Calling again does not re-crawl because RenderedRetry is already true.
+		if _, err := s.ReadNow(context.Background(), idOf(1), idOf(3), idOf(1), ReadOptions{Render: true}); err != nil || len(lab.readRendered) != 1 {
+			t.Errorf("second rendered retry should be no-op: err=%v rendered=%v", err, lab.readRendered)
+		}
+	})
+
+	t.Run("automatic RetryRenderedEmpty retries once in run", func(t *testing.T) {
+		store := newMemStore()
+		store.readAs = map[string]string{"spa.example": ReadEmpty}
+		store.readAsRendered = map[string]string{"spa.example": ReadIn}
+		lab := &fakeLabs{lab: labs.Detail{Lab: labs.Lab{ID: idOf(3), Name: "SPA", Engines: []string{"brave"}}}}
+		search := &fakeSearch{results: map[string][]websearch.Result{
+			"spa": {{URL: "https://spa.example/doc", Title: "SPA Doc"}},
+		}}
+		chat := &model{
+			plan:    `{"subtopics": [{"name": "A", "focus": "a", "queries": ["spa"]}, {"name": "B", "focus": "b"}]}`,
+			queries: `{}`,
+		}
+		s := NewService(zap.NewNop().Sugar(), store, lab, search, nil, chat, testConfig())
+		s.RetryRenderedEmpty = true
+
+		run, err := s.Start(context.Background(), idOf(1), idOf(3), Ask{Read: ptr(5)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitDone(t, store, run.ID)
+
+		if !slices.Equal(lab.read, []string{"https://spa.example/doc", "https://spa.example/doc"}) ||
+			!slices.Equal(lab.readRendered, []string{"https://spa.example/doc"}) {
+			t.Fatalf("read=%v rendered=%v", lab.read, lab.readRendered)
+		}
+
+		works, _ := store.Works(context.Background(), idOf(3))
+		if len(works) != 1 || !works[0].RenderedRetry || works[0].Read != ReadIn {
+			t.Errorf("work after rendered retry = %+v", works)
+		}
+	})
+}
+
+func TestTwoStableRoundsSaturation(t *testing.T) {
+	makeResults := func(prefix string, n int) []websearch.Result {
+		out := make([]websearch.Result, n)
+		for i := range n {
+			out[i] = websearch.Result{
+				URL:   fmt.Sprintf("https://%s.example/%d", prefix, i),
+				Title: fmt.Sprintf("%s %d", prefix, i),
+			}
+		}
+		return out
+	}
+
+	t.Run("single low-yield dip continues and recovers", func(t *testing.T) {
+		store := newMemStore()
+		lab := &fakeLabs{lab: labs.Detail{Lab: labs.Lab{ID: idOf(3), Name: "Go", Engines: []string{"brave"}}}}
+		search := &fakeSearch{results: map[string][]websearch.Result{
+			"q1": makeResults("r1", 5), // round 1: 5 kept
+			"q2": makeResults("r2", 1), // round 2: 1 kept (< minNewKept=2 -> low yield #1, continues)
+			"q3": makeResults("r3", 4), // round 3: 4 kept (recovers -> resets lowYieldRounds)
+			"q4": makeResults("r4", 1), // round 4: 1 kept (low yield #1, reaches max rounds=4)
+		}}
+		chat := &model{
+			plan: `{"subtopics": [{"name": "A", "focus": "a", "queries": ["q1"]}, {"name": "B", "focus": "b"}]}`,
+			queriesSeq: []string{
+				`{"queries": [{"subtopic": 1, "query": "q2"}]}`,
+				`{"queries": [{"subtopic": 1, "query": "q3"}]}`,
+				`{"queries": [{"subtopic": 1, "query": "q4"}]}`,
+			},
+		}
+		cfg := testConfig()
+		cfg.Rounds = 4
+		s := NewService(zap.NewNop().Sugar(), store, lab, search, nil, chat, cfg)
+
+		run, err := s.Start(context.Background(), idOf(1), idOf(3), Ask{Read: ptr(0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run = waitDone(t, store, run.ID)
+
+		if run.Stopped != StopRounds || len(run.Rounds) != 4 {
+			t.Fatalf("expected run to survive single low-yield dip and complete 4 rounds: stopped=%q rounds=%d", run.Stopped, len(run.Rounds))
+		}
+		if store.byURL("https://r3.example/0") == nil {
+			t.Error("round 3 works were never discovered after round 2 dip")
+		}
+	})
+
+	t.Run("two consecutive low-yield rounds stop early as saturated", func(t *testing.T) {
+		store := newMemStore()
+		lab := &fakeLabs{lab: labs.Detail{Lab: labs.Lab{ID: idOf(3), Name: "Go", Engines: []string{"brave"}}}}
+		search := &fakeSearch{results: map[string][]websearch.Result{
+			"q1": makeResults("r1", 5), // round 1: 5 kept
+			"q2": makeResults("r2", 1), // round 2: 1 kept (low yield #1)
+			"q3": makeResults("r3", 1), // round 3: 1 kept (low yield #2 -> saturated!)
+			"q4": makeResults("r4", 5), // round 4: should not run
+		}}
+		chat := &model{
+			plan: `{"subtopics": [{"name": "A", "focus": "a", "queries": ["q1"]}, {"name": "B", "focus": "b"}]}`,
+			queriesSeq: []string{
+				`{"queries": [{"subtopic": 1, "query": "q2"}]}`,
+				`{"queries": [{"subtopic": 1, "query": "q3"}]}`,
+				`{"queries": [{"subtopic": 1, "query": "q4"}]}`,
+			},
+		}
+		cfg := testConfig()
+		cfg.Rounds = 5
+		s := NewService(zap.NewNop().Sugar(), store, lab, search, nil, chat, cfg)
+
+		run, err := s.Start(context.Background(), idOf(1), idOf(3), Ask{Read: ptr(0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run = waitDone(t, store, run.ID)
+
+		if run.Stopped != StopSaturated || len(run.Rounds) != 3 {
+			t.Fatalf("expected saturated stop after 2 consecutive low-yield rounds: stopped=%q rounds=%d", run.Stopped, len(run.Rounds))
+		}
+		if store.byURL("https://r4.example/0") != nil {
+			t.Error("round 4 should not have run after saturation")
+		}
+	})
 }
