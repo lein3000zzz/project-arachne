@@ -111,6 +111,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("DELETE /api/labs/{id}", signIn.api(labsAPI.delete))
 	mux.Handle("PUT /api/labs/{id}", signIn.api(labsAPI.rename))
 	mux.Handle("PUT /api/labs/{id}/engines", signIn.api(labsAPI.setEngines))
+	mux.Handle("PUT /api/labs/{id}/watch", signIn.api(labsAPI.setWatch))
 
 	enginesAPI := &enginesHandler{logger: logger, lister: services.Engines, defaults: cfg.DefaultEngines, lookUp: services.WebLookup != nil}
 	mux.Handle("GET /api/engines", signIn.api(enginesAPI.engines))
