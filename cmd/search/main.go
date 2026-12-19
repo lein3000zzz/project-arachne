@@ -16,6 +16,7 @@ import (
 	"web-crawler/internal/hypotheses"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
+	"web-crawler/internal/matrices"
 	"web-crawler/internal/pages"
 	"web-crawler/internal/platform"
 	"web-crawler/internal/questions"
@@ -290,6 +291,10 @@ func main() {
 	artifactService.Recover(context.Background())
 	services.Artifacts = artifactService
 
+	matrixService := matrices.NewService(logger, matrices.NewPostgresStore(db), labService, store, chat).ShowsDates(pages.NewDates(db))
+	matrixService.Recover(context.Background())
+	services.Matrices = matrixService
+
 	if cfg.Facts.Enabled {
 		services.Facts = facts.NewLedgerService(factStore).FindsBy(embedder)
 	}
@@ -364,6 +369,10 @@ func main() {
 
 	if err := artifactService.Shutdown(shutdownCtx); err != nil {
 		logger.Warnw("Artifact builds did not stop in time", "error", err)
+	}
+
+	if err := matrixService.Shutdown(shutdownCtx); err != nil {
+		logger.Warnw("Matrix builds did not stop in time", "error", err)
 	}
 
 	if err := researchService.Shutdown(shutdownCtx); err != nil {
