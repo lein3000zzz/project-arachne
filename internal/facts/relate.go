@@ -36,7 +36,7 @@ func embedKey(e embedding.Embedder) string { return e.Model() + "/" + embedFlavo
 
 // The way pairs are picked, kept with how far a lab was related: a lab related
 // another way has its pairs found again, and only those never asked about are.
-const pickedBy = "numbers"
+const pickedBy = "numbers+negation"
 
 func (r *Relater) stateKey() string { return embedKey(r.embedder) + "+" + pickedBy }
 
@@ -51,8 +51,8 @@ const quoteLength = 0.8
 const relatePrompt = `You compare two statements taken from different sources.
 
 "same": they assert the same fact, worded differently or in different languages. One may add a small detail the other lacks.
-"contradict": they cannot both be true - different numbers, dates or outcomes for the same thing, or one denies what the other asserts.
-"different": anything else - different facts about one topic, or one statement reports a claim that the other judges.
+"contradict": they cannot both be true - different numbers, dates, versions or outcomes for the exact same thing, or one denies what the other asserts.
+"different": anything else - different facts about one topic, or one statement reports a claim that the other judges. Different dates, versions, or counts for different events, milestones, releases, or parts of the same subject are "different", not "contradict".
 
 Reply with JSON only: {"relation": "same" | "contradict" | "different"}`
 
@@ -90,6 +90,8 @@ type Claim struct {
 	ID     string
 	URL    string
 	Text   string
+	About  string
+	Title  string
 	Quote  string
 	Vector []float32
 	// When the fact's page was added to the lab.
@@ -269,7 +271,7 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 			continue
 		}
 
-		relation, err := r.judge(ctx, p.a.Text, p.b.Text)
+		relation, err := r.judge(ctx, p.a, p.b)
 		if err != nil {
 			return false, asked, err
 		}
@@ -350,7 +352,7 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 			}
 
 			s := dot(a.Vector, b.Vector)
-			if s < r.cfg.Shortlist && (s < r.cfg.NumberShortlist || !otherNumbers(a.Text, b.Text)) {
+			if s < r.cfg.Shortlist && (s < r.cfg.NumberShortlist || (!otherNumbers(a.Text, b.Text) && !otherPolarity(a.Text, b.Text))) {
 				continue
 			}
 
@@ -395,7 +397,7 @@ func numbers(text string) []string {
 	for _, w := range strings.Fields(strings.ToLower(text)) {
 		w = strings.TrimFunc(w, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 		// A negation flips a claim as surely as a number does.
-		if strings.ContainsFunc(w, unicode.IsDigit) || negations[w] || strings.HasSuffix(w, "n't") {
+		if strings.ContainsFunc(w, unicode.IsDigit) || isNegation(w) {
 			out = append(out, w)
 		}
 	}
@@ -421,10 +423,46 @@ var negations = map[string]bool{
 	"не": true, "нет": true, "ни": true, "никогда": true, "без": true, "нельзя": true,
 }
 
+func isNegation(w string) bool {
+	return negations[w] || strings.HasSuffix(w, "n't") || strings.HasSuffix(w, "n\u2019t")
+}
+
+func hasNegation(text string) bool {
+	for _, w := range strings.Fields(strings.ToLower(text)) {
+		w = strings.TrimFunc(w, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+		if isNegation(w) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func otherPolarity(a, b string) bool {
+	return hasNegation(a) != hasNegation(b)
+}
+
+func claimLine(c Claim) string {
+	var parts []string
+	if about := oneLine(c.About, maxAboutRunes); about != "" {
+		parts = append(parts, "about: "+about)
+	}
+
+	if title := oneLine(c.Title, 120); title != "" {
+		parts = append(parts, "source: "+title)
+	}
+
+	if len(parts) == 0 {
+		return c.Text
+	}
+
+	return c.Text + " (" + strings.Join(parts, "; ") + ")"
+}
+
 // judge asks both ways round: the pair is the same only when both say so, and
 // contradictory when either does - a small model judges a pair differently
 // by its order, and a contradiction missed is worse than one asked about.
-func (r *Relater) judge(ctx context.Context, a, b string) (string, error) {
+func (r *Relater) judge(ctx context.Context, a, b Claim) (string, error) {
 	first, err := r.ask(ctx, a, b)
 	if err != nil {
 		return "", err
@@ -445,7 +483,7 @@ func (r *Relater) judge(ctx context.Context, a, b string) (string, error) {
 	}
 }
 
-func (r *Relater) ask(ctx context.Context, a, b string) (string, error) {
+func (r *Relater) ask(ctx context.Context, a, b Claim) (string, error) {
 	// Waiting for foreground work is not the model stalling.
 	if err := llm.WaitTurn(ctx, r.model); err != nil {
 		return "", err
@@ -456,7 +494,7 @@ func (r *Relater) ask(ctx context.Context, a, b string) (string, error) {
 
 	resp, err := r.model.Stream(ctx, llm.Request{
 		System:      relatePrompt,
-		Messages:    []llm.Message{{Role: llm.RoleUser, Content: "A: " + a + "\nB: " + b}},
+		Messages:    []llm.Message{{Role: llm.RoleUser, Content: "A: " + claimLine(a) + "\nB: " + claimLine(b)}},
 		MaxTokens:   relateTokens,
 		Temperature: new(float64),
 		JSON:        true,

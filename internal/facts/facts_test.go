@@ -39,11 +39,16 @@ func TestAQuoteIsFoundAsThePageHasIt(t *testing.T) {
 type model struct {
 	reply string
 	asked *string
+	req   *llm.Request
 }
 
 func (m model) Stream(_ context.Context, req llm.Request, _ func(string) error) (llm.Response, error) {
 	if m.asked != nil {
 		*m.asked = req.Messages[0].Content
+	}
+
+	if m.req != nil {
+		*m.req = req
 	}
 
 	return llm.Response{Text: m.reply}, nil
@@ -195,5 +200,55 @@ func TestOneSentenceCutSeveralWaysIsOneSentence(t *testing.T) {
 
 	if n := sentencesAmong([]string{p, q, r}); n != 3 {
 		t.Errorf("%d sentences, want 3", n)
+	}
+}
+
+func TestExtractorKeepsUpToEightFactsAndHandlesCorrectionClaims(t *testing.T) {
+	passage := strings.Join([]string{
+		"The old summit figure is out of date, please cite 420 meters as the summit height instead.",
+		"The river basin spans 180 kilometers across the valley.",
+		"Annual rainfall averages 950 millimeters along the coast.",
+		"The southern bridge opened in 1984 after five years of work.",
+		"Local ferries carry 300 passengers on each crossing.",
+		"The northern rail line reached the harbor in 1991.",
+		"Winter ice closes the upper channel every January.",
+		"Granite quarries supply building stone to the province.",
+		"The ninth sentence describes timber exports from the foothills.",
+	}, " ")
+
+	reply := `{"facts":[
+		{"claim":"The summit height is 420 meters.","about":"summit height","sentences":[1]},
+		{"claim":"The river basin spans 180 kilometers across the valley.","about":"river basin","sentences":[2]},
+		{"claim":"Annual rainfall averages 950 millimeters along the coast.","about":"rainfall","sentences":[3]},
+		{"claim":"The southern bridge opened in 1984.","about":"southern bridge","sentences":[4]},
+		{"claim":"Local ferries carry 300 passengers per crossing.","about":"ferries","sentences":[5]},
+		{"claim":"The northern rail line reached the harbor in 1991.","about":"rail line","sentences":[6]},
+		{"claim":"Winter ice closes the upper channel every January.","about":"winter ice","sentences":[7]},
+		{"claim":"Granite quarries supply building stone to the province.","about":"quarries","sentences":[8]},
+		{"claim":"Timber exports come from the foothills.","about":"timber","sentences":[9]}
+	]}`
+
+	var gotReq llm.Request
+	res, err := NewExtractor(model{reply: reply, req: &gotReq}).Extract(context.Background(), "Valley Survey", passage)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(res.Facts) != 8 || len(res.Rejected) != 0 {
+		t.Fatalf("got %d facts, %d rejected; want 8 facts, 0 rejected: %+v", len(res.Facts), len(res.Rejected), res)
+	}
+
+	if res.Facts[0].Claim != "The summit height is 420 meters." || !strings.Contains(res.Facts[0].Quote, "please cite 420 meters") {
+		t.Errorf("correction-style claim not kept cleanly: %+v", res.Facts[0])
+	}
+
+	if gotReq.MaxTokens != 900 {
+		t.Errorf("MaxTokens = %d, want 900", gotReq.MaxTokens)
+	}
+
+	for _, want := range []string{"At most 8 facts", "corrections", "requests"} {
+		if !strings.Contains(strings.ToLower(gotReq.System), strings.ToLower(want)) {
+			t.Errorf("extractPrompt missing %q", want)
+		}
 	}
 }
