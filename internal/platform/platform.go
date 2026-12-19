@@ -112,8 +112,10 @@ func optionalSecret(sm manager.SecretManager, key string) string {
 
 func NewTracing(sm manager.SecretManager, serviceName string) *trace.TracerProvider {
 	oltpString, err := sm.GetSecretStringFromConfig("OTLP_ENDPOINT")
-	if err != nil {
-		log.Fatalf("Error initializing tracing: %v", err)
+	if err != nil || strings.TrimSpace(oltpString) == "" {
+		tp := trace.NewTracerProvider()
+		otel.SetTracerProvider(tp)
+		return tp
 	}
 
 	exp, err := otlptracehttp.New(context.Background(), otlptracehttp.WithEndpoint(oltpString), otlptracehttp.WithInsecure())
@@ -139,6 +141,22 @@ func NewTracing(sm manager.SecretManager, serviceName string) *trace.TracerProvi
 }
 
 func NewSecretManager(logger *zap.SugaredLogger) manager.SecretManager {
+	if useEnvSecrets() {
+		secretsFile := strings.TrimSpace(os.Getenv("SECRETS_FILE"))
+		sm, err := NewEnvSecretManager(secretsFile)
+		if err != nil {
+			logger.Fatalf("Error initializing env secret manager: %v", err)
+		}
+
+		if secretsFile != "" {
+			logger.Infow("Using env/file secrets backend instead of Vault", "secretsFile", secretsFile)
+		} else {
+			logger.Info("Using env secrets backend instead of Vault")
+		}
+
+		return sm
+	}
+
 	sm, err := manager.NewSecretManager(
 		os.Getenv("VAULT_ADDRESS"),
 		os.Getenv("VAULT_TOKEN"),
