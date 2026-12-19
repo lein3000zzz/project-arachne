@@ -59,22 +59,23 @@ type errorResponse struct {
 
 // Services are what the API serves; all but Auth and Searcher may be nil.
 type Services struct {
-	Auth      Authenticator
-	Searcher  Searcher
-	Answerer  Answerer
-	Runs      RunService
-	Labs      LabService
-	Engines   EngineLister
-	Uploads   UploadStore
-	Artifacts ArtifactService
-	Endpoints EndpointService
-	WebLookup WebLookup
-	Tokens    TokenService
-	Research  ResearchService
-	Base      BaseStats
-	Facts     FactService
-	Questions QuestionLog
-	Turns     Turns
+	Auth            Authenticator
+	Searcher        Searcher
+	Answerer        Answerer
+	Runs            RunService
+	Labs            LabService
+	Engines         EngineLister
+	Uploads         UploadStore
+	Artifacts       ArtifactService
+	Endpoints       EndpointService
+	WebLookup       WebLookup
+	CounterEvidence CounterEvidence
+	Tokens          TokenService
+	Research        ResearchService
+	Base            BaseStats
+	Facts           FactService
+	Questions       QuestionLog
+	Turns           Turns
 }
 
 func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.Handler {
@@ -97,6 +98,9 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("GET /answer", signIn.api(answers.serveJSON))
 	mux.Handle("GET /answer/stream", signIn.api(answers.serveStream))
 	mux.Handle("GET /answer/web/stream", signIn.api(answers.serveWebStream))
+
+	counterAPI := &counterHandler{logger: logger, service: services.CounterEvidence, labs: services.Labs, turns: services.Turns, timeout: cfg.WebLookupTimeout}
+	mux.Handle("POST /api/counter-evidence", signIn.api(counterAPI.find))
 
 	runsAPI := &runsHandler{logger: logger, service: services.Runs}
 	mux.Handle("POST /api/runs", signIn.api(runsAPI.submit))
