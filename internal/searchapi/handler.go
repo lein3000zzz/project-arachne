@@ -62,8 +62,10 @@ type Services struct {
 	Auth            Authenticator
 	Searcher        Searcher
 	Answerer        Answerer
+	HarnessAnswer   HarnessAnswerer
 	Runs            RunService
 	Labs            LabService
+	LabProtocol     LabProtocolService
 	Engines         EngineLister
 	Uploads         UploadStore
 	Artifacts       ArtifactService
@@ -73,6 +75,7 @@ type Services struct {
 	CounterEvidence CounterEvidence
 	Tokens          TokenService
 	Research        ResearchService
+	ResearchPRISMA  ResearchPRISMAService
 	Base            BaseStats
 	Facts           FactService
 	Hypotheses      HypothesisService
@@ -80,6 +83,7 @@ type Services struct {
 	History         HistoryService
 	Turns           Turns
 	Usage           UsageService
+	Diagnostics     DiagnosticsService
 }
 
 func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.Handler {
@@ -167,6 +171,55 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/labs/{id}/references", signIn.api(labsAPI.addReferences))
 	mux.Handle("POST /api/labs/{id}/uploads", signIn.api(labsAPI.addUploads))
 
+	labProtocol := services.LabProtocol
+	if labProtocol == nil {
+		if p, ok := services.Labs.(LabProtocolService); ok {
+			labProtocol = p
+		}
+	}
+
+	researchPRISMA := services.ResearchPRISMA
+	if researchPRISMA == nil {
+		if p, ok := services.Research.(ResearchPRISMAService); ok {
+			researchPRISMA = p
+		}
+	}
+
+	harnessAnswer := services.HarnessAnswer
+	if harnessAnswer == nil {
+		if h, ok := services.Answerer.(HarnessAnswerer); ok {
+			harnessAnswer = h
+		}
+	}
+
+	protocolAPI := &protocolHandler{
+		logger:     logger,
+		labs:       labProtocol,
+		research:   researchPRISMA,
+		facts:      services.Facts,
+		hypotheses: services.Hypotheses,
+		matrices:   services.Matrices,
+	}
+	mux.Handle("GET /api/labs/{id}/protocol", signIn.api(protocolAPI.getProtocol))
+	mux.Handle("PUT /api/labs/{id}/protocol", signIn.api(protocolAPI.setProtocol))
+	mux.Handle("GET /api/labs/{id}/prisma", signIn.api(protocolAPI.prisma))
+	mux.Handle("GET /api/labs/{id}/audit-bundle", signIn.api(protocolAPI.auditBundle))
+
+	diagnosticsAPI := &diagnosticsHandler{service: services.Diagnostics, labs: labsAPI}
+	mux.Handle("GET /api/labs/{id}/health", signIn.api(diagnosticsAPI.health))
+	mux.Handle("GET /api/labs/{id}/provenance", signIn.api(diagnosticsAPI.provenance))
+
+	harnessAPI := &harnessAnswerHandler{
+		logger:   logger,
+		service:  harnessAnswer,
+		labs:     services.Labs,
+		research: services.Research,
+		turns:    services.Turns,
+		timeout:  cfg.AnswerTimeout,
+	}
+	mux.Handle("POST /api/labs/{id}/compare", signIn.api(harnessAPI.compare))
+	mux.Handle("POST /api/labs/{id}/decompose", signIn.api(harnessAPI.decompose))
+
 	artifactsAPI := &artifactsHandler{logger: logger, service: services.Artifacts, recent: recent, draftTimeout: cfg.AnswerTimeout}
 	mux.Handle("POST /api/labs/{id}/artifacts/outline", signIn.api(artifactsAPI.draft))
 	mux.Handle("POST /api/labs/{id}/artifacts", signIn.api(artifactsAPI.build))
@@ -206,7 +259,8 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 		tokensAPI.mcp = mcpPath
 		mux.Handle(mcpPath, newMCPHandler(signIn, &mcpTools{
 			logger: logger, cfg: cfg, searcher: searcher, answers: answers, labs: labsAPI, research: researchAPI, artifacts: artifactsAPI,
-			counter: counterAPI, hypotheses: hypothesesAPI, matrices: matricesAPI, history: services.History, facts: services.Facts, usage: services.Usage,
+			counter: counterAPI, hypotheses: hypothesesAPI, matrices: matricesAPI, protocol: protocolAPI, diagnostics: diagnosticsAPI, harness: harnessAPI,
+			history: services.History, facts: services.Facts, usage: services.Usage,
 		}))
 	}
 
