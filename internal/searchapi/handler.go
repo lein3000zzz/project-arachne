@@ -74,6 +74,7 @@ type Services struct {
 	Research        ResearchService
 	Base            BaseStats
 	Facts           FactService
+	Hypotheses      HypothesisService
 	Questions       QuestionLog
 	History         HistoryService
 	Turns           Turns
@@ -132,6 +133,14 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	factsAPI := &factsHandler{service: services.Facts, labs: labsAPI}
 	mux.Handle("GET /api/labs/{id}/facts", signIn.api(factsAPI.ledger))
 	mux.Handle("GET /api/labs/{id}/facts/changes", signIn.api(factsAPI.changes))
+
+	hypothesesAPI := &hypothesesHandler{logger: logger, service: services.Hypotheses, turns: services.Turns, evalTimeout: cfg.AnswerTimeout}
+	mux.Handle("GET /api/labs/{id}/hypotheses", signIn.api(hypothesesAPI.list))
+	mux.Handle("POST /api/labs/{id}/hypotheses", signIn.api(hypothesesAPI.create))
+	mux.Handle("PUT /api/labs/{id}/hypotheses/{hypothesis}", signIn.api(hypothesesAPI.update))
+	mux.Handle("DELETE /api/labs/{id}/hypotheses/{hypothesis}", signIn.api(hypothesesAPI.delete))
+	mux.Handle("POST /api/labs/{id}/hypotheses/{hypothesis}/evaluate", signIn.api(hypothesesAPI.evaluate))
+	mux.Handle("GET /api/labs/{id}/hypotheses/{hypothesis}/markdown", signIn.api(hypothesesAPI.markdown))
 
 	questionsAPI := &questionsHandler{log: services.Questions, labs: labsAPI}
 	mux.Handle("GET /api/labs/{id}/questions", signIn.api(questionsAPI.gaps))
