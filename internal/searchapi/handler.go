@@ -200,7 +200,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 		tokensAPI.mcp = mcpPath
 		mux.Handle(mcpPath, newMCPHandler(signIn, &mcpTools{
 			logger: logger, cfg: cfg, searcher: searcher, answers: answers, labs: labsAPI, research: researchAPI, artifacts: artifactsAPI,
-			counter: counterAPI, history: services.History, facts: services.Facts,
+			counter: counterAPI, hypotheses: hypothesesAPI, matrices: matricesAPI, history: services.History, facts: services.Facts,
 		}))
 	}
 

@@ -32,22 +32,26 @@ A lab's pages are digested in the background into facts, each resting on a sente
 Researching a lab maps what exists on its topic - papers and web works found by search and by following citations, each judged, the kept ones read into the lab - and estimates how much is still unfound.
 Use find_counter_evidence to test a claim against web criticism and caveats, and list_history/read_history to recall past searches and answers without re-running them.
 Use report_proposals to review update suggestions when a report's cited sources have changed, and set_lab_watch to keep a lab's sources refreshed on a schedule.
-You steer, you never write what a lab knows: add sources by URL, ask, research, request reports. Long work (crawling sources, research, reports) runs in the background: check on it with get_lab, read_map or read_report.`
+Use evidence_graph to inspect a lab's contradictions, copy clusters, echo chambers, and zombie claims, and create_hypothesis/evaluate_hypothesis to test hypotheses against the fact ledger.
+Use build_matrix and read_matrix to build and export quote-anchored evidence tables across a lab's sources in Markdown, CSV, or LaTeX.
+You steer, you never write what a lab knows: add sources by URL, ask, research, request reports. Long work (crawling sources, research, reports, matrices) runs in the background: check on it with get_lab, read_map, read_report or read_matrix.`
 
 // mcpTools are the same services as the pages, as tools for agents that sign
 // in with an API token. The token's user is the one acting: the labs, the
 // model endpoint and the limits are theirs.
 type mcpTools struct {
-	logger    *zap.SugaredLogger
-	cfg       Config
-	searcher  Searcher
-	answers   *answerHandler
-	labs      *labsHandler
-	research  *researchHandler
-	artifacts *artifactsHandler
-	counter   *counterHandler
-	history   HistoryService
-	facts     FactService
+	logger     *zap.SugaredLogger
+	cfg        Config
+	searcher   Searcher
+	answers    *answerHandler
+	labs       *labsHandler
+	research   *researchHandler
+	artifacts  *artifactsHandler
+	counter    *counterHandler
+	hypotheses *hypothesesHandler
+	matrices   *matricesHandler
+	history    HistoryService
+	facts      FactService
 }
 
 // Stateless: every call stands alone, so nothing is kept between calls and
@@ -191,6 +195,27 @@ func (t *mcpTools) register(s *mcp.Server) {
 	addTool(s, &mcp.Tool{Name: "set_lab_watch", Annotations: changes("Configure a lab's scheduled watch", false),
 		Description: "Enable, change, or turn off a lab's scheduled source-refresh watch: 0 turns it off, or 24 (daily), 168 (weekly), or 720 (monthly) hours."},
 		t.setLabWatch)
+	addTextTool(s, &mcp.Tool{Name: "evidence_graph", Annotations: readOnly("Inspect a lab's evidence graph"),
+		Description: "Inspect a lab's evidence graph: claim-source counts, contradictions, copy clusters, echo chambers, single-source claims, cross-language corroboration, and zombie claims, with verbatim quotes and source links. Filter with focus."},
+		t.evidenceGraph)
+	addTool(s, &mcp.Tool{Name: "list_hypotheses", Annotations: readOnly("List a lab's hypotheses"),
+		Description: "List a lab's hypotheses with their status, notes, evaluation time, and evidence health counts when evaluated."},
+		t.listHypotheses)
+	addTool(s, &mcp.Tool{Name: "create_hypothesis", Annotations: changes("Create a lab hypothesis", false),
+		Description: "Create a hypothesis in a lab to test against its fact ledger with evaluate_hypothesis."},
+		t.createHypothesis)
+	addTextTool(s, &mcp.Tool{Name: "evaluate_hypothesis", Annotations: changes("Evaluate a hypothesis against a lab's facts", false),
+		Description: "Evaluate a hypothesis against a lab's fact ledger, updating its status and returning the full Markdown evidence dossier with verbatim source quotes."},
+		t.evaluateHypothesis)
+	addTool(s, &mcp.Tool{Name: "list_matrices", Annotations: readOnly("List a lab's evidence matrices"),
+		Description: "List a lab's quote-anchored evidence matrices with their status, column count, and row count."},
+		t.listMatrices)
+	addTool(s, &mcp.Tool{Name: "build_matrix", Annotations: changes("Build a quote-anchored evidence matrix", false),
+		Description: "Build a quote-anchored Source x Column evidence matrix from a lab's indexed pages. If columns are omitted, suggests columns from the lab and prompt first. Runs in the background: read it with read_matrix."},
+		t.buildMatrix)
+	addTextTool(s, &mcp.Tool{Name: "read_matrix", Annotations: readOnly("Read an evidence matrix"),
+		Description: "Read a quote-anchored evidence matrix as Markdown (default, with quote anchors), CSV, or LaTeX. While it is building, reports its status."},
+		t.readMatrix)
 }
 
 // progressOf reports how a long call is going when the agent asked to hear.
