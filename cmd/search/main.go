@@ -223,7 +223,6 @@ func main() {
 	// nothing then. Left nil, they say they are unavailable. Interfaces, not
 	// pointers: a nil pointer inside one is not nil.
 	var (
-		lookSearch     weblookup.Search
 		lookRuns       weblookup.Runs
 		researchSearch research.Search
 		scholar        research.Scholar
@@ -234,16 +233,16 @@ func main() {
 		researchSearch, services.Engines = web, web
 	}
 
-	if web != nil && labRuns != nil {
-		lookSearch, lookRuns = web, labRuns
+	if labRuns != nil {
+		lookRuns = labRuns
 	}
 
 	if client := platform.NewOpenAlex(logger, cfg, sm); client != nil {
 		scholar = client
 	}
 
-	if cfg.WebLookup.Enabled && lookSearch != nil {
-		services.WebLookup = weblookup.New(lookSearch, lookRuns, weblookup.NewPostgresPages(db), chat, weblookup.Config{
+	if web != nil {
+		webLookupSvc := weblookup.New(web, lookRuns, weblookup.NewPostgresPages(db), chat, weblookup.Config{
 			Engines:      cfg.WebSearch.DefaultEngines,
 			Results:      cfg.WebLookup.Results,
 			Read:         cfg.WebLookup.Read,
@@ -252,6 +251,11 @@ func main() {
 			ChooseTokens: cfg.WebLookup.ChooseTokens,
 			Poll:         time.Second,
 		})
+		services.CounterEvidence = webLookupSvc
+
+		if cfg.WebLookup.Enabled && lookRuns != nil {
+			services.WebLookup = webLookupSvc
+		}
 	}
 
 	researchService := research.NewService(logger, research.NewPostgresStore(db), labService, researchSearch, scholar, chat, research.Config{
@@ -281,7 +285,7 @@ func main() {
 		Timeout:       cfg.Artifacts.Timeout.Std(),
 		Verify:        cfg.Artifacts.Verify,
 	})
-	artifactService.ShowsDates(pages.NewDates(db))
+	artifactService.ShowsDates(pages.NewDates(db)).WithChunks(store)
 	artifactService.Recover(context.Background())
 	services.Artifacts = artifactService
 

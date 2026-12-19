@@ -59,23 +59,24 @@ type errorResponse struct {
 
 // Services are what the API serves; all but Auth and Searcher may be nil.
 type Services struct {
-	Auth      Authenticator
-	Searcher  Searcher
-	Answerer  Answerer
-	Runs      RunService
-	Labs      LabService
-	Engines   EngineLister
-	Uploads   UploadStore
-	Artifacts ArtifactService
-	Endpoints EndpointService
-	WebLookup WebLookup
-	Tokens    TokenService
-	Research  ResearchService
-	Base      BaseStats
-	Facts     FactService
-	Questions QuestionLog
-	History   HistoryService
-	Turns     Turns
+	Auth            Authenticator
+	Searcher        Searcher
+	Answerer        Answerer
+	Runs            RunService
+	Labs            LabService
+	Engines         EngineLister
+	Uploads         UploadStore
+	Artifacts       ArtifactService
+	Endpoints       EndpointService
+	WebLookup       WebLookup
+	CounterEvidence CounterEvidence
+	Tokens          TokenService
+	Research        ResearchService
+	Base            BaseStats
+	Facts           FactService
+	Questions       QuestionLog
+	History         HistoryService
+	Turns           Turns
 }
 
 func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.Handler {
@@ -104,6 +105,9 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("GET /api/history/{id}", signIn.api(historyAPI.get))
 	mux.Handle("DELETE /api/history/{id}", signIn.api(historyAPI.delete))
 	mux.Handle("DELETE /api/history", signIn.api(historyAPI.clear))
+
+	counterAPI := &counterHandler{logger: logger, service: services.CounterEvidence, labs: services.Labs, turns: services.Turns, timeout: cfg.WebLookupTimeout}
+	mux.Handle("POST /api/counter-evidence", signIn.api(counterAPI.find))
 
 	runsAPI := &runsHandler{logger: logger, service: services.Runs}
 	mux.Handle("POST /api/runs", signIn.api(runsAPI.submit))
@@ -158,6 +162,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/artifacts/{id}/sections/plan", signIn.api(artifactsAPI.draftSection))
 	mux.Handle("POST /api/artifacts/{id}/sections", signIn.api(artifactsAPI.extend))
 	mux.Handle("POST /api/artifacts/{id}/sections/{section}/rewrite", signIn.api(artifactsAPI.rewrite))
+	mux.Handle("POST /api/artifacts/{id}/proposals", signIn.api(artifactsAPI.proposeUpdates))
 	mux.Handle("DELETE /api/artifacts/{id}", signIn.api(artifactsAPI.delete))
 
 	endpointsAPI := &endpointsHandler{logger: logger, service: services.Endpoints, server: cfg.ServerModel}
