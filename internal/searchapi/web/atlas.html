@@ -1,0 +1,1089 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Global Atlas · Arachne</title>
+<meta name="description" content="Whole-brain Obsidian-style visual knowledge atlas across topics, citations, and claims">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script>
+(function () {
+  var stored = null;
+  try { stored = localStorage.getItem("theme"); } catch (_) {}
+  if (stored === "light" || stored === "dark") document.documentElement.setAttribute("data-theme", stored);
+})();
+</script>
+<link rel="stylesheet" href="/static/site.css">
+<link rel="stylesheet" href="/static/v2.css">
+</head>
+<body class="v2-atlas-body">
+<a class="skip" href="#atlasStage">Skip to atlas</a>
+
+<header class="v2-topbar">
+  <div class="v2-topbar-left">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i></i></span>
+      Arachne
+    </a>
+    <nav class="v2-nav" aria-label="Primary">
+      <a class="v2-nav-link" href="/">Home</a>
+      <a class="v2-nav-link" href="/atlas" aria-current="page">Atlas</a>
+      <a class="v2-nav-link" href="/settings">Settings</a>
+    </nav>
+  </div>
+
+  <div class="v2-topbar-right">
+    <div class="v2-usage-pill" id="usagePill" hidden>
+      <span id="usageText">0 calls</span>
+      <button type="button" class="v2-usage-toggle" id="usageBgBtn" aria-pressed="false">Pause bg</button>
+    </div>
+
+    <details class="v2-dropdown" id="exportMenu">
+      <summary>↓ Export</summary>
+      <div class="v2-dropdown-menu" role="menu">
+        <a class="v2-dropdown-item" href="/api/export/obsidian" download="arachne-obsidian-vault.zip" role="menuitem">
+          <span>↓ Obsidian Vault</span><span class="v2-dropdown-ext">.zip</span>
+        </a>
+        <a class="v2-dropdown-item" href="/api/export/zotero?format=csljson" download="arachne-library.json" role="menuitem">
+          <span>↓ Zotero CSL-JSON</span><span class="v2-dropdown-ext">.json</span>
+        </a>
+        <a class="v2-dropdown-item" href="/api/export/zotero?format=bib" download="arachne-library.bib" role="menuitem">
+          <span>↓ Zotero BibTeX</span><span class="v2-dropdown-ext">.bib</span>
+        </a>
+      </div>
+    </details>
+
+    <button type="button" class="v2-top-btn" id="theme" aria-live="polite">theme: system</button>
+
+    <div class="v2-user-chip">
+      <span class="who" id="who"></span>
+      <button type="button" class="v2-link-btn" id="logout">log out</button>
+    </div>
+  </div>
+</header>
+
+<!-- Floating Control Bar -->
+<section class="v2-atlas-bar" aria-label="Atlas controls">
+  <div class="v2-atlas-row">
+    <div class="v2-atlas-group">
+      <div class="v2-mode-pills" id="atlasModeSwitch" role="group" aria-label="Visualization mode">
+        <button type="button" class="v2-mode-pill" data-atlas-mode="constellation" aria-pressed="true">Constellation</button>
+        <button type="button" class="v2-mode-pill" data-atlas-mode="tree" aria-pressed="false">Citation Tree</button>
+        <button type="button" class="v2-mode-pill" data-atlas-mode="timeline" aria-pressed="false">Frontier Timeline</button>
+      </div>
+
+      <input id="atlasSearch" class="v2-search-inline" type="search" placeholder="Search &amp; focus node…" autocomplete="off" aria-label="Search nodes">
+
+      <div class="v2-atlas-group" id="atlasLayerFilters" role="group" aria-label="Node layers">
+        <button type="button" class="v2-toggle-pill" id="layerTopics" data-layer="topic" aria-pressed="true">Topics</button>
+        <button type="button" class="v2-toggle-pill" id="layerSources" data-layer="source" aria-pressed="true">Sources</button>
+        <button type="button" class="v2-toggle-pill" id="layerClaims" data-layer="claim" aria-pressed="true">Claims</button>
+        <button type="button" class="v2-toggle-pill red-pill" id="filterContradictions" aria-pressed="false">Contradictions only</button>
+        <button type="button" class="v2-toggle-pill" id="filterBridges" aria-pressed="false">Bridges only</button>
+      </div>
+    </div>
+
+    <div class="v2-atlas-group">
+      <button type="button" class="v2-btn subtle xs" id="atlasFit" title="Fit graph to viewport">Fit</button>
+      <button type="button" class="v2-btn subtle xs" id="atlasRefresh" title="Reload atlas graph">Refresh</button>
+      <a class="v2-btn subtle xs" href="/api/export/obsidian" download="arachne-obsidian-vault.zip">↓ Obsidian .zip</a>
+      <a class="v2-btn subtle xs" href="/api/export/zotero?format=csljson" download="arachne-library.json">↓ Zotero</a>
+    </div>
+  </div>
+
+  <div class="v2-atlas-row">
+    <div class="v2-atlas-group">
+      <div class="v2-scope-pills" id="atlasScopePills" role="group" aria-label="Tri-state topic scope"></div>
+      <div class="v2-match-toggle" id="atlasMatchWrap" hidden role="group" aria-label="Include match mode">
+        <button type="button" class="v2-match-btn" id="atlasMatchAny" aria-pressed="true">Any</button>
+        <button type="button" class="v2-match-btn" id="atlasMatchAll" aria-pressed="false">All</button>
+      </div>
+      <span class="v2-pill red" id="atlasOverlapBadge" hidden></span>
+      <button type="button" class="v2-link-btn" id="atlasClearScope" hidden>Clear scope</button>
+    </div>
+
+    <div class="v2-atlas-stats" id="atlasStatsRibbon" aria-live="polite">
+      <span class="v2-atlas-stat"><strong id="statTopics">0</strong> topics</span>
+      <span class="v2-atlas-stat"><strong id="statSources">0</strong> sources</span>
+      <span class="v2-atlas-stat"><strong id="statClaims">0</strong> claims</span>
+      <span class="v2-atlas-stat"><strong id="statBridges">0</strong> bridge sources</span>
+      <span class="v2-atlas-stat" id="statCrossContraWrap"><strong id="statCrossContra">0</strong> cross-topic contradictions</span>
+    </div>
+  </div>
+</section>
+
+<!-- Full-Viewport Stage -->
+<main id="atlasStage" class="v2-atlas-stage">
+  <div id="atlasCanvas" class="v2-atlas-canvas" role="img" aria-label="Global whole-brain knowledge graph"></div>
+  <div id="atlasTimeline" class="v2-atlas-timeline" hidden></div>
+
+  <div id="atlasEmpty" class="v2-atlas-empty" hidden>
+    <div class="v2-atlas-empty-inner">
+      <p id="atlasEmptyMsg">Loading your research atlas…</p>
+      <a class="v2-btn primary sm" href="/">← Back to Home</a>
+    </div>
+  </div>
+
+  <aside id="atlasInspector" class="v2-atlas-inspector" hidden aria-label="Node inspector">
+    <div class="v2-inspector-head">
+      <span class="v2-field-label" id="inspectorKind">Inspector</span>
+      <button type="button" class="v2-btn subtle xs" id="closeInspectorBtn" aria-label="Close inspector">✕</button>
+    </div>
+    <div id="inspectorBody"></div>
+  </aside>
+</main>
+
+<!-- Provenance Chain Slide-Over Drawer -->
+<div class="v2-backdrop" id="provBackdrop" hidden></div>
+<aside class="v2-drawer" id="provDrawer" role="dialog" aria-modal="true" aria-labelledby="provTitle" hidden>
+  <div class="v2-drawer-head">
+    <h2 class="v2-drawer-title" id="provTitle">Provenance Chain</h2>
+    <button type="button" class="v2-btn subtle xs" id="provClose" aria-label="Close provenance drawer">Esc ✕</button>
+  </div>
+  <div class="v2-drawer-body" id="provBody"></div>
+</aside>
+
+<script src="/static/theme.js"></script>
+<script src="/static/common.js"></script>
+<script src="/static/cytoscape.min.js"></script>
+<script>
+(function () {
+  let topics = [];
+  let graph = { nodes: [], edges: [], timeline: [], stats: {} };
+  let nodeByID = new Map();
+  let cy = null;
+
+  let vizMode = "constellation"; // constellation | tree | timeline
+  let matchMode = "any";
+  const scopeState = new Map(); // topicID -> "include" | "exclude"
+  const layers = { topic: true, source: true, claim: true };
+  let onlyContradictions = false;
+  let onlyBridges = false;
+  let selectedNodeID = "";
+  let usagePaused = false;
+
+  // ---- Topbar Auth & Usage ----
+  api("/api/me").then((me) => {
+    if (me && me.username) $("who").textContent = me.username;
+  }).catch(() => {});
+
+  $("logout").addEventListener("click", async () => {
+    try { await fetch("/api/logout", { method: "POST" }); } finally { location.assign("/login"); }
+  });
+
+  document.addEventListener("click", (e) => {
+    const menu = $("exportMenu");
+    if (menu.open && !menu.contains(e.target)) menu.open = false;
+  });
+
+  function fmtCompact(n) {
+    n = Number(n) || 0;
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+    if (n >= 1000) return (n / 1000).toFixed(1) + "k";
+    return String(n);
+  }
+
+  async function loadUsage() {
+    try {
+      const u = await api("/api/usage");
+      const totals = u.totals || {};
+      const tok = (totals.prompt_tokens || 0) + (totals.completion_tokens || 0);
+      usagePaused = Boolean(u.background_paused);
+      $("usagePill").hidden = false;
+      $("usagePill").classList.toggle("is-paused", usagePaused);
+      $("usageText").textContent = `${(totals.calls || 0).toLocaleString()} calls · ${fmtCompact(tok)} tok`;
+      $("usageBgBtn").textContent = usagePaused ? "Resume bg" : "Pause bg";
+      $("usageBgBtn").setAttribute("aria-pressed", String(usagePaused));
+    } catch (_) {
+      $("usagePill").hidden = true;
+    }
+  }
+
+  $("usageBgBtn").addEventListener("click", async () => {
+    $("usageBgBtn").disabled = true;
+    try {
+      await send("POST", "/api/usage/background", { paused: !usagePaused });
+      await loadUsage();
+    } catch (_) {
+    } finally {
+      $("usageBgBtn").disabled = false;
+    }
+  });
+
+  // ---- Theme Palette Reader for Cytoscape ----
+  function themeColors() {
+    const cs = getComputedStyle(document.documentElement);
+    const get = (k, fb) => (cs.getPropertyValue(k) || "").trim() || fb;
+    return {
+      bg: get("--bg", "#000000"),
+      surface: get("--surface", "#0a0a0a"),
+      surface2: get("--surface-2", "#161616"),
+      fg: get("--fg", "#ffffff"),
+      muted: get("--muted", "#8a8a8a"),
+      line: get("--line", "#333333"),
+      lineStrong: get("--line-strong", "#666666"),
+      red: get("--red", "#ff2e2e"),
+    };
+  }
+
+  // Re-style Cytoscape when user toggles light/dark theme.
+  $("theme").addEventListener("click", () => {
+    setTimeout(() => {
+      if (cy) cy.style(buildCyStyle());
+    }, 30);
+  });
+
+  // ---- Scope Controls ----
+  function getScopeArrays() {
+    const include = [];
+    const exclude = [];
+    for (const t of topics) {
+      const st = scopeState.get(t.id);
+      if (st === "include") include.push(t.id);
+      else if (st === "exclude") exclude.push(t.id);
+    }
+    return { include, exclude };
+  }
+
+  function renderScopePills() {
+    const { include, exclude } = getScopeArrays();
+    $("atlasMatchWrap").hidden = include.length < 2;
+    $("atlasClearScope").hidden = include.length === 0 && exclude.length === 0;
+
+    $("atlasScopePills").replaceChildren(...topics.map((t) => {
+      const st = scopeState.get(t.id) || "neutral";
+      const cls = st === "include" ? "v2-scope-chip is-include" : st === "exclude" ? "v2-scope-chip is-exclude" : "v2-scope-chip";
+      const prefix = st === "include" ? "+" : st === "exclude" ? "−" : "";
+      return el("button", {
+        type: "button",
+        class: cls,
+        "aria-pressed": st === "neutral" ? "false" : "true",
+        onclick: () => {
+          if (st === "neutral") scopeState.set(t.id, "include");
+          else if (st === "include") scopeState.set(t.id, "exclude");
+          else scopeState.delete(t.id);
+          renderScopePills();
+          loadGraph();
+        },
+      },
+      prefix ? el("span", { class: "v2-scope-chip-prefix", "aria-hidden": "true" }, prefix) : null,
+      el("span", {}, t.name));
+    }));
+  }
+
+  $("atlasMatchAny").addEventListener("click", () => {
+    matchMode = "any";
+    $("atlasMatchAny").setAttribute("aria-pressed", "true");
+    $("atlasMatchAll").setAttribute("aria-pressed", "false");
+    loadGraph();
+  });
+
+  $("atlasMatchAll").addEventListener("click", () => {
+    matchMode = "all";
+    $("atlasMatchAny").setAttribute("aria-pressed", "false");
+    $("atlasMatchAll").setAttribute("aria-pressed", "true");
+    loadGraph();
+  });
+
+  $("atlasClearScope").addEventListener("click", () => {
+    scopeState.clear();
+    matchMode = "any";
+    $("atlasMatchAny").setAttribute("aria-pressed", "true");
+    $("atlasMatchAll").setAttribute("aria-pressed", "false");
+    renderScopePills();
+    loadGraph();
+  });
+
+  // ---- Mode & Layer Toggles ----
+  $("atlasModeSwitch").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-atlas-mode]");
+    if (!btn) return;
+    vizMode = btn.dataset.atlasMode;
+    document.querySelectorAll("#atlasModeSwitch .v2-mode-pill").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.atlasMode === vizMode));
+    });
+    renderCurrentView();
+  });
+
+  ["layerTopics", "layerSources", "layerClaims"].forEach((id) => {
+    $(id).addEventListener("click", () => {
+      const k = $(id).dataset.layer;
+      layers[k] = !layers[k];
+      $(id).setAttribute("aria-pressed", String(layers[k]));
+      renderCurrentView();
+    });
+  });
+
+  $("filterContradictions").addEventListener("click", () => {
+    onlyContradictions = !onlyContradictions;
+    $("filterContradictions").setAttribute("aria-pressed", String(onlyContradictions));
+    renderCurrentView();
+  });
+
+  $("filterBridges").addEventListener("click", () => {
+    onlyBridges = !onlyBridges;
+    $("filterBridges").setAttribute("aria-pressed", String(onlyBridges));
+    renderCurrentView();
+  });
+
+  $("atlasFit").addEventListener("click", () => {
+    if (cy) cy.fit(undefined, 40);
+  });
+
+  $("atlasRefresh").addEventListener("click", () => loadGraph());
+
+  // ---- Search-to-Focus ----
+  $("atlasSearch").addEventListener("input", () => {
+    const q = ($("atlasSearch").value || "").trim().toLowerCase();
+    if (vizMode === "timeline") {
+      renderTimeline();
+      return;
+    }
+    if (!cy) return;
+    cy.elements().removeClass("is-dim is-match");
+    if (!q) return;
+    const matched = cy.nodes().filter((n) => {
+      const lbl = String(n.data("label") || "").toLowerCase();
+      const dom = String(n.data("domain") || "").toLowerCase();
+      const subj = String(n.data("subject") || "").toLowerCase();
+      return lbl.includes(q) || dom.includes(q) || subj.includes(q);
+    });
+    if (matched.length) {
+      cy.elements().addClass("is-dim");
+      matched.removeClass("is-dim").addClass("is-match");
+      matched.connectedEdges().removeClass("is-dim");
+      matched.neighborhood().removeClass("is-dim");
+      cy.animate({ fit: { eles: matched.closedNeighborhood(), padding: 70 }, duration: 240 });
+    }
+  });
+
+  // ---- Load Atlas Graph ----
+  async function loadGraph() {
+    const { include, exclude } = getScopeArrays();
+    const params = new URLSearchParams();
+    if (include.length) params.set("include", include.join(","));
+    if (exclude.length) params.set("exclude", exclude.join(","));
+    if (include.length >= 2) params.set("match", matchMode);
+
+    $("atlasEmpty").hidden = false;
+    $("atlasEmptyMsg").textContent = "Loading atlas graph…";
+
+    try {
+      graph = await api("/api/atlas/graph" + (params.toString() ? "?" + params : ""));
+    } catch (err) {
+      graph = { nodes: [], edges: [], timeline: [], stats: {} };
+      $("atlasEmpty").hidden = false;
+      $("atlasEmptyMsg").textContent = err.message || "Atlas graph is unavailable.";
+      return;
+    }
+
+    nodeByID = new Map((graph.nodes || []).map((n) => [n.id, n]));
+    updateStats();
+    renderCurrentView();
+    if (selectedNodeID && nodeByID.has(selectedNodeID)) {
+      inspectNode(nodeByID.get(selectedNodeID));
+    }
+  }
+
+  function updateStats() {
+    const st = graph.stats || {};
+    $("statTopics").textContent = String(st.total_topics || 0);
+    $("statSources").textContent = String(st.total_sources || 0);
+    $("statClaims").textContent = String(st.total_claims || 0);
+    $("statBridges").textContent = String(st.bridge_sources || 0);
+    const cc = st.cross_topic_contradictions || 0;
+    $("statCrossContra").textContent = String(cc);
+    $("statCrossContraWrap").classList.toggle("is-red", cc > 0);
+
+    const ov = st.excluded_overlap_sources || 0;
+    $("atlasOverlapBadge").hidden = ov === 0;
+    if (ov > 0) $("atlasOverlapBadge").textContent = `−${ov} overlapping excluded`;
+  }
+
+  function buildCyStyle() {
+    const c = themeColors();
+    return [
+      {
+        selector: "node",
+        style: {
+          "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+          "font-size": 10,
+          "color": c.fg,
+          "text-valign": "bottom",
+          "text-margin-y": 5,
+          "text-max-width": 135,
+          "text-wrap": "ellipsis",
+          "background-color": c.surface,
+          "border-color": c.lineStrong,
+          "border-width": 1.25,
+          "label": "data(shortLabel)",
+        },
+      },
+      {
+        selector: 'node[kind = "brain"]',
+        style: {
+          "width": 36,
+          "height": 36,
+          "background-color": c.fg,
+          "color": c.fg,
+          "font-size": 12,
+          "font-weight": 600,
+          "border-width": 2,
+          "border-color": c.fg,
+        },
+      },
+      {
+        selector: 'node[kind = "topic"]',
+        style: {
+          "width": 32,
+          "height": 32,
+          "background-color": c.fg,
+          "border-color": c.fg,
+          "border-width": 2,
+          "font-size": 11,
+          "font-weight": 600,
+        },
+      },
+      {
+        selector: 'node[kind = "topic"][contestedCount > 0]',
+        style: {
+          "border-color": c.red,
+          "border-width": 3,
+        },
+      },
+      {
+        selector: 'node[kind = "subtopic"]',
+        style: {
+          "shape": "round-rectangle",
+          "width": 22,
+          "height": 16,
+          "background-color": c.surface2,
+          "border-color": c.fg,
+          "border-width": 1.2,
+          "font-size": 9.5,
+        },
+      },
+      {
+        selector: 'node[kind = "source"]',
+        style: {
+          "shape": "rectangle",
+          "width": 16,
+          "height": 16,
+          "background-color": c.bg,
+          "border-color": c.fg,
+          "border-width": 1.35,
+        },
+      },
+      {
+        selector: 'node[kind = "source"][isBridge = 1]',
+        style: {
+          "width": 22,
+          "height": 22,
+          "border-width": 2.5,
+          "border-style": "double",
+          "border-color": c.fg,
+          "background-color": c.surface2,
+        },
+      },
+      {
+        selector: 'node[kind = "claim"]',
+        style: {
+          "shape": "ellipse",
+          "width": 11,
+          "height": 11,
+          "background-color": c.muted,
+          "border-color": c.lineStrong,
+          "border-width": 1,
+          "font-size": 8.5,
+        },
+      },
+      {
+        selector: 'node[kind = "claim"][contested = 1]',
+        style: {
+          "width": 14,
+          "height": 14,
+          "background-color": c.red,
+          "border-color": c.red,
+        },
+      },
+      {
+        selector: "edge",
+        style: {
+          "width": 1,
+          "line-color": c.line,
+          "target-arrow-color": c.line,
+          "curve-style": "bezier",
+          "opacity": 0.72,
+        },
+      },
+      {
+        selector: 'edge[kind = "bridge"]',
+        style: {
+          "width": 2,
+          "line-style": "dashed",
+          "line-color": c.fg,
+          "opacity": 0.65,
+        },
+      },
+      {
+        selector: 'edge[kind = "cites"]',
+        style: {
+          "target-arrow-shape": "triangle",
+          "arrow-scale": 0.75,
+          "line-color": c.lineStrong,
+          "target-arrow-color": c.lineStrong,
+        },
+      },
+      {
+        selector: 'edge[kind = "contradicts"]',
+        style: {
+          "width": 2.2,
+          "line-color": c.red,
+          "target-arrow-color": c.red,
+          "opacity": 0.95,
+        },
+      },
+      {
+        selector: "node:selected, node.is-match",
+        style: {
+          "border-color": c.red,
+          "border-width": 3,
+        },
+      },
+      {
+        selector: ".is-dim",
+        style: {
+          "opacity": 0.14,
+        },
+      },
+    ];
+  }
+
+  function truncate(s, max) {
+    s = String(s || "").trim();
+    return s.length > max ? s.slice(0, max - 1) + "…" : s;
+  }
+
+  function renderCurrentView() {
+    const isTimeline = vizMode === "timeline";
+    $("atlasCanvas").hidden = isTimeline;
+    $("atlasTimeline").hidden = !isTimeline;
+    $("atlasFit").hidden = isTimeline;
+
+    if (isTimeline) {
+      renderTimeline();
+      return;
+    }
+
+    const allNodes = graph.nodes || [];
+    const allEdges = graph.edges || [];
+
+    if (!allNodes.length) {
+      if (cy) { cy.destroy(); cy = null; }
+      $("atlasEmpty").hidden = false;
+      $("atlasEmptyMsg").textContent = "No nodes match this scope yet. Add topics and sources from Home.";
+      return;
+    }
+
+    const elements = [];
+    const keptNodeIDs = new Set();
+
+    if (vizMode === "constellation") {
+      const contraIDs = new Set();
+      if (onlyContradictions) {
+        for (const e of allEdges) {
+          if (e.kind === "contradicts") {
+            contraIDs.add(e.from);
+            contraIDs.add(e.to);
+          }
+        }
+      }
+
+      for (const n of allNodes) {
+        if (n.kind === "subtopic") continue;
+        if (n.kind === "topic" && !layers.topic) continue;
+        if (n.kind === "source" && !layers.source) continue;
+        if (n.kind === "claim" && !layers.claim) continue;
+        if (onlyContradictions && !contraIDs.has(n.id) && !(n.kind === "claim" && n.contested)) continue;
+        if (onlyBridges && n.kind === "source" && !n.is_bridge) continue;
+        if (onlyBridges && n.kind === "claim") continue;
+
+        keptNodeIDs.add(n.id);
+        elements.push({
+          data: {
+            id: n.id,
+            kind: n.kind,
+            label: n.label || n.title || n.text || n.id,
+            shortLabel: truncate(n.label || n.title || n.text || n.id, n.kind === "topic" ? 28 : 22),
+            domain: n.domain || "",
+            subject: n.subject || "",
+            isBridge: n.is_bridge ? 1 : 0,
+            contested: n.contested ? 1 : 0,
+            contestedCount: n.contested_count || 0,
+          },
+        });
+      }
+
+      for (const e of allEdges) {
+        if (onlyContradictions && e.kind !== "contradicts") continue;
+        if (!keptNodeIDs.has(e.from) || !keptNodeIDs.has(e.to)) continue;
+        elements.push({
+          data: {
+            id: e.id,
+            source: e.from,
+            target: e.to,
+            kind: e.kind,
+            crossTopic: e.cross_topic ? 1 : 0,
+          },
+        });
+      }
+    } else {
+      // Hierarchical Topic & Citation Tree: Brain -> Topics -> Subtopics -> Sources (+ cites edges)
+      elements.push({
+        data: { id: "brain:root", kind: "brain", label: "Research Brain", shortLabel: "Brain" },
+      });
+      keptNodeIDs.add("brain:root");
+
+      for (const n of allNodes) {
+        if (n.kind === "claim") continue;
+        if (onlyBridges && n.kind === "source" && !n.is_bridge) continue;
+        keptNodeIDs.add(n.id);
+        elements.push({
+          data: {
+            id: n.id,
+            kind: n.kind,
+            label: n.label || n.title || n.id,
+            shortLabel: truncate(n.label || n.title || n.id, 26),
+            domain: n.domain || "",
+            isBridge: n.is_bridge ? 1 : 0,
+            contestedCount: n.contested_count || 0,
+          },
+        });
+        if (n.kind === "topic") {
+          elements.push({
+            data: { id: "root:" + n.id, source: "brain:root", target: n.id, kind: "belongs_to" },
+          });
+        }
+      }
+
+      const addedEdges = new Set();
+      for (const n of allNodes) {
+        if (n.kind === "subtopic" && n.parent_id && keptNodeIDs.has(n.id) && keptNodeIDs.has(n.parent_id)) {
+          const eid = "tree:" + n.parent_id + ":" + n.id;
+          if (!addedEdges.has(eid)) {
+            addedEdges.add(eid);
+            elements.push({ data: { id: eid, source: n.parent_id, target: n.id, kind: "belongs_to" } });
+          }
+        }
+        if (n.kind === "source" && keptNodeIDs.has(n.id)) {
+          const subs = (n.subtopic_ids || []).map((sid) => "subtopic:" + sid).filter((sid) => keptNodeIDs.has(sid));
+          if (subs.length) {
+            for (const sid of subs) {
+              const eid = "tree:" + sid + ":" + n.id;
+              if (!addedEdges.has(eid)) {
+                addedEdges.add(eid);
+                elements.push({ data: { id: eid, source: sid, target: n.id, kind: "belongs_to" } });
+              }
+            }
+          } else {
+            for (const tid of (n.topic_ids || [])) {
+              const tNode = "topic:" + tid;
+              if (!keptNodeIDs.has(tNode)) continue;
+              const eid = "tree:" + tNode + ":" + n.id;
+              if (!addedEdges.has(eid)) {
+                addedEdges.add(eid);
+                elements.push({ data: { id: eid, source: tNode, target: n.id, kind: "belongs_to" } });
+              }
+            }
+          }
+        }
+      }
+
+      for (const e of allEdges) {
+        if (e.kind !== "cites") continue;
+        if (!keptNodeIDs.has(e.from) || !keptNodeIDs.has(e.to)) continue;
+        elements.push({ data: { id: e.id, source: e.from, target: e.to, kind: "cites" } });
+      }
+    }
+
+    if (elements.length === 0) {
+      if (cy) { cy.destroy(); cy = null; }
+      $("atlasEmpty").hidden = false;
+      $("atlasEmptyMsg").textContent = "No nodes match the active filters.";
+      return;
+    }
+
+    $("atlasEmpty").hidden = true;
+    if (cy) cy.destroy();
+
+    const layout = vizMode === "tree"
+      ? { name: "breadthfirst", directed: true, roots: "#brain\\:root", spacingFactor: 1.25, padding: 36, animate: false }
+      : { name: "cose", idealEdgeLength: 90, nodeRepulsion: 5200, padding: 42, animate: false, randomize: false };
+
+    cy = cytoscape({
+      container: $("atlasCanvas"),
+      elements,
+      style: buildCyStyle(),
+      layout,
+      minZoom: 0.18,
+      maxZoom: 3.2,
+    });
+
+    cy.on("tap", "node", (evt) => {
+      const id = evt.target.id();
+      const raw = nodeByID.get(id);
+      if (raw) {
+        selectedNodeID = id;
+        inspectNode(raw);
+      }
+    });
+
+    cy.on("tap", (evt) => {
+      if (evt.target === cy) closeInspector();
+    });
+  }
+
+  // ---- Frontier Timeline View (Year Axis x Topic Lanes) ----
+  function renderTimeline() {
+    const q = ($("atlasSearch").value || "").trim().toLowerCase();
+    let items = (graph.timeline || []).slice();
+    if (onlyBridges) items = items.filter((it) => (it.topic_ids || []).length >= 2);
+    if (q) {
+      items = items.filter((it) =>
+        (it.title || "").toLowerCase().includes(q) ||
+        (it.domain || "").toLowerCase().includes(q) ||
+        (it.topic_name || "").toLowerCase().includes(q));
+    }
+
+    if (!items.length) {
+      $("atlasEmpty").hidden = false;
+      $("atlasEmptyMsg").textContent = "No dated sources available for the Frontier Timeline in this scope.";
+      $("atlasTimeline").replaceChildren();
+      return;
+    }
+    $("atlasEmpty").hidden = true;
+
+    const lanes = new Map();
+    for (const it of items) {
+      const laneKey = it.topic_id || "unassigned";
+      const laneName = it.topic_name || "General";
+      if (!lanes.has(laneKey)) lanes.set(laneKey, { id: laneKey, name: laneName, byYear: new Map(), count: 0 });
+      const lane = lanes.get(laneKey);
+      const yr = it.year || 0;
+      if (!lane.byYear.has(yr)) lane.byYear.set(yr, []);
+      lane.byYear.get(yr).push(it);
+      lane.count++;
+    }
+
+    const laneNodes = [...lanes.values()].map((lane) => {
+      const years = [...lane.byYear.keys()].sort((a, b) => a - b);
+      return el("section", { class: "v2-timeline-lane" },
+        el("div", { class: "v2-timeline-lane-head" },
+          el("span", {}, lane.name),
+          el("span", { class: "v2-muted" }, `${lane.count} dated ${lane.count === 1 ? "source" : "sources"} · ${years[0]} → ${years[years.length - 1]}`)),
+        el("div", { class: "v2-timeline-track" }, years.map((yr) => {
+          const list = lane.byYear.get(yr);
+          return el("div", { class: "v2-timeline-year-col" },
+            el("span", { class: "v2-timeline-year-label" }, yr ? String(yr) : "Undated"),
+            ...list.map((it) => {
+              const isBridge = (it.topic_ids || []).length >= 2;
+              const cls = "v2-timeline-node" + (it.is_frontier ? " is-frontier" : "") + (isBridge ? " is-bridge" : "") + (selectedNodeID === it.node_id ? " is-selected" : "");
+              return el("button", {
+                type: "button",
+                class: cls,
+                onclick: () => {
+                  selectedNodeID = it.node_id;
+                  const node = nodeByID.get(it.node_id) || {
+                    id: it.node_id,
+                    kind: "source",
+                    label: it.title,
+                    title: it.title,
+                    url: it.url,
+                    domain: it.domain,
+                    year: it.year,
+                    citation_count: it.citation_count,
+                    is_bridge: isBridge,
+                    topic_ids: it.topic_ids || (it.topic_id ? [it.topic_id] : []),
+                  };
+                  inspectNode(node);
+                  renderTimeline();
+                },
+              },
+              el("span", { class: "v2-timeline-node-title" }, it.title || it.url),
+              el("span", { class: "v2-timeline-node-meta" },
+                [it.domain, it.citation_count ? `${it.citation_count} cites` : null, it.is_frontier ? "frontier" : null, isBridge ? "bridge" : null].filter(Boolean).join(" · ")));
+            }));
+        })));
+    });
+
+    $("atlasTimeline").replaceChildren(...laneNodes);
+  }
+
+  // ---- Interactive Side Inspector ----
+  function closeInspector() {
+    selectedNodeID = "";
+    $("atlasInspector").hidden = true;
+    $("atlasStage").classList.remove("has-inspector");
+  }
+  $("closeInspectorBtn").addEventListener("click", closeInspector);
+
+  function inspectNode(n) {
+    $("atlasInspector").hidden = false;
+    $("atlasStage").classList.add("has-inspector");
+    $("inspectorKind").textContent = (n.kind || "node").toUpperCase();
+
+    if (n.kind === "topic") {
+      const bridgeEdges = (graph.edges || []).filter((e) => e.kind === "bridge" && (e.from === n.id || e.to === n.id));
+      const nodes = [
+        el("h3", {}, n.label),
+        el("div", { class: "v2-form-row" },
+          n.intent ? el("span", { class: "v2-pill" }, n.intent) : null,
+          el("span", { class: "v2-pill" }, `${n.page_count || 0} sources`),
+          el("span", { class: "v2-pill" }, `${n.claim_count || 0} claims`),
+          n.contested_count > 0 ? el("span", { class: "v2-pill red" }, `${n.contested_count} contested`) : null),
+        el("div", { class: "v2-form-row" },
+          el("a", { class: "v2-btn primary sm", href: "/topics/" + n.topic_id }, "Open Encyclopedia →"),
+          el("button", {
+            type: "button",
+            class: "v2-btn subtle sm",
+            onclick: () => {
+              scopeState.clear();
+              scopeState.set(n.topic_id, "include");
+              renderScopePills();
+              loadGraph();
+            },
+          }, "Focus topic")),
+      ];
+
+      if (bridgeEdges.length) {
+        nodes.push(el("div", { class: "v2-card" },
+          el("h4", { class: "v2-card-title" }, `Bridge Connections (${bridgeEdges.length})`),
+          ...bridgeEdges.map((e) => {
+            const otherID = e.from === n.id ? e.to : e.from;
+            const other = nodeByID.get(otherID);
+            const parts = [
+              e.shared_sources ? `${e.shared_sources} shared sources` : null,
+              e.shared_citations ? `${e.shared_citations} citations` : null,
+              e.shared_claims ? `${e.shared_claims} shared claims` : null,
+            ].filter(Boolean).join(" · ");
+            return el("div", { class: "v2-source-card" },
+              el("div", { class: "v2-source-main" },
+                el("strong", {}, other ? other.label : otherID),
+                el("div", { class: "v2-source-meta" }, parts || "bridged")),
+              other && other.topic_id ? el("a", { class: "v2-btn subtle xs", href: "/topics/" + other.topic_id }, "Open") : null);
+          })));
+      }
+
+      $("inspectorBody").replaceChildren(...nodes);
+      return;
+    }
+
+    if (n.kind === "source") {
+      const assigned = new Set((n.topic_ids || []).map((id) => id.toLowerCase()));
+      const tagStatus = el("span", { class: "v2-inline-status" }, "");
+
+      const tagRow = el("div", { class: "v2-lib-tags" }, topics.map((t) => {
+        const isOn = assigned.has(t.id.toLowerCase());
+        return el("button", {
+          type: "button",
+          class: "v2-tag-chip" + (isOn ? " is-on" : ""),
+          title: isOn ? "Click to untag from topic" : "Click to tag into topic",
+          onclick: async () => {
+            tagStatus.textContent = "Updating tags…";
+            try {
+              if (isOn) {
+                await api(`/api/brain/topics/${t.id}/pages?page_url=${encodeURIComponent(n.url)}`, { method: "DELETE" });
+              } else {
+                await send("POST", `/api/brain/topics/${t.id}/pages`, { page_url: n.url });
+              }
+              tagStatus.textContent = "Saved";
+              await loadGraph();
+            } catch (err) {
+              tagStatus.textContent = err.message || "Tag update failed";
+              tagStatus.className = "v2-inline-status error";
+            }
+          },
+        }, (isOn ? "✓ " : "+ ") + t.name);
+      }));
+
+      $("inspectorBody").replaceChildren(
+        el("h3", {}, n.title || n.label || n.url),
+        el("div", { class: "v2-form-row" },
+          n.domain ? el("span", { class: "v2-pill" }, n.domain) : null,
+          n.year ? el("span", { class: "v2-pill" }, String(n.year)) : null,
+          n.citation_count ? el("span", { class: "v2-pill" }, `${n.citation_count} cites`) : null,
+          n.is_bridge ? el("span", { class: "v2-pill solid" }, `Bridge (${assigned.size} topics)`) : null,
+          n.read_status ? el("span", { class: "v2-pill" }, n.read_status) : null),
+        n.doi ? el("p", { class: "v2-mono v2-muted" }, "DOI: " + n.doi) : null,
+        n.url ? el("div", { class: "v2-form-row" },
+          el("a", { class: "v2-btn primary sm", href: pageHref(n.url), target: "_blank", rel: "noopener noreferrer" }, "Open URL ↗")) : null,
+        el("div", { class: "v2-card" },
+          el("h4", { class: "v2-card-title" }, "Multi-Topic Tags"),
+          tagRow,
+          tagStatus));
+      return;
+    }
+
+    if (n.kind === "claim") {
+      const contraEdges = (graph.edges || []).filter((e) => e.kind === "contradicts" && (e.from === n.id || e.to === n.id));
+      const primaryTopic = (n.topic_ids && n.topic_ids[0]) || "";
+      const nodes = [
+        el("div", { class: "v2-form-row" },
+          el("span", { class: "v2-pill" }, `${n.independent_texts || 1} independent`),
+          n.cross_language ? el("span", { class: "v2-pill ok" }, "cross-lang: " + (n.languages || []).join(", ")) : null,
+          n.contested ? el("span", { class: "v2-pill red" }, "contested") : null),
+        n.subject ? el("span", { class: "v2-field-label" }, n.subject) : null,
+        el("p", {}, n.text || n.label),
+        n.quote ? el("blockquote", { class: "v2-conflict-quote" }, `“${n.quote}”`) : null,
+        primaryTopic && n.fact_id ? el("div", { class: "v2-form-row" },
+          el("button", {
+            type: "button",
+            class: "v2-btn primary sm",
+            onclick: () => openProvenance(primaryTopic, { fact_id: n.fact_id }),
+          }, "⟐ Inspect Provenance Chain")) : null,
+      ];
+
+      if (contraEdges.length) {
+        nodes.push(el("div", { class: "v2-alert" },
+          el("div", { class: "v2-alert-head" }, el("span", {}, `▲ Contradicted by (${contraEdges.length})`)),
+          ...contraEdges.map((e) => {
+            const otherID = e.from === n.id ? e.to : e.from;
+            const other = nodeByID.get(otherID);
+            return el("div", { class: "v2-conflict-card" },
+              el("p", { class: "v2-conflict-claim" }, other ? (other.text || other.label) : otherID),
+              other ? el("button", {
+                type: "button",
+                class: "v2-btn subtle xs",
+                onclick: () => {
+                  selectedNodeID = other.id;
+                  inspectNode(other);
+                  if (cy) {
+                    const target = cy.getElementById(other.id);
+                    if (target.length) cy.animate({ center: { eles: target }, duration: 220 });
+                  }
+                },
+              }, "Focus opposing claim") : null);
+          })));
+      }
+
+      $("inspectorBody").replaceChildren(...nodes);
+      return;
+    }
+
+    // Subtopic fallback
+    $("inspectorBody").replaceChildren(
+      el("h3", {}, n.label),
+      n.focus ? el("p", { class: "v2-muted" }, n.focus) : null,
+      n.topic_id ? el("a", { class: "v2-btn primary sm", href: "/topics/" + n.topic_id }, "Open Topic →") : null);
+  }
+
+  // ---- Provenance Chain Drawer ----
+  function closeProvenance() {
+    $("provBackdrop").hidden = true;
+    $("provDrawer").hidden = true;
+  }
+  $("provClose").addEventListener("click", closeProvenance);
+  $("provBackdrop").addEventListener("click", closeProvenance);
+
+  async function openProvenance(topicID, query) {
+    $("provBackdrop").hidden = false;
+    $("provDrawer").hidden = false;
+    $("provBody").replaceChildren(el("p", { class: "v2-muted v2-mono" }, "Loading provenance chain…"));
+    const params = new URLSearchParams();
+    if (query.fact_id) params.set("fact_id", query.fact_id);
+    if (query.url) params.set("url", query.url);
+
+    try {
+      const chain = await api(`/api/labs/${topicID}/provenance?${params}`);
+      const c = chain.claim || {};
+      const ep = chain.epistemic_status || {};
+      const epCls = ep.status === "contested" || ep.status === "superseded" ? "v2-pill red"
+        : ep.status === "corroborated_cross_lang" || ep.status === "corroborated" ? "v2-pill ok" : "v2-pill";
+      const nodes = [
+        el("div", { class: "v2-card" },
+          el("div", { class: "v2-form-row" },
+            el("span", { class: epCls }, (ep.status || "unknown").replaceAll("_", " ")),
+            el("span", { class: "v2-pill" }, `${c.independent_texts || 0} independent`),
+            c.cross_language ? el("span", { class: "v2-pill ok" }, "cross-language") : null),
+          el("p", {}, c.claim || "—"),
+          ep.explanation ? el("p", { class: "v2-muted" }, ep.explanation) : null),
+      ];
+      if (chain.zombie_alert) {
+        nodes.push(el("div", { class: "v2-alert" },
+          el("div", { class: "v2-alert-head" }, el("span", {}, "▲ Superseded / Zombie Claim Alert")),
+          el("p", {}, chain.zombie_alert.message || "Echoed after newer contradicting evidence.")));
+      }
+      if ((chain.support_cluster || []).length) {
+        nodes.push(el("div", { class: "v2-card" },
+          el("h3", { class: "v2-card-title" }, `Support Cluster (${chain.support_cluster.length})`),
+          ...chain.support_cluster.map((s) => el("div", { class: "v2-source-card" },
+            el("div", { class: "v2-source-main" },
+              el("a", { class: "v2-source-title", href: s.quote ? textFragment(pageHref(s.url), s.quote) || pageHref(s.url) : pageHref(s.url), target: "_blank", rel: "noopener noreferrer" }, s.title || s.domain || s.url),
+              el("div", { class: "v2-source-meta" }, [s.domain, s.published_at ? s.published_at.slice(0, 10) : null, (s.duplicate_urls || []).length ? `+${s.duplicate_urls.length} copies collapsed` : null].filter(Boolean).join(" · ")),
+              s.quote ? el("p", { class: "v2-source-snippet" }, `“${s.quote}”`) : null)))));
+      }
+      if ((chain.contradictions || []).length) {
+        nodes.push(el("div", { class: "v2-alert" },
+          el("div", { class: "v2-alert-head" }, el("span", {}, `▲ Contradictions (${chain.contradictions.length})`)),
+          ...chain.contradictions.map((ct) => el("div", { class: "v2-conflict-card" },
+            el("p", { class: "v2-conflict-claim" }, ct.claim),
+            ...(ct.sources || []).map((s) => el("p", { class: "v2-conflict-quote" }, `“${s.quote}” — ${s.title || s.domain || s.url}`))))));
+      }
+      $("provBody").replaceChildren(...nodes);
+    } catch (err) {
+      $("provBody").replaceChildren(el("div", { class: "v2-alert" },
+        el("div", { class: "v2-alert-head" }, el("span", {}, "Provenance unavailable")),
+        el("p", {}, err.message || "Failed to load provenance.")));
+    }
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (!$("provDrawer").hidden) closeProvenance();
+      else if (!$("atlasInspector").hidden) closeInspector();
+    }
+  });
+
+  // ---- Init ----
+  async function init() {
+    const qp = new URLSearchParams(location.search);
+    if (qp.get("mode") && ["constellation", "tree", "timeline"].includes(qp.get("mode"))) {
+      vizMode = qp.get("mode");
+      document.querySelectorAll("#atlasModeSwitch .v2-mode-pill").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.atlasMode === vizMode));
+      });
+    }
+    if (qp.get("match") === "all") {
+      matchMode = "all";
+      $("atlasMatchAny").setAttribute("aria-pressed", "false");
+      $("atlasMatchAll").setAttribute("aria-pressed", "true");
+    }
+
+    try {
+      const res = await api("/api/brain/topics");
+      topics = res.topics || [];
+    } catch (_) {
+      try {
+        const res = await api("/api/labs");
+        topics = (res.labs || []).map((l) => ({ id: l.id, name: l.name }));
+      } catch (_) {
+        topics = [];
+      }
+    }
+
+    const incParam = (qp.get("include") || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const excParam = (qp.get("exclude") || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+    for (const t of topics) {
+      if (excParam.includes(t.id.toLowerCase())) scopeState.set(t.id, "exclude");
+      else if (incParam.includes(t.id.toLowerCase())) scopeState.set(t.id, "include");
+    }
+
+    renderScopePills();
+    await Promise.all([loadGraph(), loadUsage()]);
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

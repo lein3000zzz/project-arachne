@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>arachne</title>
-<meta name="description" content="Source-grounded research engine for small models, with verified claims and persistent labs">
+<meta name="description" content="Ask your whole brain, read living encyclopedia entries, and explore your research atlas">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <script>
 (function () {
@@ -14,824 +14,1155 @@
 })();
 </script>
 <link rel="stylesheet" href="/static/site.css">
+<link rel="stylesheet" href="/static/v2.css">
 </head>
-<body>
+<body class="v2-body">
 <a class="skip" href="#main">Skip to content</a>
 
-<div class="app-layout">
-  <aside class="sidebar" aria-label="Workspace">
-    <div class="sidebar-head">
-      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i></i></span>arachne</a>
-      <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation">✕</button>
-    </div>
-
-    <nav class="sidebar-nav" aria-label="Primary">
-      <a class="sb-link" href="/" data-nav="search" aria-current="page"><span class="sb-ico" aria-hidden="true">⌕</span>Look up</a>
-      <a class="sb-link" href="/?view=history" data-nav="history"><span class="sb-ico" aria-hidden="true">◷</span>History</a>
-      <a class="sb-link" href="/?tab=labs" data-nav="labs"><span class="sb-ico" aria-hidden="true">◫</span>Labs</a>
-      <a class="sb-link" href="/settings"><span class="sb-ico" aria-hidden="true">◇</span>Settings</a>
+<header class="v2-topbar">
+  <div class="v2-topbar-left">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i></i></span>
+      Arachne
+    </a>
+    <nav class="v2-nav" aria-label="Primary">
+      <a class="v2-nav-link" href="/" aria-current="page">Home</a>
+      <a class="v2-nav-link" href="/atlas">Atlas</a>
+      <a class="v2-nav-link" href="/settings">Settings</a>
     </nav>
-
-    <div class="sidebar-section">
-      <div class="sidebar-section-head">
-        <span class="sidebar-section-title">Your labs</span>
-        <a class="sidebar-new" href="/?tab=labs" data-nav="labs" id="sidebarNewLab">+ new</a>
-      </div>
-      <ul class="sidebar-labs" id="sidebarLabs"></ul>
-    </div>
-
-    <div class="sidebar-section sidebar-recent">
-      <div class="sidebar-section-head">
-        <span class="sidebar-section-title">Recent</span>
-        <a class="sidebar-new" href="/?view=history" data-nav="history">all</a>
-      </div>
-      <ul class="sidebar-recent-list" id="sidebarRecent"></ul>
-    </div>
-
-    <div class="sidebar-foot">
-      <div class="sidebar-user">
-        <span class="who" id="who"></span>
-        <button type="button" class="link" id="logout">log out</button>
-      </div>
-      <div class="sidebar-foot-actions">
-        <button type="button" class="link" id="theme" aria-live="polite">theme: system</button>
-        <a class="link" href="https://github.com/lein3000zzz/project-arachne" target="_blank" rel="noopener noreferrer">github</a>
-      </div>
-    </div>
-  </aside>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-
-  <div class="app-main">
-    <header class="mobile-bar">
-      <button type="button" class="menu-btn" id="menuBtn">☰ Menu</button>
-      <a class="brand" href="/">arachne</a>
-      <a class="link" href="/settings">settings</a>
-    </header>
-
-    <main id="main" class="page-shell">
-      <div id="search">
-        <section class="lookup-hero">
-          <div class="lookup-hero-head">
-            <h1>Look up.</h1>
-            <p class="base-pill" id="baseStats" aria-live="polite"></p>
-          </div>
-
-          <form id="searchForm" class="composer" role="search">
-            <div class="composer-input-row">
-              <input id="q" type="search" placeholder="Ask a research question or search your labs…" autocomplete="off" autofocus required aria-label="Query">
-              <button class="action primary" id="go">Ask</button>
-            </div>
-            <div class="composer-bar">
-              <div class="composer-scopes" id="ticks"></div>
-              <div class="composer-right">
-                <button type="button" class="opt-btn" id="webQuickBtn" aria-pressed="false" hidden title="Include live web search before answering">◎ Web</button>
-                <button type="button" class="opt-btn" id="optToggle" aria-expanded="false" aria-controls="optionsPop">+ Options</button>
-              </div>
-            </div>
-          </form>
-
-          <div class="options-pop" id="optionsPop" hidden>
-            <div class="controls">
-              <div class="control">
-                <span class="control-label" id="l-answer">Answer</span>
-                <div class="segmented" data-name="answer" aria-labelledby="l-answer">
-                  <button type="button" class="seg" data-value="on" aria-pressed="true">on</button>
-                  <button type="button" class="seg" data-value="off" aria-pressed="false">off</button>
-                </div>
-              </div>
-              <div class="control">
-                <span class="control-label" id="l-mode">Mode</span>
-                <div class="segmented" data-name="mode" aria-labelledby="l-mode">
-                  <button type="button" class="seg" data-value="hybrid" aria-pressed="true">hybrid</button>
-                  <button type="button" class="seg" data-value="dense" aria-pressed="false">dense</button>
-                  <button type="button" class="seg" data-value="bm25" aria-pressed="false">bm25</button>
-                </div>
-              </div>
-              <div class="control">
-                <span class="control-label" id="l-rerank">Rerank</span>
-                <div class="segmented" data-name="rerank" aria-labelledby="l-rerank">
-                  <button type="button" class="seg" data-value="on" aria-pressed="true">on</button>
-                  <button type="button" class="seg" data-value="off" aria-pressed="false">off</button>
-                </div>
-              </div>
-              <div class="control">
-                <span class="control-label" id="l-pagerank">PageRank</span>
-                <div class="segmented" data-name="pagerank" aria-labelledby="l-pagerank">
-                  <button type="button" class="seg" data-value="" aria-pressed="true">auto</button>
-                  <button type="button" class="seg" data-value="0" aria-pressed="false">0</button>
-                  <button type="button" class="seg" data-value="0.25" aria-pressed="false">.25</button>
-                  <button type="button" class="seg" data-value="0.5" aria-pressed="false">.5</button>
-                  <button type="button" class="seg" data-value="1" aria-pressed="false">1</button>
-                </div>
-              </div>
-              <div class="field">
-                <label for="host">Site</label>
-                <input id="host" type="text" placeholder="any" autocomplete="off">
-              </div>
-            </div>
-            <p class="note">With Answer off, ticked labs narrow raw search results to their pages.</p>
-          </div>
-        </section>
-
-        <div id="answerHost"></div>
-
-        <div class="saved-bar" id="searchSavedBar" hidden></div>
-
-        <section class="section-card" id="resultsBox" hidden>
-          <h2>Retrieved results</h2>
-          <div id="results"></div>
-        </section>
-      </div>
-
-      <div id="historyView" hidden>
-        <div class="title-row">
-          <div>
-            <h1>History.</h1>
-            <p class="lede">Saved answers, web lookups, and searches across your workspace.</p>
-          </div>
-          <button type="button" class="action danger small" id="clearHistory">Clear history</button>
-        </div>
-
-        <div class="history-tools">
-          <div class="segmented" data-name="historyKind" role="group" aria-label="Filter by kind">
-            <button type="button" class="seg" data-value="" aria-pressed="true">All</button>
-            <button type="button" class="seg" data-value="answer" aria-pressed="false">Answers</button>
-            <button type="button" class="seg" data-value="web" aria-pressed="false">Web</button>
-            <button type="button" class="seg" data-value="search" aria-pressed="false">Search</button>
-          </div>
-          <input id="historySearch" class="list-search" type="search" placeholder="Filter queries or previews…" autocomplete="off" aria-label="Filter history">
-        </div>
-
-        <div id="historyList"></div>
-      </div>
-
-      <div id="labs" hidden>
-        <div class="title-row">
-          <div>
-            <h1>Labs.</h1>
-            <p class="lede">Persistent research workspaces built from links, documents, and web discovery. Ask inside any lab or combine them from Look up.</p>
-          </div>
-          <button type="button" class="action primary" id="newLab" aria-expanded="false" aria-controls="newLabBox">+ New lab</button>
-        </div>
-
-        <div class="drawer" id="newLabBox" hidden>
-          <form id="planForm" class="ask">
-            <div class="field">
-              <label for="planText">What is this lab about? (add links if you have them)</label>
-              <textarea id="planText" placeholder="Go concurrency, from go.dev/doc/effective_go and go.dev/ref/mem" required></textarea>
-            </div>
-            <div class="buttons">
-              <button class="action primary" id="planGo">Draft plan</button>
-              <button type="button" class="action" id="planCancel">Cancel</button>
-            </div>
-          </form>
-          <p class="note" id="planNote" aria-live="polite"></p>
-          <div id="planCard"></div>
-        </div>
-
-        <div class="cards" id="labCards"></div>
-      </div>
-    </main>
-
-    <footer class="footer">
-      <span>arachne</span>
-      <nav class="contact" aria-label="Links">
-        <a href="https://github.com/lein3000zzz/project-arachne">GitHub</a>
-        <a href="https://lein3000.dev">lein3000.dev</a>
-      </nav>
-    </footer>
   </div>
+
+  <div class="v2-topbar-right">
+    <div class="v2-usage-pill" id="usagePill" hidden>
+      <span id="usageText">0 calls</span>
+      <button type="button" class="v2-usage-toggle" id="usageBgBtn" aria-pressed="false">Pause bg</button>
+    </div>
+
+    <details class="v2-dropdown" id="exportMenu">
+      <summary>↓ Export</summary>
+      <div class="v2-dropdown-menu" role="menu">
+        <a class="v2-dropdown-item" href="/api/export/obsidian" download="arachne-obsidian-vault.zip" role="menuitem">
+          <span>↓ Obsidian Vault</span><span class="v2-dropdown-ext">.zip</span>
+        </a>
+        <a class="v2-dropdown-item" href="/api/export/zotero?format=csljson" download="arachne-library.json" role="menuitem">
+          <span>↓ Zotero CSL-JSON</span><span class="v2-dropdown-ext">.json</span>
+        </a>
+        <a class="v2-dropdown-item" href="/api/export/zotero?format=bib" download="arachne-library.bib" role="menuitem">
+          <span>↓ Zotero BibTeX</span><span class="v2-dropdown-ext">.bib</span>
+        </a>
+      </div>
+    </details>
+
+    <button type="button" class="v2-top-btn" id="theme" aria-live="polite">theme: system</button>
+
+    <div class="v2-user-chip">
+      <span class="who" id="who"></span>
+      <button type="button" class="v2-link-btn" id="logout">log out</button>
+    </div>
+  </div>
+</header>
+
+<main id="main" class="v2-shell">
+  <!-- Surface 1 Hero: Unified Brain Omnibox -->
+  <section class="v2-hero" aria-label="Ask your brain">
+    <div class="v2-hero-head">
+      <h1 class="v2-hero-title">Ask your brain.</h1>
+      <p class="v2-hero-sub" id="brainStatsSummary" aria-live="polite">All knowledge by default</p>
+    </div>
+
+    <form id="omniboxForm" class="v2-omnibox" role="search">
+      <div class="v2-omnibox-row">
+        <input id="brainQuery" class="v2-omnibox-input" type="search" placeholder="Ask across all topics — grounded in your Fact Ledger and sources…" autocomplete="off" autofocus required aria-label="Ask your brain">
+        <button type="submit" class="v2-btn primary" id="brainGo">Ask</button>
+      </div>
+      <div class="v2-omnibox-bar">
+        <div class="v2-mode-pills" id="brainModeBar" role="group" aria-label="Query mode">
+          <button type="button" class="v2-mode-pill" data-mode="answer" aria-pressed="true">Ask</button>
+          <button type="button" class="v2-mode-pill" data-mode="compare" aria-pressed="false" title="Side-by-side Raw RAG baseline vs Arachne Harness">Compare</button>
+          <button type="button" class="v2-mode-pill" data-mode="decompose" aria-pressed="false" title="Multi-hop verified decomposition trace">Decompose</button>
+          <button type="button" class="v2-mode-pill" data-mode="search" aria-pressed="false" title="Hybrid chunk retrieval">Search</button>
+        </div>
+        <span class="v2-mode-hint" id="brainModeHint">Fact Ledger grounded · zero forced topic selection</span>
+      </div>
+    </form>
+
+    <!-- Tri-State Topic Scope Bar -->
+    <div class="v2-scope-wrap" id="scopeSection">
+      <div class="v2-scope-pills" id="scopePills" role="group" aria-label="Tri-state topic scope filter"></div>
+      <div class="v2-scope-meta">
+        <div class="v2-scope-meta-left">
+          <div class="v2-match-toggle" id="scopeMatchWrap" hidden role="group" aria-label="Include match mode">
+            <button type="button" class="v2-match-btn" id="matchAny" data-match="any" aria-pressed="true" title="Union of included topics">Any</button>
+            <button type="button" class="v2-match-btn" id="matchAll" data-match="all" aria-pressed="false" title="Intersection of included topics">All</button>
+          </div>
+          <span class="v2-scope-badge" id="scopePreviewBadge" aria-live="polite">All knowledge</span>
+        </div>
+        <button type="button" class="v2-link-btn" id="scopeClearBtn" hidden>Clear scope</button>
+      </div>
+    </div>
+
+    <!-- Answer / Compare / Decompose / Search Canvas -->
+    <section class="v2-answer-panel" id="brainOutput" hidden aria-live="polite">
+      <div class="v2-answer-head">
+        <div class="v2-answer-meta" id="brainOutputMeta"></div>
+        <button type="button" class="v2-link-btn" id="brainClearOut">Clear</button>
+      </div>
+      <div id="brainCanvas"></div>
+    </section>
+  </section>
+
+  <!-- Proactive Agent Briefings Strip -->
+  <section class="v2-section" id="briefingsSection" aria-labelledby="briefingsHeading">
+    <div class="v2-section-head">
+      <div class="v2-section-title-wrap">
+        <h2 class="v2-section-title" id="briefingsHeading">Agent Briefings</h2>
+        <span class="v2-pill" id="briefingsCount" hidden>0</span>
+      </div>
+      <div class="v2-section-tools">
+        <span class="v2-inline-status" id="briefingsStatus" aria-live="polite"></span>
+        <button type="button" class="v2-btn subtle sm" id="scanBriefingsBtn" title="Deterministic briefing scan (0 LLM calls)">Scan now</button>
+      </div>
+    </div>
+    <div id="briefingsHost"></div>
+  </section>
+
+  <!-- Encyclopedia Shelf (Topics Grid) -->
+  <section class="v2-section" id="shelfSection" aria-labelledby="shelfHeading">
+    <div class="v2-section-head">
+      <div class="v2-section-title-wrap">
+        <h2 class="v2-section-title" id="shelfHeading">Encyclopedia</h2>
+        <span class="v2-pill" id="shelfCount">0</span>
+      </div>
+      <div class="v2-section-tools">
+        <input id="shelfFilter" class="v2-search-inline" type="search" placeholder="Filter topics…" autocomplete="off" aria-label="Filter topics">
+        <button type="button" class="v2-btn primary sm" id="openNewTopicBtn">+ New Topic</button>
+      </div>
+    </div>
+    <div id="topicsGrid" class="v2-topic-grid"></div>
+  </section>
+</main>
+
+<footer class="v2-footer">
+  <span>arachne · unified research brain</span>
+  <nav class="v2-footer-links" aria-label="Footer">
+    <a href="/atlas">Global Atlas</a>
+    <a href="/settings">Settings</a>
+    <a href="https://github.com/lein3000zzz/project-arachne" target="_blank" rel="noopener noreferrer">GitHub</a>
+  </nav>
+</footer>
+
+<!-- + New Topic Agent Modal -->
+<div class="v2-backdrop" id="newTopicBackdrop" hidden></div>
+<div class="v2-modal" id="newTopicModal" role="dialog" aria-modal="true" aria-labelledby="newTopicTitle" hidden>
+  <div class="v2-drawer-head">
+    <h2 class="v2-drawer-title" id="newTopicTitle">New Topic Agent</h2>
+    <button type="button" class="v2-btn subtle xs" id="closeNewTopicBtn" aria-label="Close modal">Esc ✕</button>
+  </div>
+  <form id="newTopicForm" class="v2-modal-body">
+    <div class="v2-field">
+      <label class="v2-field-label" for="ntName">Topic Name</label>
+      <input id="ntName" class="v2-input" type="text" placeholder="e.g. Small Language Model Verification" maxlength="120" required autocomplete="off">
+    </div>
+
+    <div class="v2-field">
+      <label class="v2-field-label" for="ntTopic">Research Question / Description</label>
+      <textarea id="ntTopic" class="v2-textarea" placeholder="What should this topic track, verify, and synthesize?" maxlength="1000" required></textarea>
+    </div>
+
+    <div class="v2-field">
+      <span class="v2-field-label">Topic Agent Intent</span>
+      <div class="v2-intent-list" id="ntIntentGrid" role="radiogroup" aria-label="Intent preset"></div>
+    </div>
+
+    <div class="v2-field" id="ntCustomWrap" hidden>
+      <label class="v2-field-label" for="ntCustom">Custom Steering Directive</label>
+      <textarea id="ntCustom" class="v2-textarea" placeholder="e.g. Focus on 2025–2026 benchmarks, ablation studies, and failure modes." maxlength="1000"></textarea>
+    </div>
+
+    <div class="v2-field">
+      <label class="v2-field-label" for="ntUrls">Seed URLs (optional, one per line)</label>
+      <textarea id="ntUrls" class="v2-textarea mono" placeholder="https://arxiv.org/abs/...&#10;https://example.org/article"></textarea>
+    </div>
+
+    <label class="v2-check-row">
+      <input type="checkbox" id="ntLaunchAgent" checked>
+      <span>Launch Topic Agent immediately after creating</span>
+    </label>
+
+    <div class="v2-form-row">
+      <button type="submit" class="v2-btn primary" id="ntSubmit">Create &amp; Launch Topic Agent</button>
+      <button type="button" class="v2-btn subtle" id="ntCancel">Cancel</button>
+      <span class="v2-inline-status" id="ntStatus" aria-live="polite"></span>
+    </div>
+  </form>
 </div>
+
+<!-- Provenance Chain Slide-Over Drawer -->
+<div class="v2-backdrop" id="provBackdrop" hidden></div>
+<aside class="v2-drawer" id="provDrawer" role="dialog" aria-modal="true" aria-labelledby="provTitle" hidden>
+  <div class="v2-drawer-head">
+    <h2 class="v2-drawer-title" id="provTitle">Provenance Chain</h2>
+    <button type="button" class="v2-btn subtle xs" id="provClose" aria-label="Close provenance drawer">Esc ✕</button>
+  </div>
+  <div class="v2-drawer-body" id="provBody"></div>
+</aside>
 
 <script src="/static/theme.js"></script>
 <script src="/static/common.js"></script>
 <script>
-const RESULTS = 20;
-const fmt = (n, d) => Number(n).toFixed(d);
+(function () {
+  const FALLBACK_INTENTS = [
+    { id: "default", label: "Balanced Research", description: "Broad coverage and verification with no directional bias." },
+    { id: "frontier", label: "Frontier & Latest", description: "Newest and most relevant articles and papers first." },
+    { id: "survey", label: "Foundational Survey", description: "Trace foundational works and classic-to-modern citation lineage." },
+    { id: "contrarian", label: "Contrarian Stress-Test", description: "Foreground counter-evidence, edge cases, and active conflicts." },
+    { id: "practical", label: "Practical & Benchmarks", description: "Implementations, measured benchmarks, and real-world trade-offs." },
+    { id: "custom", label: "Custom Steering", description: "Tailored steering prompt for a specific angle." },
+  ];
 
-let current = "search";
-let labs = [];
-let engines = { available: [], default: [], look_up: false };
-let webMode = false;
-const ticked = new Set();
+  const MODE_META = {
+    answer: {
+      btn: "Ask",
+      placeholder: "Ask across all topics — grounded in your Fact Ledger and sources…",
+      hint: "Fact Ledger grounded · zero forced topic selection",
+    },
+    compare: {
+      btn: "Compare",
+      placeholder: "Compare Raw RAG baseline vs Arachne Harness across this scope…",
+      hint: "Side-by-side Raw RAG baseline vs Arachne Fact-Ledger Harness",
+    },
+    decompose: {
+      btn: "Decompose",
+      placeholder: "Break a complex question into verified sub-question hops…",
+      hint: "Multi-hop decomposition with per-hop verification trace",
+    },
+    search: {
+      btn: "Search",
+      placeholder: "Hybrid search chunks across your selected knowledge scope…",
+      hint: "Dense + BM25 hybrid retrieval · zero LLM calls",
+    },
+  };
 
-initSidebar({ skipLabsFetch: true });
+  const ABSTAIN_REASONS = {
+    weak_retrieval: "weak retrieval match",
+    low_term_coverage: "low query-term coverage",
+    low_verification: "fewer than half of claims verified",
+    no_citations: "no sources cited",
+    unresolved_conflict: "unresolved source contradiction",
+    no_sources: "no matching sources found",
+  };
 
-// ---- tabs: Look up, History, and Labs share one page ----
-function showTab(name) {
-  current = name === "labs" ? "labs" : name === "history" ? "history" : "search";
-  $("search").hidden = current !== "search";
-  $("historyView").hidden = current !== "history";
-  $("labs").hidden = current !== "labs";
-  document.querySelectorAll(".sidebar-nav [data-nav]").forEach((a) => {
-    if (a.dataset.nav === current) a.setAttribute("aria-current", "page");
-    else a.removeAttribute("aria-current");
-  });
-  if (current !== "search") setSidebarActiveHistory("");
-  document.body.classList.remove("nav-open");
-}
+  let topics = [];
+  let intents = FALLBACK_INTENTS.slice();
+  let briefings = [];
+  let mode = "answer";
+  let matchMode = "any";
+  // topicState: id -> "include" | "exclude" (absent = neutral)
+  const topicState = new Map();
+  let selectedIntent = "default";
+  let scopeReqSeq = 0;
+  let usagePaused = false;
 
-function syncURL(extra, push = false) {
-  const p = new URLSearchParams(extra || {});
-  if (current === "labs") p.set("tab", "labs");
-  else if (current === "history") p.set("view", "history");
-  else if (!p.has("history") && ticked.size) p.set("labs", [...ticked].join(","));
-  const next = p.toString() ? "?" + p : location.pathname;
-  if (push) history.pushState(null, "", next);
-  else history.replaceState(null, "", next);
-}
-
-document.querySelectorAll("[data-nav]").forEach((a) => {
-  a.addEventListener("click", (e) => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-    e.preventDefault();
-    showTab(a.dataset.nav);
-    if (a.id === "sidebarNewLab") openNewLab(true);
-    if (current === "history") loadHistory();
-    syncURL(null, true);
-  });
-});
-
-$("sidebarRecent").addEventListener("click", (e) => {
-  const link = e.target.closest(".sidebar-recent-link[data-history-id]");
-  if (!link || e.metaKey || e.ctrlKey || e.shiftKey) return;
-  e.preventDefault();
-  openHistoryEntry(link.dataset.historyId, true);
-});
-
-// ---- options popover ----
-function updateOptionsIndicator() {
-  const custom = segValue("answer") === "off" || segValue("mode") !== "hybrid" || segValue("rerank") === "off" ||
-    segValue("pagerank") !== "" || $("host").value.trim() !== "";
-  $("optToggle").classList.toggle("has-custom", custom);
-  $("go").textContent = segValue("answer") === "off" ? "Search" : "Ask";
-}
-
-$("optToggle").addEventListener("click", () => {
-  const open = $("optionsPop").hidden;
-  $("optionsPop").hidden = !open;
-  $("optToggle").setAttribute("aria-expanded", String(open));
-});
-$("optionsPop").addEventListener("click", () => setTimeout(updateOptionsIndicator));
-$("host").addEventListener("input", updateOptionsIndicator);
-
-// ---- shared base stats ----
-api("/api/base").then((b) => {
-  if (!b.pages) {
-    $("baseStats").replaceChildren(el("span", { class: "dot", "aria-hidden": "true" }), "Nothing crawled yet · answers come from your labs");
-    return;
-  }
-  const more = [b.waiting ? `${plural(b.waiting, "page")} indexing` : null, b.crawling ? `${plural(b.crawling, "crawl")} running` : null].filter(Boolean);
-  $("baseStats").replaceChildren(...[
-    el("span", { class: "dot", "aria-hidden": "true" }),
-    `${plural(b.pages, "page")} across ${plural(b.sites, "site")} + your labs`,
-    more.length ? el("span", { class: "more" }, "· " + more.join(" · ")) : null,
-  ].filter(Boolean));
-}).catch(() => {});
-
-// ---- labs: scope pills inside composer + cards in Labs tab ----
-function renderTicks() {
-  const box = $("ticks");
-  if (labs.length === 0) {
-    box.replaceChildren(
-      el("span", { class: "scope-label" }, "Scope"),
-      el("span", { class: "note" }, "Shared base · ",
-        el("a", { href: "?tab=labs", onclick: (e) => { e.preventDefault(); showTab("labs"); openNewLab(true); syncURL(); } }, "create a lab")));
-    return;
-  }
-  box.replaceChildren(
-    el("span", { class: "scope-label" }, "Labs"),
-    ...labs.map((lab) => el("label", { class: "tick", title: lab.topic || lab.name },
-      el("input", { type: "checkbox", value: String(lab.id), checked: ticked.has(lab.id),
-        onchange: (e) => { e.target.checked ? ticked.add(lab.id) : ticked.delete(lab.id); } }),
-      lab.name)));
-}
-
-function openNewLab(open) {
-  $("newLabBox").hidden = !open;
-  $("newLab").setAttribute("aria-expanded", String(open));
-  if (open) $("planText").focus();
-}
-
-$("newLab").addEventListener("click", () => openNewLab($("newLabBox").hidden));
-$("planCancel").addEventListener("click", () => { openNewLab(false); $("planNote").textContent = ""; });
-
-function renderCards() {
-  if (labs.length === 0) {
-    $("labCards").replaceChildren(el("p", { class: "note" }, "No labs yet: describe a research topic above to start."));
-    openNewLab(true);
-    return;
-  }
-  $("labCards").replaceChildren(...labs.map((lab) => el("div", { class: "card" },
-    el("h3", {}, el("a", { href: "/labs/" + lab.id }, lab.name)),
-    lab.topic ? el("p", { class: "note clamp" }, lab.topic) : null,
-    el("p", { class: "card-meta" }, `${plural(lab.sources, "source")} · ${plural(lab.pages, "page")}` +
-      (lab.set_aside ? ` · ${lab.set_aside} set aside` : "") + ` · ${ago(lab.updated_at)}`))));
-}
-
-async function loadLabs() {
-  try {
-    labs = (await api("/api/labs")).labs || [];
-  } catch (err) {
-    labs = [];
-    $("labCards").replaceChildren(el("p", { class: "error" }, err.message));
-  }
-  for (const id of [...ticked]) if (!labs.some((lab) => lab.id === id)) ticked.delete(id);
-  renderSidebarLabs(labs);
-  renderTicks();
-  renderCards();
-}
-
-// ---- results list ----
-function signals(r) {
-  const chip = (...parts) => el("li", { class: "chip" }, ...parts);
-  const out = [];
-  if (r.rerank) out.push(chip("rerank ", el("b", {}, "#" + r.rerank.rank), " " + fmt(r.rerank.score, 3)));
-  out.push(chip("fused ", el("b", {}, fmt(r.score, 4))));
-  if (r.dense) out.push(chip("dense ", el("b", {}, "#" + r.dense.rank), " " + fmt(r.dense.score, 3)));
-  if (r.bm25) out.push(chip("bm25 ", el("b", {}, "#" + r.bm25.rank), " " + fmt(r.bm25.score, 3)));
-  if (r.pagerank) out.push(chip("pagerank ", el("b", {}, fmt(r.pagerank.page, 3)), " site " + fmt(r.pagerank.site, 3)));
-  return el("details", { class: "measure" }, el("summary", {}, "retrieval scores"), el("ul", { class: "chips" }, ...out));
-}
-
-function renderResults(list) {
-  $("resultsBox").hidden = list.length === 0;
-  $("results").replaceChildren(...list.map((r, i) => el("article", { class: "row" },
-    el("p", { class: "row-when" }, el("span", { class: "n" }, String(i + 1).padStart(2, "0")), isUpload(r.url) ? "your file" : r.host || ""),
-    el("div", {},
-      el("h3", {}, el("a", { href: pageHref(r.url), target: "_blank", rel: "noopener noreferrer" }, r.title || (isUpload(r.url) ? "your file" : r.url)),
-        r.source ? el("span", { class: "tag source" }, "source " + r.source) : null,
-        r.copy_of ? el("span", { class: "tag", title: "the same text as source " + r.copy_of + ", so not read again" }, "copy of " + r.copy_of) : null,
-        r.in_lab ? el("span", { class: "tag lab" }, "lab") : null),
-      isUpload(r.url) ? null : el("p", { class: "result-url" }, r.url),
-      el("p", { class: "snippet" }, r.snippet || ""),
-      signals(r)))));
-}
-
-// ---- reusable streaming answer session ----
-const answerView = createAnswerView($("answerHost"), {
-  getLabs: () => labs,
-  getTicked: () => ticked,
-  canWebLookup: () => Boolean(engines.look_up),
-  onStart: () => { $("go").disabled = true; $("resultsBox").hidden = true; },
-  onDone: () => { $("go").disabled = false; },
-  onResults: renderResults,
-});
-
-function params(q) {
-  const p = new URLSearchParams({ q });
-  if (segValue("mode") !== "hybrid") p.set("mode", segValue("mode"));
-  if ($("host").value.trim()) p.set("host", $("host").value.trim());
-  if (segValue("rerank") === "off") p.set("rerank", "false");
-  if (segValue("pagerank") !== "") p.set("pagerank", segValue("pagerank"));
-  return p;
-}
-
-async function searchOnly(q) {
-  answerView.clear();
-  $("searchSavedBar").hidden = true;
-  $("searchSavedBar").replaceChildren();
-  $("go").disabled = true;
-  try {
-    const p = params(q);
-    if (ticked.size) p.set("labs", [...ticked].join(","));
-    p.set("limit", String(RESULTS));
-    const body = await api("/search?" + p);
-    renderResults(body.results || []);
-    if (window.refreshSidebarHistory) window.refreshSidebarHistory();
-  } catch (err) {
-    $("resultsBox").hidden = false;
-    $("results").replaceChildren(el("p", { class: "error" }, "Look-up failed: " + err.message));
-  } finally {
-    $("go").disabled = false;
-  }
-}
-
-function run(q, web = webMode) {
-  showTab("search");
-  document.body.classList.add("asked");
-  setSidebarActiveHistory("");
-  $("searchSavedBar").hidden = true;
-  $("searchSavedBar").replaceChildren();
-  const p = params(q);
-  if (segValue("answer") === "off" && !web) p.set("answer", "0");
-  syncURL(p);
-  if (segValue("answer") === "off" && !web) {
-    searchOnly(q);
-    return;
-  }
-  const reqParams = params(q);
-  reqParams.set("results", String(RESULTS));
-  if (ticked.size) reqParams.set("labs", [...ticked].join(","));
-  answerView.ask(q, { web, params: reqParams });
-}
-
-// ---- saved history replay & full history view ----
-function applyHistoryContext(entry) {
-  $("q").value = entry.query || "";
-  ticked.clear();
-  for (const id of entry.lab_ids || []) {
-    if (labs.some((l) => l.id === id)) ticked.add(id);
-  }
-  renderTicks();
-  setSeg("mode", entry.mode || "hybrid");
-  $("host").value = entry.host || "";
-  setSeg("answer", entry.kind === "search" ? "off" : "on");
-  webMode = entry.kind === "web";
-  $("webQuickBtn").setAttribute("aria-pressed", String(webMode));
-  updateOptionsIndicator();
-}
-
-function rerunHistoryEntry(entry) {
-  applyHistoryContext(entry);
-  run(entry.query, entry.kind === "web");
-}
-
-function renderSearchSavedBar(detail) {
-  const delBtn = el("button", { type: "button", class: "action small danger" }, "Delete");
-  delBtn.addEventListener("click", async () => {
-    if (!(await confirmInline(delBtn, "Delete this saved entry?", "delete"))) return;
-    delBtn.disabled = true;
-    try {
-      await send("DELETE", "/api/history/" + detail.id);
-      if (window.refreshSidebarHistory) window.refreshSidebarHistory();
-      $("searchSavedBar").hidden = true;
-      $("searchSavedBar").replaceChildren();
-      $("resultsBox").hidden = true;
-      $("results").replaceChildren();
-      setSidebarActiveHistory("");
-      syncURL();
-    } catch (err) {
-      delBtn.disabled = false;
-      showError(delBtn, err.message);
-    }
-  });
-
-  $("searchSavedBar").replaceChildren(
-    el("div", { class: "saved-bar-meta" },
-      el("span", { class: "saved-bar-kind" },
-        el("span", { class: "sb-ico", "aria-hidden": "true" }, historyKindGlyph.search),
-        "Saved search"),
-      el("span", { class: "note", title: new Date(detail.created_at).toLocaleString() }, "· " + ago(detail.created_at))),
-    el("div", { class: "buttons" },
-      el("button", { type: "button", class: "action small primary", onclick: () => rerunHistoryEntry(detail) }, "Re-run fresh"),
-      delBtn));
-  $("searchSavedBar").hidden = false;
-}
-
-async function openHistoryEntry(id, push = false) {
-  if (!isID(id)) return;
-  showTab("search");
-  document.body.classList.add("asked");
-  setSidebarActiveHistory(id);
-  syncURL({ history: id }, push);
-  answerView.clear();
-  $("searchSavedBar").hidden = true;
-  $("searchSavedBar").replaceChildren();
-  $("resultsBox").hidden = true;
-  $("results").replaceChildren();
-
-  try {
-    const detail = await api("/api/history/" + id);
-    applyHistoryContext(detail);
-    if (detail.kind === "search") {
-      renderSearchSavedBar(detail);
-      const list = (detail.result && detail.result.results) || [];
-      if (list.length) {
-        renderResults(list);
-      } else {
-        $("resultsBox").hidden = false;
-        $("results").replaceChildren(el("p", { class: "note" }, "No matching results were found."));
-      }
-      return;
-    }
-
-    answerView.renderSnapshot(detail, {
-      onRerun: (d) => rerunHistoryEntry(d),
-      onDeleted: () => {
-        answerView.clear();
-        $("resultsBox").hidden = true;
-        setSidebarActiveHistory("");
-        syncURL();
-      },
-    });
-  } catch (err) {
-    $("resultsBox").hidden = false;
-    $("results").replaceChildren(el("p", { class: "error" }, "Could not load saved entry: " + err.message));
-  }
-}
-
-let historyTimer = null;
-let historyEntries = [];
-
-function renderHistoryList() {
-  const box = $("historyList");
-  const labNames = new Map(labs.map((l) => [l.id, l.name]));
-  const hasFilter = Boolean(segValue("historyKind") || $("historySearch").value.trim());
-
-  if (!historyEntries.length) {
-    box.replaceChildren(el("p", { class: "note empty" }, hasFilter ? "Nothing matches this filter." : "No saved history yet."));
-    return;
-  }
-
-  box.replaceChildren(el("ol", { class: "history-list" }, historyEntries.map((entry) => {
-    const counts = entry.kind === "search"
-      ? plural(entry.sources_count || 0, "result")
-      : `${plural(entry.sources_count || 0, "source")} · ${entry.cited_count || 0} cited`;
-
-    const labTags = (entry.lab_ids || []).map((id) => labNames.get(id)).filter(Boolean)
-      .map((name) => el("span", { class: "tag lab" }, name));
-
-    const openLink = el("a", {
-      class: "history-query",
-      href: "/?history=" + entry.id,
-      onclick: (e) => {
-        if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-        e.preventDefault();
-        openHistoryEntry(entry.id, true);
-      },
-    }, entry.query);
-
-    const openBtn = el("a", {
-      class: "action small",
-      href: "/?history=" + entry.id,
-      onclick: (e) => {
-        if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-        e.preventDefault();
-        openHistoryEntry(entry.id, true);
-      },
-    }, "Open");
-
-    const rerunBtn = el("button", {
-      type: "button",
-      class: "action small",
-      onclick: () => rerunHistoryEntry(entry),
-    }, "Re-run");
-
-    const delBtn = el("button", { type: "button", class: "link danger" }, "delete");
-    delBtn.addEventListener("click", async () => {
-      delBtn.disabled = true;
-      try {
-        await send("DELETE", "/api/history/" + entry.id);
-        historyEntries = historyEntries.filter((x) => x.id !== entry.id);
-        renderHistoryList();
-        if (window.refreshSidebarHistory) window.refreshSidebarHistory();
-      } catch (err) {
-        delBtn.disabled = false;
-        showError(delBtn, err.message);
-      }
-    });
-
-    return el("li", { class: "history-row" },
-      el("div", { class: "history-row-top" },
-        el("div", { class: "history-badges" },
-          el("span", { class: "tag kind-" + entry.kind },
-            el("span", { "aria-hidden": "true" }, (historyKindGlyph[entry.kind] || "·") + " "),
-            historyKindLabel[entry.kind] || entry.kind),
-          entry.abstain ? el("span", { class: "tag bad" }, "▲ low confidence") : null,
-          entry.weak ? el("span", { class: "tag" }, "weak context") : null,
-          entry.host ? el("span", { class: "tag" }, entry.host) : null,
-          entry.mode && entry.mode !== "hybrid" ? el("span", { class: "tag" }, entry.mode) : null,
-          ...labTags),
-        el("span", { class: "history-time", title: new Date(entry.created_at).toLocaleString() }, ago(entry.created_at))),
-      el("h3", {}, openLink),
-      entry.answer_preview ? el("p", { class: "history-preview clamp-2" }, entry.answer_preview) : null,
-      el("div", { class: "history-row-foot" },
-        el("span", { class: "note" }, counts),
-        el("div", { class: "buttons" }, openBtn, rerunBtn, delBtn)));
-  })));
-}
-
-async function loadHistory() {
-  const p = new URLSearchParams({ limit: "100" });
-  const kind = segValue("historyKind");
-  const q = $("historySearch").value.trim();
-  if (kind) p.set("kind", kind);
-  if (q) p.set("q", q);
-  try {
-    const body = await api("/api/history?" + p);
-    historyEntries = body.entries || [];
-    renderHistoryList();
-  } catch (err) {
-    $("historyList").replaceChildren(el("p", { class: "error" }, err.message));
-  }
-}
-
-document.querySelector('.segmented[data-name="historyKind"]').addEventListener("click", () => {
-  setTimeout(loadHistory);
-});
-
-$("historySearch").addEventListener("input", () => {
-  clearTimeout(historyTimer);
-  historyTimer = setTimeout(loadHistory, 200);
-});
-
-$("clearHistory").addEventListener("click", async () => {
-  if (!(await confirmInline($("clearHistory"), "Clear all saved history?", "clear all"))) return;
-  try {
-    await send("DELETE", "/api/history");
-    historyEntries = [];
-    renderHistoryList();
-    if (window.refreshSidebarHistory) window.refreshSidebarHistory();
-  } catch (err) {
-    showError($("clearHistory"), err.message);
-  }
-});
-
-$("searchForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const q = $("q").value.trim();
-  if (q) run(q, webMode);
-});
-
-$("webQuickBtn").addEventListener("click", () => {
-  webMode = !webMode;
-  $("webQuickBtn").setAttribute("aria-pressed", String(webMode));
-  $("q").focus();
-});
-
-// ---- new lab planner ----
-let planFiles = [];
-
-function renderPlanFiles() {
-  $("planFiles").replaceChildren(...planFiles.map((f, i) => el("li", {},
-    f.name, el("span", { class: "host" }, fileSize(f.size)),
-    el("button", { type: "button", class: "link danger", onclick: () => { planFiles.splice(i, 1); renderPlanFiles(); } }, "remove"))));
-}
-
-function addPlanFiles(plan, files) {
-  const big = tooBig(files);
-  $("planNote").replaceChildren(big.length ? el("span", { class: "error" }, `Over 32 MiB, left out: ${big.join(", ")}.`) : "");
-
-  const firstFiles = planFiles.length === 0;
-  planFiles.push(...[...files].filter((f) => f.size <= maxUploadBytes));
-  renderPlanFiles();
-
-  if (firstFiles && planFiles.length && !plan.sources.length && $("planWeb")) {
-    $("planWeb").checked = false;
-    syncPlanResearch();
-  }
-}
-
-function syncPlanResearch() {
-  const on = $("planWeb") && $("planWeb").checked;
-  if ($("planLinksNote")) $("planLinksNote").textContent = on ? "None given: research finds the sources." : "None given: add files, or the lab starts empty.";
-  const row = $("planEngines");
-  if (!row) return;
-  row.classList.toggle("off", !on);
-  row.querySelectorAll("input").forEach((box) => { box.disabled = !on; });
-}
-
-const planRow = (label, ...value) => el("div", { class: "plan-row" },
-  el("span", { class: "plan-label" }, label), el("div", { class: "plan-value" }, ...value));
-
-function closePlan() {
-  $("planCard").replaceChildren();
-  $("planForm").hidden = false;
-  $("planText").focus();
-}
-
-function renderPlan(plan) {
-  planFiles = [];
-  $("planForm").hidden = true;
-  const canResearch = engines.available.length > 0;
-  const research = canResearch ? el("input", { type: "checkbox", id: "planWeb", checked: plan.sources.length === 0, onchange: syncPlanResearch }) : null;
-  $("planCard").replaceChildren(el("div", { class: "plan" },
-    el("p", { class: "eyebrow" }, plan.model ? "drafted by " + plan.model : "read literally: the model could not draft it"),
-    el("h3", {}, plan.name),
-    plan.topic ? el("p", { class: "note" }, plan.topic) : null,
-    el("div", { class: "plan-rows" },
-      planRow("Links", plan.sources.length
-        ? el("ul", { class: "plan-sources" }, plan.sources.map((s) => el("li", {}, s.url, el("span", { class: "tag" }, s.scope))))
-        : el("span", { class: "note", id: "planLinksNote" })),
-      planRow("Files",
-        el("label", { class: "action small file-pick" }, "Add files",
-          el("input", { type: "file", multiple: true, onchange: (e) => { addPlanFiles(plan, e.target.files); e.target.value = ""; } })),
-        el("span", { class: "note" }, "PDF, Word, EPUB, scans · up to 32 MiB each · private to your labs"),
-        el("ul", { class: "file-list", id: "planFiles" })),
-      canResearch ? planRow("Research", el("label", { class: "check" }, research, "Find, judge and read what exists on the topic")) : null,
-      canResearch ? el("div", { class: "plan-row", id: "planEngines" }, el("span", { class: "plan-label" }, "Engines"),
-        el("div", { class: "plan-value ticks" }, engines.available.map((e) => el("label", { class: "tick" },
-          el("input", { type: "checkbox", class: "planEngine", value: e, checked: engines.default.includes(e) }), e)))) : null),
-    el("div", { class: "buttons" },
-      el("button", { type: "button", class: "action primary", onclick: (e) => build(plan, e.target) }, "Build the lab"),
-      el("button", { type: "button", class: "action", onclick: closePlan }, "Back"))));
-  syncPlanResearch();
-}
-
-async function build(plan, button) {
-  button.disabled = true;
-  let lab;
-  try {
-    const body = { name: plan.name, topic: plan.topic, sources: plan.sources };
-    if (engines.available.length) body.engines = [...document.querySelectorAll(".planEngine:checked")].map((box) => box.value);
-    lab = await send("POST", "/api/labs", body);
-  } catch (err) {
-    $("planNote").replaceChildren(el("span", { class: "error" }, err.message));
-    button.disabled = false;
-    return;
-  }
-
-  if (planFiles.length) {
-    $("planNote").textContent = `Uploading ${planFiles.length === 1 ? planFiles[0].name : planFiles.length + " files"}…`;
-    try {
-      await uploadFiles(lab.id, planFiles);
-    } catch (err) {
-      $("planNote").replaceChildren(el("span", { class: "error" }, `The lab is made, but the files were not uploaded: ${err.message}. `),
-        el("a", { href: `/labs/${lab.id}#sources` }, "Open the lab"));
-      return;
-    }
-  }
-
-  const research = $("planWeb") && $("planWeb").checked;
-  if (research) await send("POST", `/api/labs/${lab.id}/research`, {}).catch(() => {});
-  location.assign("/labs/" + lab.id + (research ? "#research" : "#sources"));
-}
-
-$("planForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const request = $("planText").value.trim();
-  if (!request) return;
-  $("planGo").disabled = true;
-  $("planCard").replaceChildren();
-  $("planNote").textContent = "Drafting…";
-  try {
-    renderPlan(await send("POST", "/api/labs/plan", { request }));
-    $("planNote").textContent = "";
-  } catch (err) {
-    $("planNote").replaceChildren(el("span", { class: "error" }, err.message));
-  } finally {
-    $("planGo").disabled = false;
-  }
-});
-
-// ---- boot ----
-function bootFromURL() {
-  const p = new URLSearchParams(location.search);
-  ticked.clear();
-  for (const id of (p.get("labs") || "").split(",")) if (isID(id)) ticked.add(id.toLowerCase());
-
-  const histID = p.get("history");
-  if (p.get("view") === "history") {
-    showTab("history");
-  } else {
-    showTab(p.get("tab") || "search");
-  }
-
-  if (p.get("mode")) setSeg("mode", p.get("mode"));
-  if (p.get("host")) $("host").value = p.get("host");
-  if (p.get("rerank") === "false") setSeg("rerank", "off");
-  if (p.get("pagerank")) setSeg("pagerank", p.get("pagerank"));
-  if (p.get("answer") === "0") setSeg("answer", "off");
-  updateOptionsIndicator();
-
-  return { p, histID };
-}
-
-{
-  const { p, histID } = bootFromURL();
-
-  api("/api/engines").then((e) => {
-    engines = e;
-    $("webQuickBtn").hidden = !engines.look_up;
+  // ---- Topbar Auth, Theme, Usage ----
+  api("/api/me").then((me) => {
+    if (me && me.username) $("who").textContent = me.username;
   }).catch(() => {});
 
-  loadLabs().then(() => {
-    if (current === "history") {
-      loadHistory();
-      return;
-    }
-    if (histID && isID(histID)) {
-      openHistoryEntry(histID, false);
-      return;
-    }
-    const q = p.get("q");
-    if (q && current === "search") {
-      $("q").value = q;
-      run(q, false);
-    }
+  $("logout").addEventListener("click", async () => {
+    try { await fetch("/api/logout", { method: "POST" }); } finally { location.assign("/login"); }
   });
-}
 
-window.addEventListener("popstate", () => {
-  const { p, histID } = bootFromURL();
-  renderTicks();
-  if (current === "history") {
-    loadHistory();
-  } else if (histID && isID(histID)) {
-    openHistoryEntry(histID, false);
-  } else {
-    answerView.clear();
-    $("searchSavedBar").hidden = true;
-    $("resultsBox").hidden = true;
-    setSidebarActiveHistory("");
-    const q = p.get("q");
-    if (q && current === "search") {
-      $("q").value = q;
-      run(q, false);
+  document.addEventListener("click", (e) => {
+    const menu = $("exportMenu");
+    if (menu.open && !menu.contains(e.target)) menu.open = false;
+  });
+
+  async function loadUsage() {
+    try {
+      const u = await api("/api/usage");
+      const totals = u.totals || {};
+      const calls = totals.calls || 0;
+      const tok = (totals.prompt_tokens || 0) + (totals.completion_tokens || 0);
+      usagePaused = Boolean(u.background_paused);
+      $("usagePill").hidden = false;
+      $("usagePill").classList.toggle("is-paused", usagePaused);
+      $("usageText").textContent = `${calls.toLocaleString()} calls · ${fmtCompact(tok)} tok`;
+      $("usageBgBtn").textContent = usagePaused ? "Resume bg" : "Pause bg";
+      $("usageBgBtn").setAttribute("aria-pressed", String(usagePaused));
+    } catch (_) {
+      $("usagePill").hidden = true;
     }
   }
-});
+
+  $("usageBgBtn").addEventListener("click", async () => {
+    $("usageBgBtn").disabled = true;
+    try {
+      await send("POST", "/api/usage/background", { paused: !usagePaused });
+      await loadUsage();
+    } catch (_) {
+    } finally {
+      $("usageBgBtn").disabled = false;
+    }
+  });
+
+  function fmtCompact(n) {
+    n = Number(n) || 0;
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+    if (n >= 1000) return (n / 1000).toFixed(1) + "k";
+    return String(n);
+  }
+
+  // ---- Mode Switcher ----
+  function setMode(next) {
+    if (!MODE_META[next]) return;
+    mode = next;
+    document.querySelectorAll("#brainModeBar .v2-mode-pill").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.mode === mode));
+    });
+    const meta = MODE_META[mode];
+    $("brainGo").textContent = meta.btn;
+    $("brainQuery").placeholder = meta.placeholder;
+    $("brainModeHint").textContent = meta.hint;
+  }
+
+  $("brainModeBar").addEventListener("click", (e) => {
+    const btn = e.target.closest(".v2-mode-pill");
+    if (btn) setMode(btn.dataset.mode);
+  });
+
+  // ---- Tri-State Topic Scope Bar ----
+  function currentScopePayload() {
+    const include = [];
+    const exclude = [];
+    for (const t of topics) {
+      const st = topicState.get(t.id);
+      if (st === "include") include.push(t.id);
+      else if (st === "exclude") exclude.push(t.id);
+    }
+    return { include, exclude, match: matchMode };
+  }
+
+  function renderScopePills() {
+    const wrap = $("scopePills");
+    if (!topics.length) {
+      wrap.replaceChildren();
+      $("scopeMatchWrap").hidden = true;
+      $("scopeClearBtn").hidden = true;
+      return;
+    }
+    const { include, exclude } = currentScopePayload();
+    $("scopeMatchWrap").hidden = include.length < 2;
+    $("scopeClearBtn").hidden = include.length === 0 && exclude.length === 0;
+
+    wrap.replaceChildren(...topics.map((t) => {
+      const st = topicState.get(t.id) || "neutral";
+      const cls = st === "include" ? "v2-scope-chip is-include" : st === "exclude" ? "v2-scope-chip is-exclude" : "v2-scope-chip";
+      const prefix = st === "include" ? "+" : st === "exclude" ? "−" : "";
+      return el("button", {
+        type: "button",
+        class: cls,
+        "data-topic-id": t.id,
+        "aria-pressed": st === "neutral" ? "false" : "true",
+        title: st === "neutral" ? "Click to include topic" : st === "include" ? "Included · click to exclude" : "Excluded · click to reset",
+        onclick: () => cycleTopicState(t.id),
+      },
+      prefix ? el("span", { class: "v2-scope-chip-prefix", "aria-hidden": "true" }, prefix) : null,
+      el("span", {}, t.name));
+    }));
+  }
+
+  function cycleTopicState(id) {
+    const cur = topicState.get(id) || "neutral";
+    if (cur === "neutral") topicState.set(id, "include");
+    else if (cur === "include") topicState.set(id, "exclude");
+    else topicState.delete(id);
+    renderScopePills();
+    refreshScopePreview();
+  }
+
+  function setMatchMode(m) {
+    matchMode = m === "all" ? "all" : "any";
+    $("matchAny").setAttribute("aria-pressed", String(matchMode === "any"));
+    $("matchAll").setAttribute("aria-pressed", String(matchMode === "all"));
+    refreshScopePreview();
+  }
+
+  $("matchAny").addEventListener("click", () => setMatchMode("any"));
+  $("matchAll").addEventListener("click", () => setMatchMode("all"));
+  $("scopeClearBtn").addEventListener("click", () => {
+    topicState.clear();
+    matchMode = "any";
+    $("matchAny").setAttribute("aria-pressed", "true");
+    $("matchAll").setAttribute("aria-pressed", "false");
+    renderScopePills();
+    refreshScopePreview();
+  });
+
+  async function refreshScopePreview() {
+    const seq = ++scopeReqSeq;
+    const payload = currentScopePayload();
+    try {
+      const res = await send("POST", "/api/brain/scope/preview", payload);
+      if (seq !== scopeReqSeq) return;
+      const badge = $("scopePreviewBadge");
+      badge.textContent = res.summary || `All knowledge · ${res.matching_pages || 0} sources`;
+      badge.classList.toggle("has-excl", Boolean(res.exclude_count > 0));
+      if (!res.scoped) {
+        $("brainStatsSummary").textContent = `${topics.length} ${topics.length === 1 ? "topic" : "topics"} · ${res.matching_pages || 0} sources · ${res.matching_claims || 0} claims`;
+      }
+    } catch (_) {
+      if (seq !== scopeReqSeq) return;
+      const totalPages = topics.reduce((acc, t) => acc + (t.page_count || 0), 0);
+      const badge = $("scopePreviewBadge");
+      badge.textContent = payload.include.length || payload.exclude.length
+        ? `${payload.include.length} included, ${payload.exclude.length} excluded`
+        : `All knowledge · ${totalPages} sources`;
+      badge.classList.toggle("has-excl", payload.exclude.length > 0);
+    }
+  }
+
+  // ---- Markdown & Citation Renderer ----
+  function renderInline(text, sourceByN) {
+    const nodes = [];
+    const re = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|\[\[[^\]]+\]\]|\[\d+\])/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) nodes.push(text.slice(last, m.index));
+      const tok = m[0];
+      if (tok.startsWith("**") && tok.endsWith("**")) {
+        nodes.push(el("strong", {}, tok.slice(2, -2)));
+      } else if (tok.startsWith("`") && tok.endsWith("`")) {
+        nodes.push(el("code", {}, tok.slice(1, -1)));
+      } else if (tok.startsWith("*") && tok.endsWith("*")) {
+        nodes.push(el("em", {}, tok.slice(1, -1)));
+      } else if (tok.startsWith("[[") && tok.endsWith("]]")) {
+        const name = tok.slice(2, -2).trim();
+        const found = topics.find((t) => t.name.toLowerCase() === name.toLowerCase());
+        if (found) {
+          nodes.push(el("a", { class: "v2-wikilink", href: "/topics/" + found.id }, `[[${name}]]`));
+        } else {
+          nodes.push(el("span", { class: "v2-wikilink" }, `[[${name}]]`));
+        }
+      } else if (tok.startsWith("[") && tok.endsWith("]")) {
+        const n = Number(tok.slice(1, -1));
+        const src = sourceByN ? sourceByN.get(n) : null;
+        if (src && src.url) {
+          nodes.push(el("a", {
+            class: "v2-cite",
+            href: pageHref(src.url),
+            target: "_blank",
+            rel: "noopener noreferrer",
+            title: src.title || src.url,
+          }, tok));
+        } else {
+          nodes.push(el("span", { class: "v2-cite" }, tok));
+        }
+      }
+      last = m.index + tok.length;
+    }
+    if (last < text.length) nodes.push(text.slice(last));
+    return nodes;
+  }
+
+  function renderMarkdown(md, sources) {
+    const wrap = el("div", { class: "v2-prose" });
+    const raw = String(md || "").trim();
+    if (!raw) {
+      wrap.append(el("p", { class: "v2-muted" }, "No answer text returned."));
+      return wrap;
+    }
+    const sourceByN = new Map((sources || []).map((s) => [s.n, s]));
+    const blocks = raw.split(/\n{2,}/);
+    for (const block of blocks) {
+      const lines = block.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
+      if (!lines.length) continue;
+      if (lines[0].trim().startsWith("```")) {
+        const codeLines = lines.slice(1, lines[lines.length - 1].trim().startsWith("```") ? -1 : undefined);
+        wrap.append(el("pre", {}, el("code", {}, codeLines.join("\n"))));
+        continue;
+      }
+      if (lines.every((l) => /^[-*•]\s+/.test(l.trim()))) {
+        wrap.append(el("ul", {}, lines.map((l) => el("li", {}, ...renderInline(l.trim().replace(/^[-*•]\s+/, ""), sourceByN)))));
+        continue;
+      }
+      if (lines.every((l) => /^\d+\.\s+/.test(l.trim()))) {
+        wrap.append(el("ol", {}, lines.map((l) => el("li", {}, ...renderInline(l.trim().replace(/^\d+\.\s+/, ""), sourceByN)))));
+        continue;
+      }
+      if (lines.every((l) => l.trim().startsWith(">"))) {
+        wrap.append(el("blockquote", {}, ...renderInline(lines.map((l) => l.trim().replace(/^>\s?/, "")).join(" "), sourceByN)));
+        continue;
+      }
+      const first = lines[0].trim();
+      const hm = first.match(/^(#{1,4})\s+(.+)/);
+      if (lines.length === 1 && hm) {
+        const tag = "h" + Math.min(4, hm[1].length + 1);
+        wrap.append(el(tag, {}, ...renderInline(hm[2], sourceByN)));
+        continue;
+      }
+      const pNodes = [];
+      lines.forEach((line, i) => {
+        if (i > 0) pNodes.push(el("br", {}));
+        pNodes.push(...renderInline(line.trim(), sourceByN));
+      });
+      wrap.append(el("p", {}, ...pNodes));
+    }
+    return wrap;
+  }
+
+  function renderAbstainBanner(abstention, heading) {
+    if (!abstention || !abstention.recommend) return null;
+    const reasons = (abstention.reasons || []).map((r) => ABSTAIN_REASONS[r] || r.replaceAll("_", " "));
+    const metrics = [];
+    if (typeof abstention.verified_share === "number") metrics.push(`${Math.round(abstention.verified_share * 100)}% verified`);
+    if (typeof abstention.term_coverage === "number") metrics.push(`${Math.round(abstention.term_coverage * 100)}% term coverage`);
+    return el("div", { class: "v2-alert" },
+      el("div", { class: "v2-alert-head" },
+        el("span", {}, heading || "▲ Abstention recommended"),
+        metrics.length ? el("span", {}, metrics.join(" · ")) : null),
+      reasons.length ? el("p", {}, "Signals: " + reasons.join(" · ") + ".") : null);
+  }
+
+  function singleTopicContextID() {
+    const { include, exclude } = currentScopePayload();
+    if (include.length === 1 && exclude.length === 0) return include[0];
+    return "";
+  }
+
+  function renderSourcesList(sources, citedNums, contextTopicID) {
+    const list = sources || [];
+    if (!list.length) return el("p", { class: "v2-muted" }, "No sources read.");
+    const citedSet = new Set(citedNums || []);
+    return el("ul", { class: "v2-sources-list" }, list.map((s) => {
+      const isCited = citedSet.has(s.n);
+      const dom = isUpload(s.url) ? "uploaded file" : (s.host || hostOf(s.url));
+      return el("li", { class: "v2-source-card" + (isCited ? " is-cited" : "") },
+        el("div", { class: "v2-source-main" },
+          el("a", { class: "v2-source-title", href: pageHref(s.url), target: "_blank", rel: "noopener noreferrer" },
+            `[${s.n}] ${s.title || dom || s.url}`),
+          el("div", { class: "v2-source-meta" },
+            [dom, s.published ? s.published.slice(0, 10) : null, isCited ? "cited" : null].filter(Boolean).join(" · "))),
+        contextTopicID && s.url ? el("button", {
+          type: "button",
+          class: "v2-btn subtle xs",
+          title: "Inspect claim provenance chain",
+          onclick: () => openProvenance(contextTopicID, { url: s.url }),
+        }, "⟐ Chain") : null);
+    }));
+  }
+
+  function renderConflictsBlock(conflicts) {
+    if (!conflicts || !conflicts.length) return null;
+    return el("div", { class: "v2-alert" },
+      el("div", { class: "v2-alert-head" },
+        el("span", {}, `▲ Source contradictions detected (${conflicts.length})`)),
+      ...conflicts.map((c) => el("div", { class: "v2-conflict-card" },
+        c.about ? el("span", { class: "v2-conflict-label" }, c.about) : null,
+        el("div", { class: "v2-conflict-grid" },
+          el("div", { class: "v2-conflict-side" },
+            el("span", { class: "v2-conflict-label" }, `Source [${c.a}]`),
+            el("p", { class: "v2-conflict-quote" }, `“${c.quote_a || ""}”`)),
+          el("div", { class: "v2-conflict-side counter" },
+            el("span", { class: "v2-conflict-label" }, `Source [${c.b}]`),
+            el("p", { class: "v2-conflict-quote" }, `“${c.quote_b || ""}”`))))));
+  }
+
+  function renderCompareArm(arm, label, isHarness, ctxTopicID) {
+    const totalTok = (arm.input_tokens || 0) + (arm.output_tokens || 0);
+    const meta = [
+      arm.model || null,
+      typeof arm.duration_ms === "number" ? `${arm.duration_ms.toLocaleString()} ms` : null,
+      totalTok > 0 ? `${fmtCompact(totalTok)} tok` : null,
+      `${(arm.cited || []).length}/${(arm.sources || []).length} cited`,
+    ].filter(Boolean).join(" · ");
+
+    const verifyStrip = isHarness && arm.verified_claims > 0
+      ? el("div", { class: "v2-form-row" },
+        el("span", { class: "v2-pill ok" }, `✓ ${arm.supported_claims} supported`),
+        arm.partly_claims ? el("span", { class: "v2-pill warn" }, `~ ${arm.partly_claims} partly`) : null,
+        arm.unsupported_claims ? el("span", { class: "v2-pill red" }, `✗ ${arm.unsupported_claims} unsupported`) : null)
+      : null;
+
+    return el("article", { class: "v2-compare-col" + (isHarness ? " is-harness" : "") },
+      el("div", { class: "v2-compare-head" },
+        el("span", { class: "v2-pill" + (isHarness ? " solid" : "") }, label),
+        el("span", { class: "v2-mono v2-muted" }, meta)),
+      isHarness ? renderAbstainBanner(arm.abstention, "▲ Harness abstention flagged") : null,
+      arm.weak ? el("div", { class: "v2-alert" }, el("div", { class: "v2-alert-head" }, el("span", {}, "Weak retrieval match"))) : null,
+      verifyStrip,
+      renderMarkdown(arm.answer, arm.sources),
+      isHarness ? renderConflictsBlock(arm.conflicts) : null,
+      el("div", { class: "v2-sources-block" },
+        el("span", { class: "v2-field-label" }, `Sources (${(arm.sources || []).length})`),
+        renderSourcesList(arm.sources, arm.cited, isHarness ? ctxTopicID : "")));
+  }
+
+  function renderAskAnswer(payload, ctxTopicID) {
+    if (payload.empty) {
+      $("brainCanvas").replaceChildren(el("div", { class: "v2-empty" }, payload.message || "No matching sources in the selected scope."));
+      return;
+    }
+    const res = payload.result || {};
+    const scopeSummary = (payload.scope && payload.scope.summary) || "All knowledge";
+    const metaNodes = [
+      el("span", { class: "v2-pill solid" }, "Ask"),
+      el("span", {}, scopeSummary),
+      res.model ? el("span", {}, "· " + res.model) : null,
+      res.read && res.read.facts ? el("span", { class: "v2-pill" }, `${res.read.facts} ledger facts`) : null,
+    ].filter(Boolean);
+    $("brainOutputMeta").replaceChildren(...metaNodes);
+
+    const nodes = [];
+    if (res.weak) {
+      nodes.push(el("div", { class: "v2-alert" },
+        el("div", { class: "v2-alert-head" }, el("span", {}, "▲ Weak retrieval match")),
+        el("p", {}, "No source cleared the relevance floor; treat claims carefully or widen the topic scope.")));
+    }
+    if (res.abstention) nodes.push(renderAbstainBanner(res.abstention));
+    nodes.push(renderMarkdown(res.answer, res.sources));
+    if (res.conflicts && res.conflicts.length) nodes.push(renderConflictsBlock(res.conflicts));
+    nodes.push(el("div", { class: "v2-sources-block" },
+      el("span", { class: "v2-field-label" }, `Sources (${(res.sources || []).length})`),
+      renderSourcesList(res.sources, res.cited, ctxTopicID)));
+    $("brainCanvas").replaceChildren(...nodes);
+  }
+
+  function renderCompareOutput(payload, ctxTopicID) {
+    if (payload.empty) {
+      $("brainCanvas").replaceChildren(el("div", { class: "v2-empty" }, payload.message || "No matching sources in the selected scope."));
+      return;
+    }
+    const r = payload.result || {};
+    const d = r.diff || {};
+    const b = r.baseline || {};
+    const h = r.harness || {};
+    const scopeSummary = (payload.scope && payload.scope.summary) || "All knowledge";
+
+    $("brainOutputMeta").replaceChildren(
+      el("span", { class: "v2-pill solid" }, "Compare"),
+      el("span", {}, scopeSummary));
+
+    const supportPct = h.verified_claims > 0
+      ? `${Math.round((d.verified_support_rate || 0) * 100)}% (${h.supported_claims}/${h.verified_claims})`
+      : "—";
+    const latDelta = typeof d.latency_delta_ms === "number" ? `${d.latency_delta_ms >= 0 ? "+" : ""}${d.latency_delta_ms.toLocaleString()} ms` : "—";
+    const tokDelta = typeof d.token_delta === "number" ? `${d.token_delta >= 0 ? "+" : ""}${d.token_delta.toLocaleString()} tok` : "—";
+
+    $("brainCanvas").replaceChildren(
+      el("div", { class: "v2-diff-strip" },
+        el("span", { class: "v2-field-label" }, "Raw RAG Baseline vs Arachne Harness"),
+        d.summary ? el("p", {}, d.summary) : null,
+        el("div", { class: "v2-diff-metrics" },
+          el("div", { class: "v2-metric-box" }, el("span", { class: "v2-metric-lbl" }, "Verified support"), el("span", { class: "v2-metric-val" }, supportPct)),
+          el("div", { class: "v2-metric-box" + (d.conflict_count > 0 ? " is-red" : "") }, el("span", { class: "v2-metric-lbl" }, "Conflicts caught"), el("span", { class: "v2-metric-val" }, String(d.conflict_count || 0))),
+          el("div", { class: "v2-metric-box" + (d.harness_abstained ? " is-red" : "") }, el("span", { class: "v2-metric-lbl" }, "Abstention"), el("span", { class: "v2-metric-val" }, d.harness_abstained ? "▲ Abstained" : "✓ Grounded")),
+          el("div", { class: "v2-metric-box" }, el("span", { class: "v2-metric-lbl" }, "Sources (raw/harness)"), el("span", { class: "v2-metric-val" }, `${d.baseline_source_count || 0} / ${d.harness_source_count || 0}`)),
+          el("div", { class: "v2-metric-box" }, el("span", { class: "v2-metric-lbl" }, "Latency delta"), el("span", { class: "v2-metric-val" }, latDelta)),
+          el("div", { class: "v2-metric-box" }, el("span", { class: "v2-metric-lbl" }, "Token delta"), el("span", { class: "v2-metric-val" }, tokDelta)))),
+      el("div", { class: "v2-compare-grid" },
+        renderCompareArm(b, "Raw RAG Baseline", false, ""),
+        renderCompareArm(h, "Arachne Harness", true, ctxTopicID)));
+  }
+
+  function renderDecomposeOutput(payload, ctxTopicID) {
+    if (payload.empty) {
+      $("brainCanvas").replaceChildren(el("div", { class: "v2-empty" }, payload.message || "No matching sources in the selected scope."));
+      return;
+    }
+    const r = payload.result || {};
+    const hops = r.hops || [];
+    const scopeSummary = (payload.scope && payload.scope.summary) || "All knowledge";
+
+    $("brainOutputMeta").replaceChildren(
+      el("span", { class: "v2-pill solid" }, "Decompose"),
+      el("span", {}, scopeSummary),
+      el("span", {}, `· ${hops.length} ${hops.length === 1 ? "hop" : "hops"}`),
+      r.duration_ms ? el("span", {}, `· ${r.duration_ms.toLocaleString()} ms`) : null);
+
+    const nodes = [];
+    if (r.all_insufficient || r.partial_abstention) {
+      nodes.push(el("div", { class: "v2-alert" },
+        el("div", { class: "v2-alert-head" },
+          el("span", {}, r.all_insufficient ? "▲ Insufficient evidence across all sub-questions" : "▲ Partial abstention — one or more sub-questions lacked sufficient evidence")),
+        el("p", {}, "Synthesis is restricted strictly to verified hops; insufficient hops are reported explicitly.")));
+    }
+    nodes.push(renderMarkdown(r.answer, r.sources));
+
+    if (hops.length) {
+      const hopGlyph = { supported: "✓", contested: "⚠", insufficient: "✗" };
+      const hopClass = { supported: "v2-pill ok", contested: "v2-pill warn", insufficient: "v2-pill red" };
+      nodes.push(el("div", { class: "v2-hops" },
+        el("span", { class: "v2-field-label" }, "Sub-Question Reasoning Trace"),
+        ...hops.map((hop, idx) => {
+          const st = hop.status || "insufficient";
+          return el("details", { class: "v2-hop", open: st !== "supported" },
+            el("summary", {},
+              el("span", {}, `Q${hop.index || idx + 1}. ${hop.question}`),
+              el("span", { class: hopClass[st] || "v2-pill" }, `${hopGlyph[st] || "·"} ${st}`)),
+            el("div", { class: "v2-hop-body" },
+              el("div", { class: "v2-form-row" },
+                el("span", { class: "v2-pill" }, `${hop.supported_count || 0}/${hop.verified_count || 0} verified`),
+                hop.conflict_count ? el("span", { class: "v2-pill red" }, `${hop.conflict_count} conflicts`) : null,
+                hop.duration_ms ? el("span", { class: "v2-mono v2-muted" }, `${hop.duration_ms} ms`) : null),
+              renderAbstainBanner(hop.abstention, "▲ Hop abstention"),
+              renderMarkdown(hop.answer, hop.sources)));
+        })));
+    }
+
+    if (r.sources && r.sources.length) {
+      nodes.push(el("div", { class: "v2-sources-block" },
+        el("span", { class: "v2-field-label" }, `Merged Sources (${r.sources.length})`),
+        renderSourcesList(r.sources, r.cited, ctxTopicID)));
+    }
+
+    $("brainCanvas").replaceChildren(...nodes);
+  }
+
+  function renderSearchOutput(payload, ctxTopicID) {
+    const results = payload.results || [];
+    const scopeSummary = (payload.scope && payload.scope.summary) || "All knowledge";
+    $("brainOutputMeta").replaceChildren(
+      el("span", { class: "v2-pill solid" }, "Search"),
+      el("span", {}, scopeSummary),
+      el("span", {}, `· ${results.length} ${results.length === 1 ? "result" : "results"}`));
+
+    if (!results.length) {
+      $("brainCanvas").replaceChildren(el("div", { class: "v2-empty" }, "No matching pages found in this scope."));
+      return;
+    }
+
+    $("brainCanvas").replaceChildren(
+      el("ul", { class: "v2-sources-list" }, results.map((r, i) => {
+        const dom = isUpload(r.url) ? "uploaded file" : (r.host || hostOf(r.url));
+        const scoreParts = [];
+        if (typeof r.score === "number") scoreParts.push(`score ${r.score.toFixed(3)}`);
+        if (r.rerank) scoreParts.push(`rerank #${r.rerank.rank}`);
+        return el("li", { class: "v2-source-card" },
+          el("div", { class: "v2-source-main" },
+            el("a", { class: "v2-source-title", href: pageHref(r.url), target: "_blank", rel: "noopener noreferrer" },
+              `${i + 1}. ${r.title || dom || r.url}`),
+            el("div", { class: "v2-source-meta" }, [dom, ...scoreParts].filter(Boolean).join(" · ")),
+            r.snippet ? el("p", { class: "v2-source-snippet" }, r.snippet) : null),
+          ctxTopicID && r.url ? el("button", {
+            type: "button",
+            class: "v2-btn subtle xs",
+            onclick: () => openProvenance(ctxTopicID, { url: r.url }),
+          }, "⟐ Chain") : null);
+      })));
+  }
+
+  // ---- Omnibox Submit ----
+  $("omniboxForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = $("brainQuery").value.trim();
+    if (!q) return;
+
+    const scope = currentScopePayload();
+    const ctxTopicID = singleTopicContextID();
+    $("brainGo").disabled = true;
+    $("brainOutput").hidden = false;
+    $("brainOutputMeta").replaceChildren(el("span", { class: "v2-dot pulse" }), el("span", {}, `Running ${mode}…`));
+    $("brainCanvas").replaceChildren(el("p", { class: "v2-muted v2-mono" }, "Querying your unified knowledge brain…"));
+
+    try {
+      if (mode === "search") {
+        const data = await send("POST", "/api/brain/search", {
+          q,
+          include: scope.include,
+          exclude: scope.exclude,
+          match: scope.match,
+          limit: 20,
+        });
+        renderSearchOutput(data, ctxTopicID);
+      } else {
+        const data = await send("POST", "/api/brain/ask", {
+          question: q,
+          include: scope.include,
+          exclude: scope.exclude,
+          match: scope.match,
+          mode,
+        });
+        if (mode === "compare") renderCompareOutput(data, ctxTopicID);
+        else if (mode === "decompose") renderDecomposeOutput(data, ctxTopicID);
+        else renderAskAnswer(data, ctxTopicID);
+        loadUsage();
+      }
+    } catch (err) {
+      $("brainOutputMeta").replaceChildren(el("span", { class: "v2-pill red" }, "Error"));
+      $("brainCanvas").replaceChildren(el("div", { class: "v2-alert" },
+        el("div", { class: "v2-alert-head" }, el("span", {}, "Request failed")),
+        el("p", {}, err.message || "Unable to complete request.")));
+    } finally {
+      $("brainGo").disabled = false;
+    }
+  });
+
+  $("brainClearOut").addEventListener("click", () => {
+    $("brainOutput").hidden = true;
+    $("brainCanvas").replaceChildren();
+  });
+
+  // ---- Proactive Agent Briefings Strip ----
+  const BRIEFING_KIND_LABELS = {
+    conflict_found: "Conflict",
+    fragile_claim: "Fragile",
+    frontier_update: "Frontier",
+    cross_topic_bridge: "Bridge",
+    entry_updated: "Encyclopedia",
+  };
+
+  async function loadBriefings() {
+    try {
+      const res = await api("/api/briefings?status=unread&limit=12");
+      briefings = res.briefings || [];
+    } catch (_) {
+      briefings = [];
+    }
+    renderBriefings();
+  }
+
+  function renderBriefings() {
+    const host = $("briefingsHost");
+    const badge = $("briefingsCount");
+    badge.textContent = String(briefings.length);
+    badge.hidden = briefings.length === 0;
+    badge.className = briefings.some((b) => b.kind === "conflict_found" || b.severity === "high") ? "v2-pill red" : "v2-pill";
+
+    if (!briefings.length) {
+      host.replaceChildren(
+        el("div", { class: "v2-briefings-quiet" },
+          el("span", {}, "All quiet — no unread agent briefings."),
+          el("span", {}, "Use Scan now (0 LLM calls) to check for conflicts, fragility, or unread frontier works.")));
+      return;
+    }
+
+    host.replaceChildren(
+      el("div", { class: "v2-briefings-strip" }, briefings.map((b) => {
+        const isRed = b.kind === "conflict_found" || b.severity === "high";
+        const isWarn = b.kind === "fragile_claim" || b.severity === "medium";
+        const dotCls = isRed ? "v2-dot red" : isWarn ? "v2-dot warn" : "v2-dot";
+        const kindLabel = BRIEFING_KIND_LABELS[b.kind] || b.kind;
+        const topicHref = b.lab_id ? `/topics/${b.lab_id}` : "/atlas";
+        const promptHref = b.lab_id && b.action_prompt
+          ? `/topics/${b.lab_id}?prompt=${encodeURIComponent(b.action_prompt)}`
+          : topicHref;
+
+        return el("article", { class: "v2-briefing-card" + (isRed ? " is-high" : "") },
+          el("div", { class: "v2-briefing-top" },
+            el("span", { class: "v2-briefing-kind" },
+              el("span", { class: dotCls, "aria-hidden": "true" }),
+              kindLabel),
+            b.created_at ? el("span", {}, agoShort(b.created_at)) : null),
+          el("h3", { class: "v2-briefing-title" }, b.title),
+          el("p", { class: "v2-briefing-body" }, b.body),
+          el("div", { class: "v2-briefing-actions" },
+            b.lab_id ? el("a", { class: "v2-btn subtle xs", href: topicHref }, "Open topic") : null,
+            b.action_prompt ? el("a", {
+              class: "v2-btn xs",
+              href: promptHref,
+              onclick: () => { markBriefing(b.id, "read", true); },
+            }, "Act on prompt") : null,
+            el("button", {
+              type: "button",
+              class: "v2-link-btn",
+              onclick: () => markBriefing(b.id, "dismissed", false),
+            }, "Dismiss")));
+      })));
+  }
+
+  async function markBriefing(id, status, silent) {
+    try {
+      await send("POST", `/api/briefings/${id}/status`, { status });
+      briefings = briefings.filter((b) => b.id !== id);
+      if (!silent) renderBriefings();
+    } catch (err) {
+      if (!silent) $("briefingsStatus").textContent = err.message;
+    }
+  }
+
+  $("scanBriefingsBtn").addEventListener("click", async () => {
+    $("scanBriefingsBtn").disabled = true;
+    $("briefingsStatus").textContent = "Scanning…";
+    try {
+      await send("POST", "/api/briefings/scan");
+      await loadBriefings();
+      $("briefingsStatus").textContent = "Scan complete";
+      setTimeout(() => { $("briefingsStatus").textContent = ""; }, 3000);
+    } catch (err) {
+      $("briefingsStatus").textContent = err.message || "Scan unavailable";
+    } finally {
+      $("scanBriefingsBtn").disabled = false;
+    }
+  });
+
+  // ---- Encyclopedia Shelf (Topics Grid) ----
+  function renderTopicsShelf() {
+    const q = ($("shelfFilter").value || "").trim().toLowerCase();
+    const list = q
+      ? topics.filter((t) => (t.name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q) || (t.intent_preset || "").toLowerCase().includes(q))
+      : topics;
+
+    $("shelfCount").textContent = String(topics.length);
+
+    const grid = $("topicsGrid");
+    if (!topics.length) {
+      grid.replaceChildren(
+        el("div", { class: "v2-empty" },
+          el("p", {}, "Your encyclopedia shelf is empty."),
+          el("button", { type: "button", class: "v2-btn primary sm", onclick: openNewTopicModal }, "+ Create your first Topic Agent")));
+      return;
+    }
+
+    if (!list.length) {
+      grid.replaceChildren(el("div", { class: "v2-empty" }, `No topics matching “${q}”.`));
+      return;
+    }
+
+    grid.replaceChildren(...list.map((t) => {
+      const intent = (t.intent_preset || "default").toLowerCase();
+      const stats = [
+        `${t.page_count || 0} ${t.page_count === 1 ? "source" : "sources"}`,
+        `${t.claim_count || 0} ${t.claim_count === 1 ? "claim" : "claims"}`,
+        t.newest_year ? String(t.newest_year) : null,
+      ].filter(Boolean).join(" · ");
+
+      return el("a", { class: "v2-topic-card", href: "/topics/" + t.id },
+        el("div", { class: "v2-topic-card-top" },
+          el("h3", { class: "v2-topic-card-title" }, t.name),
+          el("div", { class: "v2-topic-card-badges" },
+            intent !== "default" ? el("span", { class: "v2-pill" }, intent) : null,
+            t.contested_count > 0 ? el("span", {
+              class: "v2-dot red",
+              title: `${t.contested_count} contested ${t.contested_count === 1 ? "claim" : "claims"}`,
+              "aria-label": `${t.contested_count} contested`,
+            }) : null)),
+        el("p", { class: "v2-topic-card-desc" }, t.description || "Living research topic."),
+        el("div", { class: "v2-topic-card-foot" },
+          el("span", {}, stats),
+          t.updated_at ? el("span", {}, agoShort(t.updated_at)) : null));
+    }));
+  }
+
+  $("shelfFilter").addEventListener("input", renderTopicsShelf);
+
+  // ---- + New Topic Agent Modal ----
+  function renderIntentSelector() {
+    $("ntIntentGrid").replaceChildren(...intents.map((info) => el("button", {
+      type: "button",
+      class: "v2-intent-opt",
+      "aria-pressed": String(info.id === selectedIntent),
+      onclick: () => {
+        selectedIntent = info.id;
+        renderIntentSelector();
+        $("ntCustomWrap").hidden = selectedIntent !== "custom";
+        if (selectedIntent === "custom") $("ntCustom").focus();
+      },
+    },
+    el("span", { class: "v2-intent-opt-title" },
+      el("span", {}, info.label || info.id),
+      el("span", { class: "v2-pill" }, info.id)),
+    el("span", { class: "v2-intent-opt-desc" }, info.description || ""))));
+  }
+
+  function openNewTopicModal() {
+    selectedIntent = "default";
+    $("newTopicForm").reset();
+    $("ntLaunchAgent").checked = true;
+    $("ntCustomWrap").hidden = true;
+    $("ntStatus").textContent = "";
+    renderIntentSelector();
+    $("newTopicBackdrop").hidden = false;
+    $("newTopicModal").hidden = false;
+    $("ntName").focus();
+  }
+
+  function closeNewTopicModal() {
+    $("newTopicBackdrop").hidden = true;
+    $("newTopicModal").hidden = true;
+  }
+
+  $("openNewTopicBtn").addEventListener("click", openNewTopicModal);
+  $("closeNewTopicBtn").addEventListener("click", closeNewTopicModal);
+  $("ntCancel").addEventListener("click", closeNewTopicModal);
+  $("newTopicBackdrop").addEventListener("click", closeNewTopicModal);
+
+  $("newTopicForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = $("ntName").value.trim();
+    const topic = $("ntTopic").value.trim();
+    const custom = $("ntCustom").value.trim();
+    if (!name || !topic) return;
+    if (selectedIntent === "custom" && !custom) {
+      $("ntStatus").textContent = "Custom intent requires a steering directive.";
+      $("ntStatus").className = "v2-inline-status error";
+      return;
+    }
+
+    const rawUrls = $("ntUrls").value.split(/\r?\n/).map((u) => u.trim()).filter(Boolean);
+    const sources = rawUrls.map((url) => ({ url, scope: "page" }));
+
+    $("ntSubmit").disabled = true;
+    $("ntStatus").className = "v2-inline-status";
+    $("ntStatus").textContent = "Creating topic…";
+
+    try {
+      const created = await send("POST", "/api/labs", { name, topic, sources });
+      const newID = (created && (created.id || (created.lab && created.lab.id))) || "";
+      if (!newID) throw new Error("Server did not return topic ID.");
+
+      if (selectedIntent !== "default" || custom) {
+        $("ntStatus").textContent = "Saving intent…";
+        await send("PUT", `/api/topics/${newID}/intent`, { preset: selectedIntent, custom }).catch(() => {});
+      }
+
+      if ($("ntLaunchAgent").checked) {
+        $("ntStatus").textContent = "Launching Topic Agent…";
+        await send("POST", `/api/topics/${newID}/agent`, {
+          action: "auto",
+          instruction: topic,
+          intent_preset: selectedIntent,
+          custom_intent: custom,
+        }).catch(() => {});
+      }
+
+      location.assign("/topics/" + newID);
+    } catch (err) {
+      $("ntStatus").className = "v2-inline-status error";
+      $("ntStatus").textContent = err.message || "Failed to create topic.";
+      $("ntSubmit").disabled = false;
+    }
+  });
+
+  // ---- Provenance Chain Drawer (for single-topic Home context) ----
+  function closeProvenance() {
+    $("provBackdrop").hidden = true;
+    $("provDrawer").hidden = true;
+  }
+  $("provClose").addEventListener("click", closeProvenance);
+  $("provBackdrop").addEventListener("click", closeProvenance);
+
+  async function openProvenance(topicID, query) {
+    $("provBackdrop").hidden = false;
+    $("provDrawer").hidden = false;
+    $("provBody").replaceChildren(el("p", { class: "v2-muted v2-mono" }, "Loading provenance chain…"));
+
+    const params = new URLSearchParams();
+    if (query.fact_id) params.set("fact_id", query.fact_id);
+    if (query.url) params.set("url", query.url);
+    if (query.quote) params.set("quote", query.quote);
+
+    try {
+      const chain = await api(`/api/labs/${topicID}/provenance?${params}`);
+      renderProvenanceChain(chain);
+    } catch (err) {
+      $("provBody").replaceChildren(el("div", { class: "v2-alert" },
+        el("div", { class: "v2-alert-head" }, el("span", {}, "Provenance unavailable")),
+        el("p", {}, err.message || "Could not resolve claim provenance.")));
+    }
+  }
+
+  function renderProvenanceChain(chain) {
+    const c = chain.claim || {};
+    const ep = chain.epistemic_status || {};
+    const epCls = ep.status === "contested" || ep.status === "superseded" ? "v2-pill red"
+      : ep.status === "corroborated_cross_lang" || ep.status === "corroborated" ? "v2-pill ok" : "v2-pill";
+
+    const nodes = [
+      el("div", { class: "v2-card" },
+        el("div", { class: "v2-form-row" },
+          el("span", { class: epCls }, (ep.status || "unknown").replaceAll("_", " ")),
+          el("span", { class: "v2-pill" }, `${c.independent_texts || 0} independent`),
+          c.cross_language ? el("span", { class: "v2-pill ok" }, "cross-language") : null),
+        el("p", {}, c.claim || "—"),
+        ep.explanation ? el("p", { class: "v2-muted" }, ep.explanation) : null),
+    ];
+
+    if (chain.zombie_alert) {
+      const z = chain.zombie_alert;
+      nodes.push(el("div", { class: "v2-alert" },
+        el("div", { class: "v2-alert-head" }, el("span", {}, "▲ Superseded / Zombie Claim Alert")),
+        el("p", {}, z.message || `Echoed by ${z.echo_title || z.echo_url} after contradicting evidence.`)));
+    }
+
+    const support = chain.support_cluster || [];
+    if (support.length) {
+      nodes.push(el("div", { class: "v2-card" },
+        el("h3", { class: "v2-card-title" }, `Independent Support (${support.length})`),
+        ...support.map((s) => el("div", { class: "v2-source-card" },
+          el("div", { class: "v2-source-main" },
+            el("a", { class: "v2-source-title", href: s.quote ? textFragment(pageHref(s.url), s.quote) || pageHref(s.url) : pageHref(s.url), target: "_blank", rel: "noopener noreferrer" }, s.title || s.domain || s.url),
+            el("div", { class: "v2-source-meta" }, [s.domain, s.published_at ? s.published_at.slice(0, 10) : null, s.duplicate_urls && s.duplicate_urls.length ? `+${s.duplicate_urls.length} copies collapsed` : null].filter(Boolean).join(" · ")),
+            s.quote ? el("p", { class: "v2-source-snippet" }, `“${s.quote}”`) : null)))));
+    }
+
+    const contras = chain.contradictions || [];
+    if (contras.length) {
+      nodes.push(el("div", { class: "v2-alert" },
+        el("div", { class: "v2-alert-head" }, el("span", {}, `▲ Contradictions (${contras.length})`)),
+        ...contras.map((ct) => el("div", { class: "v2-conflict-card" },
+          el("p", { class: "v2-conflict-claim" }, ct.claim),
+          ...(ct.sources || []).map((s) => el("p", { class: "v2-conflict-quote" },
+            `“${s.quote}” — `,
+            el("a", { href: pageHref(s.url), target: "_blank", rel: "noopener noreferrer" }, s.title || s.domain || s.url)))))));
+    }
+
+    const impact = chain.downstream_impact || {};
+    const hyps = impact.hypotheses || [];
+    const arts = impact.artifacts || [];
+    if (hyps.length || arts.length) {
+      nodes.push(el("div", { class: "v2-card" },
+        el("h3", { class: "v2-card-title" }, "Downstream Impact"),
+        ...hyps.map((h) => el("p", { class: "v2-mono" }, `Hypothesis [${h.stance}]: ${h.statement}`)),
+        ...arts.map((a) => el("p", { class: "v2-mono" }, `Report v${a.version}: ${a.title}`))));
+    }
+
+    $("provBody").replaceChildren(...nodes);
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (!$("newTopicModal").hidden) closeNewTopicModal();
+      if (!$("provDrawer").hidden) closeProvenance();
+    }
+  });
+
+  // ---- Initial Hydration ----
+  async function loadTopics() {
+    try {
+      const res = await api("/api/brain/topics");
+      topics = res.topics || [];
+    } catch (_) {
+      try {
+        const res = await api("/api/labs");
+        topics = (res.labs || []).map((l) => ({
+          id: l.id,
+          name: l.name,
+          description: l.topic,
+          intent_preset: "default",
+          page_count: l.pages || 0,
+          claim_count: 0,
+          contested_count: 0,
+          updated_at: l.updated_at,
+        }));
+      } catch (_) {
+        topics = [];
+      }
+    }
+    renderScopePills();
+    renderTopicsShelf();
+    refreshScopePreview();
+  }
+
+  async function loadIntents() {
+    try {
+      const res = await api("/api/intents");
+      if (res && Array.isArray(res.intents) && res.intents.length) intents = res.intents;
+    } catch (_) {}
+  }
+
+  Promise.all([loadTopics(), loadBriefings(), loadIntents(), loadUsage()]);
+})();
 </script>
 </body>
 </html>
