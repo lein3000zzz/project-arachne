@@ -175,6 +175,7 @@ type Service struct {
 	chat    llm.Client
 	cfg     Config
 	dates   Dates
+	chunks  Chunks
 
 	ctx     context.Context
 	cancel  context.CancelFunc

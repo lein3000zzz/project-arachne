@@ -80,6 +80,7 @@
           <p class="note" id="actionNote" aria-live="polite"></p>
           <div class="verify-pills" id="checks"></div>
           <div class="drift-note" id="driftNote" role="status" hidden></div>
+          <section class="section-card" id="proposalsBox" aria-live="polite" hidden></section>
 
           <div class="report-body md" id="body"></div>
 
@@ -125,6 +126,9 @@
 const [, , labID, , artifactID] = location.pathname.split("/").map((p) => p.toLowerCase());
 let polling = null;
 let shownVersion = 0;
+let canRewrite = false;
+let activeProposals = [];
+let proposalModel = "";
 let claims = {};
 let claimOrder = [];
 let drifted = new Map(), sources = [];
@@ -152,6 +156,13 @@ function render(data) {
 
   const newest = v.number === Math.max(...versions);
   const changeable = a.kind === "report" && newest && v.status !== "running";
+  canRewrite = changeable;
+  if (shownVersion !== v.number) {
+    activeProposals = [];
+    proposalModel = "";
+    $("proposalsBox").hidden = true;
+    $("proposalsBox").replaceChildren();
+  }
   if (changeable) {
     document.querySelectorAll("#body section.part > h2").forEach((h2) => {
       const id = h2.parentElement.id;
@@ -228,7 +239,12 @@ function showDrift(v, newest) {
   }
   const box = $("driftNote");
   box.hidden = drifted.size === 0;
-  if (!drifted.size) return;
+  if (!drifted.size) {
+    activeProposals = [];
+    $("proposalsBox").hidden = true;
+    $("proposalsBox").replaceChildren();
+    return;
+  }
   const gone = [...drifted.values()].filter((d) => d.gone).length;
   box.replaceChildren(
     el("p", {}, `${plural(drifted.size, "claim")} ${drifted.size === 1 ? "rests" : "rest"} on words ${drifted.size === 1 ? "its page no longer has" : "their pages no longer have"}` +
@@ -236,7 +252,112 @@ function showDrift(v, newest) {
       `: ${drifted.size === 1 ? "the page" : "the pages"} changed after this version was written.`),
     el("div", { class: "buttons" },
       el("button", { type: "button", class: "jump drifted", onclick: () => jump("drifted") }, "Inspect drifted claims ›"),
+      el("button", { type: "button", class: "action small", onclick: (e) => loadProposals(e.currentTarget) }, "Review updates"),
       newest ? el("button", { type: "button", class: "action small primary", onclick: () => $("rebuild").click() }, "Rebuild from current lab") : null));
+}
+
+const proposalStatuses = {
+  updated: { cls: "web", glyph: "△", label: "updated" },
+  removed: { cls: "bad", glyph: "✕", label: "removed" },
+  unchanged: { cls: "ok", glyph: "✓", label: "unchanged" },
+  review: { cls: "lab", glyph: "!", label: "review" },
+};
+
+async function loadProposals(button) {
+  const box = $("proposalsBox");
+  button.disabled = true;
+  button.textContent = "↻ Reviewing…";
+  try {
+    const report = await send("POST", `/api/artifacts/${artifactID}/proposals`);
+    proposalModel = report.model || "";
+    activeProposals = (report.proposals || []).map((p, i) => ({ ...p, _id: i }));
+    if (!activeProposals.length) {
+      box.hidden = false;
+      box.replaceChildren(
+        el("div", { class: "panel-bar" },
+          el("h2", {}, "Update proposals"),
+          el("button", { type: "button", class: "link", onclick: () => { box.hidden = true; box.replaceChildren(); } }, "Dismiss")),
+        el("p", { class: "note" }, "No drifted claims to review."));
+      return;
+    }
+    drawProposals();
+  } catch (err) {
+    box.hidden = false;
+    box.replaceChildren(el("p", { class: "note" }, el("span", { class: "error" }, err.message)));
+  } finally {
+    button.disabled = false;
+    button.textContent = "Review updates";
+  }
+}
+
+function drawProposals() {
+  const box = $("proposalsBox");
+  if (!activeProposals.length) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+
+  const meta = [plural(activeProposals.length, "proposal"), proposalModel].filter(Boolean).join(" · ");
+  const items = activeProposals.map((p) => {
+    const st = proposalStatuses[p.status] || proposalStatuses.review;
+    const host = p.url && !isUpload(p.url) ? hostOf(p.url) : "";
+    return el("li", { class: "fact" + (p.status === "updated" || p.status === "removed" ? " contested" : "") },
+      el("div", { class: "conflict-head" },
+        el("span", {},
+          el("a", { href: `#s${p.section}` }, p.section_heading || `Section ${p.section}`),
+          p.changed_at ? el("span", { class: "note" }, ` · changed ${ago(p.changed_at)}`) : null),
+        el("span", { class: `tag ${st.cls}` }, `${st.glyph} ${st.label}`)),
+      el("span", { class: "control-label" }, "Drifted claim"),
+      el("p", { class: "fact-claim" }, p.old_claim),
+      p.url || p.current_excerpt ? el("span", { class: "control-label" }, p.gone ? "Removed source" : "Current source") : null,
+      p.url ? el("p", { class: "note" },
+        el("a", { href: pageHref(p.url), target: "_blank", rel: "noopener noreferrer" }, p.source_title || host || p.url),
+        host && p.source_title ? ` · ${host}` : null) : null,
+      p.current_excerpt ? el("blockquote", { class: "fact-quote" }, p.current_excerpt) : null,
+      el("span", { class: "control-label" }, "Suggested update"),
+      el("p", {}, p.suggestion),
+      el("div", { class: "buttons" },
+        canRewrite && p.section > 0 ? el("button", {
+          type: "button",
+          class: "action small primary",
+          onclick: (e) => rewriteSection(p.section, e.currentTarget),
+        }, "Rewrite section") : null,
+        el("button", {
+          type: "button",
+          class: "action small",
+          onclick: () => {
+            activeProposals = activeProposals.filter((x) => x._id !== p._id);
+            drawProposals();
+          },
+        }, "Dismiss")));
+  });
+
+  box.hidden = false;
+  box.replaceChildren(
+    el("div", { class: "panel-bar" },
+      el("h2", {}, "Update proposals"),
+      el("span", { class: "note" }, meta)),
+    el("ul", { class: "facts" }, items));
+}
+
+async function rewriteSection(section, button) {
+  const prev = button.textContent;
+  button.disabled = true;
+  button.textContent = "Rewriting…";
+  try {
+    await send("POST", `/api/artifacts/${artifactID}/sections/${section}/rewrite`);
+    $("actionNote").textContent = `Rewriting section ${section} as a new version; the others stay as they are.`;
+    activeProposals = [];
+    $("proposalsBox").hidden = true;
+    $("proposalsBox").replaceChildren();
+    load(0);
+    loadNav();
+  } catch (err) {
+    button.disabled = false;
+    button.textContent = prev;
+    $("actionNote").replaceChildren(el("span", { class: "error" }, err.message));
+  }
 }
 
 function showClaim(id, mark) {
@@ -267,16 +388,7 @@ $("body").addEventListener("click", async (e) => {
 
   const rewrite = e.target.closest(".rewrite");
   if (rewrite) {
-    rewrite.disabled = true;
-    try {
-      await send("POST", `/api/artifacts/${artifactID}/sections/${rewrite.dataset.section}/rewrite`);
-      $("actionNote").textContent = `Rewriting section ${rewrite.dataset.section} as a new version; the others stay as they are.`;
-      load(0);
-      loadNav();
-    } catch (err) {
-      rewrite.disabled = false;
-      $("actionNote").replaceChildren(el("span", { class: "error" }, err.message));
-    }
+    rewriteSection(rewrite.dataset.section, rewrite);
     return;
   }
 

@@ -280,7 +280,7 @@ func main() {
 		Timeout:       cfg.Artifacts.Timeout.Std(),
 		Verify:        cfg.Artifacts.Verify,
 	})
-	artifactService.ShowsDates(pages.NewDates(db))
+	artifactService.ShowsDates(pages.NewDates(db)).WithChunks(store)
 	artifactService.Recover(context.Background())
 	services.Artifacts = artifactService
 
