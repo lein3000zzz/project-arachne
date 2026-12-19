@@ -67,6 +67,7 @@ type Services struct {
 	Engines         EngineLister
 	Uploads         UploadStore
 	Artifacts       ArtifactService
+	Matrices        MatrixService
 	Endpoints       EndpointService
 	WebLookup       WebLookup
 	CounterEvidence CounterEvidence
@@ -164,6 +165,14 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/artifacts/{id}/sections/{section}/rewrite", signIn.api(artifactsAPI.rewrite))
 	mux.Handle("POST /api/artifacts/{id}/proposals", signIn.api(artifactsAPI.proposeUpdates))
 	mux.Handle("DELETE /api/artifacts/{id}", signIn.api(artifactsAPI.delete))
+
+	matricesAPI := &matricesHandler{logger: logger, service: services.Matrices, suggestTimeout: cfg.AnswerTimeout}
+	mux.Handle("POST /api/labs/{id}/matrices/columns", signIn.api(matricesAPI.suggestColumns))
+	mux.Handle("POST /api/labs/{id}/matrices", signIn.api(matricesAPI.build))
+	mux.Handle("GET /api/labs/{id}/matrices", signIn.api(matricesAPI.list))
+	mux.Handle("GET /api/matrices/{id}", signIn.api(matricesAPI.get))
+	mux.Handle("DELETE /api/matrices/{id}", signIn.api(matricesAPI.delete))
+	mux.Handle("GET /api/matrices/{id}/export", signIn.api(matricesAPI.export))
 
 	endpointsAPI := &endpointsHandler{logger: logger, service: services.Endpoints, server: cfg.ServerModel}
 	mux.Handle("GET /api/me/model", signIn.api(endpointsAPI.get))
