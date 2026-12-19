@@ -14,13 +14,18 @@ import (
 )
 
 type fakeSearch struct {
+	mu      sync.Mutex
 	results []retrieval.Result
 	got     retrieval.Request
 }
 
 func (f *fakeSearch) Search(_ context.Context, req retrieval.Request) ([]retrieval.Result, error) {
+	f.mu.Lock()
 	f.got = req
-	return f.results, nil
+	results := f.results
+	f.mu.Unlock()
+
+	return results, nil
 }
 
 type fakeChat struct {
