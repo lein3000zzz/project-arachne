@@ -1,0 +1,624 @@
+package topicagent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+	"web-crawler/internal/llm"
+)
+
+const (
+	ActionAuto            = "auto"
+	ActionCurate          = "curate"
+	ActionResearch        = "research"
+	ActionCounterEvidence = "counter_evidence"
+	ActionScanBriefings   = "scan_briefings"
+
+	MissionRunning = "running"
+	MissionDone    = "done"
+	MissionFailed  = "failed"
+
+	StepRunning = "running"
+	StepDone    = "done"
+	StepSkipped = "skipped"
+	StepFailed  = "failed"
+
+	defaultMissionTimeout = 2 * time.Minute
+	defaultMissionsLimit  = 20
+	maxMissionsLimit      = 100
+	defaultBriefingsLimit = 50
+	maxBriefingsLimit     = 200
+	maxInstructionRunes   = 1000
+)
+
+// MissionStep records one stage of an asynchronous topic agent mission.
+type MissionStep struct {
+	Name   string    `json:"name"`
+	Status string    `json:"status"`
+	Detail string    `json:"detail,omitempty"`
+	At     time.Time `json:"at"`
+}
+
+// Mission tracks one execution of a topic agent for a lab.
+type Mission struct {
+	ID           string        `json:"id"`
+	OwnerID      string        `json:"owner_id"`
+	LabID        string        `json:"lab_id"`
+	IntentPreset IntentPreset  `json:"intent_preset"`
+	CustomIntent string        `json:"custom_intent,omitempty"`
+	Instruction  string        `json:"instruction"`
+	Status       string        `json:"status"`
+	Steps        []MissionStep `json:"steps"`
+	Summary      string        `json:"summary,omitempty"`
+	Error        string        `json:"error,omitempty"`
+	StartedAt    time.Time     `json:"started_at"`
+	FinishedAt   *time.Time    `json:"finished_at,omitempty"`
+}
+
+func (m Mission) clone() Mission {
+	out := m
+	if m.Steps != nil {
+		out.Steps = slices.Clone(m.Steps)
+	} else {
+		out.Steps = []MissionStep{}
+	}
+	if m.FinishedAt != nil {
+		t := *m.FinishedAt
+		out.FinishedAt = &t
+	}
+	return out
+}
+
+// DispatchRequest describes a topic agent mission submitted by a user or automation.
+type DispatchRequest struct {
+	Action       string `json:"action,omitempty"`
+	Instruction  string `json:"instruction,omitempty"`
+	IntentPreset string `json:"intent_preset,omitempty"`
+	CustomIntent string `json:"custom_intent,omitempty"`
+	UseLLM       bool   `json:"use_llm,omitempty"`
+}
+
+// ResearchTrigger starts a research sweep for a topic.
+type ResearchTrigger interface {
+	StartResearch(ctx context.Context, ownerID, labID, instruction string, intent Intent) (string, error)
+}
+
+// CounterTrigger runs an adversarial counter-evidence search for a claim.
+type CounterTrigger interface {
+	RunCounterEvidence(ctx context.Context, ownerID, labID, claim, contextText string) (string, error)
+}
+
+// Store persists encyclopedia entries, intents, missions, briefings, and reads topic snapshots.
+type Store interface {
+	TopicSnapshot(ctx context.Context, ownerID, labID string) (TopicSnapshot, error)
+	ListTopicSnapshots(ctx context.Context, ownerID string) ([]TopicSnapshot, error)
+	GetEntry(ctx context.Context, ownerID, labID string) (TopicEntry, error)
+	UpsertEntry(ctx context.Context, ownerID string, entry TopicEntry) (TopicEntry, error)
+	SetIntent(ctx context.Context, ownerID, labID string, intent Intent) (Intent, error)
+	CreateMission(ctx context.Context, mission Mission) (Mission, error)
+	UpdateMission(ctx context.Context, mission Mission) error
+	ListMissions(ctx context.Context, ownerID, labID string, limit int) ([]Mission, error)
+	SaveBriefings(ctx context.Context, briefings []Briefing) ([]Briefing, error)
+	ListBriefings(ctx context.Context, ownerID string, filter BriefingFilter) ([]Briefing, error)
+	SetBriefingStatus(ctx context.Context, ownerID, briefingID, status string) (Briefing, error)
+}
+
+// Option customizes a Service instance.
+type Option func(*Service)
+
+func WithChat(chat llm.Client) Option {
+	return func(s *Service) { s.chat = chat }
+}
+
+func WithResearch(r ResearchTrigger) Option {
+	return func(s *Service) { s.research = r }
+}
+
+func WithCounter(c CounterTrigger) Option {
+	return func(s *Service) { s.counter = c }
+}
+
+func WithMissionTimeout(d time.Duration) Option {
+	return func(s *Service) {
+		if d > 0 {
+			s.missionTimeout = d
+		}
+	}
+}
+
+func WithBaseContext(ctx context.Context) Option {
+	return func(s *Service) {
+		if ctx != nil {
+			s.baseCtx = ctx
+		}
+	}
+}
+
+// Service coordinates parallel topic agents, Living Encyclopedia compilation,
+// state-aware suggestions, and proactive briefings.
+type Service struct {
+	store          Store
+	chat           llm.Client
+	research       ResearchTrigger
+	counter        CounterTrigger
+	missionTimeout time.Duration
+	baseCtx        context.Context
+
+	mu      sync.Mutex
+	running map[string]string // labID -> active missionID
+	wg      sync.WaitGroup
+}
+
+// NewService creates a Topic Agent service backed by store.
+func NewService(store Store, opts ...Option) *Service {
+	s := &Service{
+		store:          store,
+		missionTimeout: defaultMissionTimeout,
+		baseCtx:        context.Background(),
+		running:        make(map[string]string),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+// Wait blocks until all active asynchronous topic agent missions finish.
+func (s *Service) Wait() {
+	s.wg.Wait()
+}
+
+// SetIntent validates and saves a topic's steering intent.
+func (s *Service) SetIntent(ctx context.Context, ownerID, labID, preset, custom string) (Intent, error) {
+	if s.store == nil {
+		return Intent{}, ErrUnavailable
+	}
+	intent, err := NormalizeIntent(preset, custom)
+	if err != nil {
+		return Intent{}, err
+	}
+	return s.store.SetIntent(ctx, ownerID, labID, intent)
+}
+
+// GetEntry returns the persisted Living Encyclopedia entry for a topic, or
+// compiles a deterministic entry on the fly (zero LLM calls) when none is stored yet.
+func (s *Service) GetEntry(ctx context.Context, ownerID, labID string) (TopicEntry, error) {
+	if s.store == nil {
+		return TopicEntry{}, ErrUnavailable
+	}
+	entry, err := s.store.GetEntry(ctx, ownerID, labID)
+	if err == nil {
+		return entry, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return TopicEntry{}, err
+	}
+
+	snap, err := s.store.TopicSnapshot(ctx, ownerID, labID)
+	if err != nil {
+		return TopicEntry{}, err
+	}
+	return CompileDeterministic(snap), nil
+}
+
+// RefreshEntry compiles (deterministically or with optional LLM polish) and persists
+// the topic's Living Encyclopedia entry.
+func (s *Service) RefreshEntry(ctx context.Context, ownerID, labID string, useLLM bool) (TopicEntry, error) {
+	if s.store == nil {
+		return TopicEntry{}, ErrUnavailable
+	}
+	snap, err := s.store.TopicSnapshot(ctx, ownerID, labID)
+	if err != nil {
+		return TopicEntry{}, err
+	}
+	return s.compileAndSaveEntry(ctx, ownerID, snap, snap.Intent, useLLM)
+}
+
+// Suggestions returns 4-6 deterministic state-aware prompt suggestions for a topic.
+func (s *Service) Suggestions(ctx context.Context, ownerID, labID string) ([]PromptSuggestion, error) {
+	if s.store == nil {
+		return nil, ErrUnavailable
+	}
+	snap, err := s.store.TopicSnapshot(ctx, ownerID, labID)
+	if err != nil {
+		return nil, err
+	}
+	return BuildSuggestions(StateFromSnapshot(snap)), nil
+}
+
+// ListMissions returns recent missions for a topic.
+func (s *Service) ListMissions(ctx context.Context, ownerID, labID string, limit int) ([]Mission, error) {
+	if s.store == nil {
+		return nil, ErrUnavailable
+	}
+	if limit <= 0 {
+		limit = defaultMissionsLimit
+	}
+	if limit > maxMissionsLimit {
+		limit = maxMissionsLimit
+	}
+	list, err := s.store.ListMissions(ctx, ownerID, labID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		return []Mission{}, nil
+	}
+	return list, nil
+}
+
+// ListBriefings returns briefings for ownerID (unread first).
+func (s *Service) ListBriefings(ctx context.Context, ownerID string, filter BriefingFilter) ([]Briefing, error) {
+	if s.store == nil {
+		return nil, ErrUnavailable
+	}
+	if filter.Status != "" && !ValidBriefingStatus(filter.Status) {
+		return nil, fmt.Errorf("%w: status must be unread, read, or dismissed", ErrInvalid)
+	}
+	if filter.Limit <= 0 {
+		filter.Limit = defaultBriefingsLimit
+	}
+	if filter.Limit > maxBriefingsLimit {
+		filter.Limit = maxBriefingsLimit
+	}
+	list, err := s.store.ListBriefings(ctx, ownerID, filter)
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		return []Briefing{}, nil
+	}
+	return list, nil
+}
+
+// SetBriefingStatus marks an owned briefing as unread, read, or dismissed.
+func (s *Service) SetBriefingStatus(ctx context.Context, ownerID, briefingID, status string) (Briefing, error) {
+	if s.store == nil {
+		return Briefing{}, ErrUnavailable
+	}
+	status = strings.ToLower(strings.TrimSpace(status))
+	if !ValidBriefingStatus(status) {
+		return Briefing{}, fmt.Errorf("%w: status must be unread, read, or dismissed", ErrInvalid)
+	}
+	return s.store.SetBriefingStatus(ctx, ownerID, briefingID, status)
+}
+
+// ScanAndSaveBriefings runs the deterministic briefing scanner across all of
+// ownerID's topics and saves any new deduplicated briefings.
+func (s *Service) ScanAndSaveBriefings(ctx context.Context, ownerID string) ([]Briefing, error) {
+	if s.store == nil {
+		return nil, ErrUnavailable
+	}
+	snaps, err := s.store.ListTopicSnapshots(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	scanned := ScanBriefings(ownerID, snaps)
+	saved, err := s.store.SaveBriefings(ctx, scanned)
+	if err != nil {
+		return nil, err
+	}
+	if saved == nil {
+		return []Briefing{}, nil
+	}
+	return saved, nil
+}
+
+// Dispatch launches an asynchronous topic agent mission for labID.
+// Different topics run concurrently; a second mission on the same labID while
+// one is still active returns ErrMissionRunning.
+func (s *Service) Dispatch(ctx context.Context, ownerID, labID string, req DispatchRequest) (Mission, error) {
+	if s.store == nil {
+		return Mission{}, ErrUnavailable
+	}
+
+	instruction := strings.TrimSpace(req.Instruction)
+	if utf8.RuneCountInString(instruction) > maxInstructionRunes {
+		return Mission{}, fmt.Errorf("%w: instruction must be at most %d characters", ErrInvalid, maxInstructionRunes)
+	}
+
+	var overrideIntent *Intent
+	if strings.TrimSpace(req.IntentPreset) != "" || strings.TrimSpace(req.CustomIntent) != "" {
+		norm, err := NormalizeIntent(req.IntentPreset, req.CustomIntent)
+		if err != nil {
+			return Mission{}, err
+		}
+		overrideIntent = &norm
+	}
+
+	snap, err := s.store.TopicSnapshot(ctx, ownerID, labID)
+	if err != nil {
+		return Mission{}, err
+	}
+
+	intent := snap.Intent
+	if intent.Preset == "" {
+		intent = Intent{Preset: IntentDefault}
+	}
+	if overrideIntent != nil {
+		intent = *overrideIntent
+	}
+
+	resolvedAction, err := classifyAction(req.Action, instruction, intent)
+	if err != nil {
+		return Mission{}, err
+	}
+
+	now := time.Now().UTC()
+	missionID := newUUID()
+
+	s.mu.Lock()
+	if _, busy := s.running[labID]; busy {
+		s.mu.Unlock()
+		return Mission{}, ErrMissionRunning
+	}
+	s.running[labID] = missionID
+	s.mu.Unlock()
+
+	release := func() {
+		s.mu.Lock()
+		if s.running[labID] == missionID {
+			delete(s.running, labID)
+		}
+		s.mu.Unlock()
+	}
+
+	mission := Mission{
+		ID:           missionID,
+		OwnerID:      ownerID,
+		LabID:        labID,
+		IntentPreset: intent.Preset,
+		CustomIntent: intent.Custom,
+		Instruction:  instruction,
+		Status:       MissionRunning,
+		Steps: []MissionStep{
+			{
+				Name:   "plan",
+				Status: StepDone,
+				Detail: fmt.Sprintf("Selected action %q under intent %q", resolvedAction, intent.Preset),
+				At:     now,
+			},
+		},
+		StartedAt: now,
+	}
+
+	created, err := s.store.CreateMission(ctx, mission.clone())
+	if err != nil {
+		release()
+		return Mission{}, err
+	}
+	if created.ID != "" {
+		mission = created
+	}
+
+	ret := mission.clone()
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer release()
+		s.runMission(mission.clone(), snap, intent, resolvedAction, req.UseLLM)
+	}()
+
+	return ret, nil
+}
+
+func (s *Service) runMission(m Mission, initialSnap TopicSnapshot, intent Intent, action string, useLLM bool) {
+	ctx, cancel := context.WithTimeout(s.baseCtx, s.missionTimeout)
+	defer cancel()
+
+	recordStep := func(name, status, detail string) {
+		m.Steps = append(m.Steps, MissionStep{
+			Name:   name,
+			Status: status,
+			Detail: detail,
+			At:     time.Now().UTC(),
+		})
+		_ = s.store.UpdateMission(ctx, m.clone())
+	}
+
+	var actionErr error
+	var summaryParts []string
+
+	switch action {
+	case ActionResearch:
+		if s.research == nil {
+			recordStep("research", StepSkipped, "research trigger not configured")
+		} else {
+			detail, err := s.research.StartResearch(ctx, m.OwnerID, m.LabID, m.Instruction, intent)
+			if err != nil {
+				actionErr = err
+				recordStep("research", StepFailed, err.Error())
+			} else {
+				if detail == "" {
+					detail = "research sweep triggered"
+				}
+				recordStep("research", StepDone, detail)
+				summaryParts = append(summaryParts, detail)
+			}
+		}
+
+	case ActionCounterEvidence:
+		claim := pickCounterClaim(m.Instruction, initialSnap)
+		if s.counter == nil {
+			recordStep("counter_evidence", StepSkipped, "counter-evidence trigger not configured")
+		} else if claim == "" {
+			recordStep("counter_evidence", StepSkipped, "no claim available to stress-test")
+		} else {
+			detail, err := s.counter.RunCounterEvidence(ctx, m.OwnerID, m.LabID, claim, topicTitle(initialSnap))
+			if err != nil {
+				actionErr = err
+				recordStep("counter_evidence", StepFailed, err.Error())
+			} else {
+				if detail == "" {
+					detail = "counter-evidence check completed"
+				}
+				recordStep("counter_evidence", StepDone, detail)
+				summaryParts = append(summaryParts, detail)
+			}
+		}
+
+	case ActionScanBriefings:
+		briefings, err := s.ScanAndSaveBriefings(ctx, m.OwnerID)
+		if err != nil {
+			actionErr = err
+			recordStep("scan_briefings", StepFailed, err.Error())
+		} else {
+			detail := fmt.Sprintf("scanned briefings (%d emitted)", len(briefings))
+			recordStep("scan_briefings", StepDone, detail)
+			summaryParts = append(summaryParts, detail)
+		}
+
+	case ActionCurate:
+		recordStep("curate", StepDone, "preparing Living Encyclopedia compilation")
+	}
+
+	if actionErr != nil {
+		finished := time.Now().UTC()
+		m.Status = MissionFailed
+		m.Error = actionErr.Error()
+		m.Summary = fmt.Sprintf("Mission failed during %s: %s", action, actionErr.Error())
+		m.FinishedAt = &finished
+		_ = s.store.UpdateMission(ctx, m.clone())
+		return
+	}
+
+	// Reload snapshot so encyclopedia reflects any updates made during the mission.
+	latestSnap, err := s.store.TopicSnapshot(ctx, m.OwnerID, m.LabID)
+	if err != nil {
+		latestSnap = initialSnap
+	}
+
+	entry, err := s.compileAndSaveEntry(ctx, m.OwnerID, latestSnap, intent, useLLM)
+	if err != nil {
+		recordStep("refresh_encyclopedia", StepFailed, err.Error())
+		finished := time.Now().UTC()
+		m.Status = MissionFailed
+		m.Error = err.Error()
+		m.Summary = "Failed to refresh Living Encyclopedia entry: " + err.Error()
+		m.FinishedAt = &finished
+		_ = s.store.UpdateMission(ctx, m.clone())
+		return
+	}
+
+	entryDetail := fmt.Sprintf("Living Encyclopedia v%d updated (%s)", entry.Version, entry.UpdatedBy)
+	recordStep("refresh_encyclopedia", StepDone, entryDetail)
+	summaryParts = append(summaryParts, entryDetail)
+
+	_, err = s.store.SaveBriefings(ctx, []Briefing{{
+		ID:           newUUID(),
+		OwnerID:      m.OwnerID,
+		LabID:        m.LabID,
+		Kind:         BriefingEntryUpdated,
+		Severity:     SeverityInfo,
+		Title:        fmt.Sprintf("Living Encyclopedia updated for %s (v%d)", entry.Title, entry.Version),
+		Body:         entry.Summary,
+		ActionPrompt: fmt.Sprintf("Review the updated Living Encyclopedia entry for %s.", entry.Title),
+		Status:       BriefingUnread,
+		DedupeKey:    fmt.Sprintf("%s:%s:v%d", BriefingEntryUpdated, m.LabID, entry.Version),
+		CreatedAt:    time.Now().UTC(),
+	}})
+	if err != nil {
+		recordStep("emit_briefing", StepFailed, err.Error())
+	} else {
+		recordStep("emit_briefing", StepDone, "emitted entry_updated briefing")
+	}
+
+	finished := time.Now().UTC()
+	m.Status = MissionDone
+	m.Summary = strings.Join(summaryParts, "; ")
+	m.FinishedAt = &finished
+	_ = s.store.UpdateMission(ctx, m.clone())
+}
+
+func (s *Service) compileAndSaveEntry(ctx context.Context, ownerID string, snap TopicSnapshot, intent Intent, useLLM bool) (TopicEntry, error) {
+	var (
+		entry TopicEntry
+		err   error
+	)
+	if useLLM && s.chat != nil {
+		entry, err = SynthesizeEntry(ctx, s.chat, snap, intent)
+		if err != nil {
+			entry = CompileDeterministic(snap)
+		}
+	} else {
+		entry = CompileDeterministic(snap)
+	}
+
+	if snap.Entry != nil && snap.Entry.Version > 0 {
+		entry.Version = snap.Entry.Version + 1
+	} else {
+		entry.Version = 1
+	}
+
+	return s.store.UpsertEntry(ctx, ownerID, entry)
+}
+
+func classifyAction(action, instruction string, intent Intent) (string, error) {
+	a := strings.ToLower(strings.TrimSpace(action))
+	if a == "" {
+		a = ActionAuto
+	}
+
+	switch a {
+	case ActionCurate, ActionResearch, ActionCounterEvidence, ActionScanBriefings:
+		return a, nil
+	case ActionAuto:
+		lower := strings.ToLower(instruction)
+		switch {
+		case containsAny(lower, "counter", "contradict", "challenge", "disprove", "adversarial", "stress-test", "stress test", "conflict"):
+			return ActionCounterEvidence, nil
+		case containsAny(lower, "briefing", "scan", "alert", "monitor"):
+			return ActionScanBriefings, nil
+		case containsAny(lower, "research", "discover", "find ", "paper", "article", "frontier", "survey", "search"):
+			return ActionResearch, nil
+		case containsAny(lower, "curate", "encyclopedia", "entry", "compile", "synthesize", "summary", "refresh"):
+			return ActionCurate, nil
+		}
+
+		switch intent.Preset {
+		case IntentContrarian:
+			return ActionCounterEvidence, nil
+		case IntentFrontier, IntentSurvey, IntentPractical:
+			return ActionResearch, nil
+		default:
+			return ActionCurate, nil
+		}
+	default:
+		return "", fmt.Errorf("%w: unknown action %q", ErrInvalid, action)
+	}
+}
+
+func pickCounterClaim(instruction string, snap TopicSnapshot) string {
+	live := filterLiveFacts(snap.Facts)
+	for _, f := range live {
+		if len(f.Contested) > 0 {
+			return f.Claim
+		}
+	}
+	for _, f := range live {
+		if f.Agree <= 1 {
+			return f.Claim
+		}
+	}
+	if len(live) > 0 {
+		return live[0].Claim
+	}
+	return strings.TrimSpace(instruction)
+}
+
+func containsAny(haystack string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(haystack, n) {
+			return true
+		}
+	}
+	return false
+}

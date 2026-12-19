@@ -1,0 +1,806 @@
+package topicagent
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"web-crawler/internal/labs"
+	"web-crawler/internal/llm"
+)
+
+type memStore struct {
+	mu        sync.Mutex
+	snapshots map[string]TopicSnapshot // labID -> snapshot
+	entries   map[string]TopicEntry    // labID -> stored entry
+	missions  map[string][]Mission     // labID -> missions
+	briefings []Briefing
+	dedupe    map[string]struct{} // ownerID|dedupeKey
+}
+
+func newMemStore() *memStore {
+	return &memStore{
+		snapshots: make(map[string]TopicSnapshot),
+		entries:   make(map[string]TopicEntry),
+		missions:  make(map[string][]Mission),
+		dedupe:    make(map[string]struct{}),
+	}
+}
+
+func (m *memStore) putSnapshot(s TopicSnapshot) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.snapshots[s.LabID] = s
+}
+
+func (m *memStore) TopicSnapshot(_ context.Context, ownerID, labID string) (TopicSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.snapshots[labID]
+	if !ok || s.OwnerID != ownerID {
+		return TopicSnapshot{}, labs.ErrNotFound
+	}
+	if e, has := m.entries[labID]; has {
+		cp := e
+		s.Entry = &cp
+	}
+	return s, nil
+}
+
+func (m *memStore) ListTopicSnapshots(_ context.Context, ownerID string) ([]TopicSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []TopicSnapshot
+	for _, s := range m.snapshots {
+		if s.OwnerID != ownerID {
+			continue
+		}
+		if e, has := m.entries[s.LabID]; has {
+			cp := e
+			s.Entry = &cp
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func (m *memStore) GetEntry(_ context.Context, ownerID, labID string) (TopicEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.snapshots[labID]
+	if !ok || s.OwnerID != ownerID {
+		return TopicEntry{}, labs.ErrNotFound
+	}
+	e, ok := m.entries[labID]
+	if !ok {
+		return TopicEntry{}, ErrNotFound
+	}
+	return e, nil
+}
+
+func (m *memStore) UpsertEntry(_ context.Context, ownerID string, entry TopicEntry) (TopicEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.snapshots[entry.LabID]
+	if !ok || s.OwnerID != ownerID {
+		return TopicEntry{}, labs.ErrNotFound
+	}
+	if prev, exists := m.entries[entry.LabID]; exists {
+		entry.Version = prev.Version + 1
+	} else if entry.Version < 1 {
+		entry.Version = 1
+	}
+	entry.UpdatedAt = time.Now().UTC()
+	m.entries[entry.LabID] = entry
+	return entry, nil
+}
+
+func (m *memStore) SetIntent(_ context.Context, ownerID, labID string, intent Intent) (Intent, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.snapshots[labID]
+	if !ok || s.OwnerID != ownerID {
+		return Intent{}, labs.ErrNotFound
+	}
+	s.Intent = intent
+	m.snapshots[labID] = s
+	return intent, nil
+}
+
+func (m *memStore) CreateMission(_ context.Context, mission Mission) (Mission, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.snapshots[mission.LabID]
+	if !ok || s.OwnerID != mission.OwnerID {
+		return Mission{}, labs.ErrNotFound
+	}
+	cp := mission.clone()
+	m.missions[mission.LabID] = append([]Mission{cp}, m.missions[mission.LabID]...)
+	return cp.clone(), nil
+}
+
+func (m *memStore) UpdateMission(_ context.Context, mission Mission) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.missions[mission.LabID]
+	for i := range list {
+		if list[i].ID == mission.ID {
+			list[i] = mission.clone()
+			return nil
+		}
+	}
+	return ErrNotFound
+}
+
+func (m *memStore) ListMissions(_ context.Context, ownerID, labID string, limit int) ([]Mission, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.snapshots[labID]
+	if !ok || s.OwnerID != ownerID {
+		return nil, labs.ErrNotFound
+	}
+	list := m.missions[labID]
+	if limit > 0 && len(list) > limit {
+		list = list[:limit]
+	}
+	out := make([]Mission, len(list))
+	for i, item := range list {
+		out[i] = item.clone()
+	}
+	return out, nil
+}
+
+func (m *memStore) SaveBriefings(_ context.Context, briefings []Briefing) ([]Briefing, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var saved []Briefing
+	for _, b := range briefings {
+		if b.DedupeKey != "" {
+			key := b.OwnerID + "|" + b.DedupeKey
+			if _, exists := m.dedupe[key]; exists {
+				continue
+			}
+			m.dedupe[key] = struct{}{}
+		}
+		if b.ID == "" {
+			b.ID = newUUID()
+		}
+		m.briefings = append(m.briefings, b)
+		saved = append(saved, b)
+	}
+	return saved, nil
+}
+
+func (m *memStore) ListBriefings(_ context.Context, ownerID string, filter BriefingFilter) ([]Briefing, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Briefing
+	for _, b := range m.briefings {
+		if b.OwnerID != ownerID {
+			continue
+		}
+		if filter.Status != "" && b.Status != filter.Status {
+			continue
+		}
+		if filter.LabID != "" && b.LabID != filter.LabID {
+			continue
+		}
+		out = append(out, b)
+	}
+	slices.SortFunc(out, func(a, b Briefing) int {
+		aUnread := a.Status == BriefingUnread
+		bUnread := b.Status == BriefingUnread
+		if aUnread != bUnread {
+			if aUnread {
+				return -1
+			}
+			return 1
+		}
+		if b.CreatedAt.After(a.CreatedAt) {
+			return 1
+		}
+		if a.CreatedAt.After(b.CreatedAt) {
+			return -1
+		}
+		return 0
+	})
+	if filter.Limit > 0 && len(out) > filter.Limit {
+		out = out[:filter.Limit]
+	}
+	return out, nil
+}
+
+func (m *memStore) SetBriefingStatus(_ context.Context, ownerID, briefingID, status string) (Briefing, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.briefings {
+		if m.briefings[i].ID == briefingID && m.briefings[i].OwnerID == ownerID {
+			m.briefings[i].Status = status
+			return m.briefings[i], nil
+		}
+	}
+	return Briefing{}, ErrNotFound
+}
+
+type fakeChat struct {
+	mu     sync.Mutex
+	reply  string
+	err    error
+	model  string
+	gotLab string
+	gotScp string
+	gotReq llm.Request
+	called int
+}
+
+func (f *fakeChat) Stream(ctx context.Context, req llm.Request, _ func(string) error) (llm.Response, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.called++
+	f.gotReq = req
+	f.gotScp, f.gotLab = llm.UsageScopeFrom(ctx)
+	if f.err != nil {
+		return llm.Response{}, f.err
+	}
+	return llm.Response{Text: f.reply}, nil
+}
+
+func (f *fakeChat) Model() string {
+	if f.model == "" {
+		return "fake-small-model"
+	}
+	return f.model
+}
+
+type blockingResearch struct {
+	started chan string
+	release chan struct{}
+	err     error
+}
+
+func (b *blockingResearch) StartResearch(ctx context.Context, _, labID, _ string, _ Intent) (string, error) {
+	if b.started != nil {
+		b.started <- labID
+	}
+	if b.release != nil {
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if b.err != nil {
+		return "", b.err
+	}
+	return "queued research sweep for " + labID, nil
+}
+
+type fakeCounter struct {
+	mu      sync.Mutex
+	claims  []string
+	err     error
+	summary string
+}
+
+func (f *fakeCounter) RunCounterEvidence(_ context.Context, _, _, claim, _ string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.claims = append(f.claims, claim)
+	if f.err != nil {
+		return "", f.err
+	}
+	if f.summary != "" {
+		return f.summary, nil
+	}
+	return "checked counter-evidence for claim", nil
+}
+
+func TestIntentsCatalogNormalizeAndDirective(t *testing.T) {
+	catalog := IntentCatalog()
+	if len(catalog) != 6 {
+		t.Fatalf("catalog len = %d, want 6", len(catalog))
+	}
+
+	wantPresets := []IntentPreset{IntentDefault, IntentFrontier, IntentSurvey, IntentContrarian, IntentPractical, IntentCustom}
+	for i, want := range wantPresets {
+		if catalog[i].ID != want {
+			t.Errorf("catalog[%d].ID = %q, want %q", i, catalog[i].ID, want)
+		}
+		if catalog[i].Label == "" || catalog[i].Description == "" || catalog[i].Directive == "" {
+			t.Errorf("catalog[%d] missing metadata: %+v", i, catalog[i])
+		}
+	}
+
+	// Empty preset defaults to balanced.
+	got, err := NormalizeIntent("", "")
+	if err != nil || got.Preset != IntentDefault {
+		t.Fatalf("NormalizeIntent empty = (%+v, %v), want default", got, err)
+	}
+
+	// Custom text with empty preset upgrades to custom.
+	got, err = NormalizeIntent("", "Focus on memory safety proofs")
+	if err != nil || got.Preset != IntentCustom || got.Custom != "Focus on memory safety proofs" {
+		t.Fatalf("NormalizeIntent implicit custom = (%+v, %v)", got, err)
+	}
+	if dir := PromptDirective(got); !strings.Contains(dir, "memory safety proofs") {
+		t.Errorf("PromptDirective(custom) = %q", dir)
+	}
+
+	// Explicit custom without text fails.
+	if _, err := NormalizeIntent("custom", "   "); !errors.Is(err, ErrInvalid) {
+		t.Errorf("empty custom err = %v, want ErrInvalid", err)
+	}
+
+	// Unknown preset fails.
+	if _, err := NormalizeIntent("reckless", ""); !errors.Is(err, ErrInvalid) {
+		t.Errorf("unknown preset err = %v, want ErrInvalid", err)
+	}
+
+	// Excessively long custom text fails.
+	if _, err := NormalizeIntent("custom", strings.Repeat("a", maxCustomIntentRunes+1)); !errors.Is(err, ErrInvalid) {
+		t.Errorf("too long custom err = %v, want ErrInvalid", err)
+	}
+
+	// Known preset directive is crisp and non-empty.
+	got, err = NormalizeIntent("FRONTIER", "2026 benchmarks")
+	if err != nil || got.Preset != IntentFrontier {
+		t.Fatalf("NormalizeIntent frontier = (%+v, %v)", got, err)
+	}
+	if dir := PromptDirective(got); !strings.Contains(strings.ToLower(dir), "recent") || !strings.Contains(dir, "2026 benchmarks") {
+		t.Errorf("PromptDirective(frontier+custom) = %q", dir)
+	}
+}
+
+func TestBuildSuggestionsAlwaysContextualAndBounded(t *testing.T) {
+	// Empty topic still gets 4-6 suggestions.
+	empty := BuildSuggestions(TopicState{Title: "Quantum Error Correction"})
+	if len(empty) < 4 || len(empty) > 6 {
+		t.Fatalf("empty topic suggestions = %d, want 4..6", len(empty))
+	}
+
+	// Rich topic prioritizes conflict, fragile claim, unread frontier, stale entry, and bridge.
+	rich := BuildSuggestions(TopicState{
+		Title:             "KV Cache Quantization",
+		Intent:            Intent{Preset: IntentFrontier},
+		TotalClaims:       10,
+		ContestedCount:    2,
+		TopContestedClaim: "INT4 KV cache loses less than 0.2 perplexity on long contexts.",
+		SingleSourceCount: 7,
+		SingleSourceClaim: "FP8 KV cache cuts HBM bandwidth by 48%.",
+		SingleSourceRatio: 0.7,
+		UnreadFrontier:    3,
+		TopFrontierTitle:  "Sub-4-bit KV Compression in 2026",
+		TopFrontierYear:   2026,
+		EntryStale:        true,
+		RelatedTopics:     []string{"Speculative Decoding"},
+		PagesCount:        6,
+	})
+	if len(rich) < 4 || len(rich) > 6 {
+		t.Fatalf("rich topic suggestions = %d, want 4..6", len(rich))
+	}
+
+	kinds := make(map[string]bool)
+	for _, s := range rich {
+		if s.ID == "" || s.Label == "" || s.Prompt == "" || s.Reason == "" {
+			t.Errorf("incomplete suggestion: %+v", s)
+		}
+		kinds[s.Kind] = true
+	}
+	for _, wantKind := range []string{"conflict", "corroborate", "frontier", "encyclopedia"} {
+		if !kinds[wantKind] {
+			t.Errorf("expected suggestion kind %q in %+v", wantKind, rich)
+		}
+	}
+}
+
+func TestCompileDeterministicEncyclopedia(t *testing.T) {
+	snap := TopicSnapshot{
+		LabID:   "lab-1",
+		OwnerID: "owner-1",
+		Name:    "FlashAttention",
+		Topic:   "IO-aware exact attention algorithms",
+		PageURLs: []string{
+			"https://arxiv.org/abs/2205.14135",
+			"https://arxiv.org/abs/2307.08691",
+		},
+		Facts: []FactSnapshot{
+			{
+				ID:    "f-single",
+				Claim: "FlashAttention-1 reduces HBM reads by tiling Q, K, V in SRAM.",
+				About: "Memory IO",
+				Quote: "tiling prevents materializing the large N by N attention matrix in HBM",
+				URL:   "https://arxiv.org/abs/2205.14135",
+				Title: "FlashAttention Paper",
+				Agree: 1,
+			},
+			{
+				ID:            "f-corroborated",
+				Claim:         "FlashAttention-2 reaches roughly 2x speedup over FlashAttention-1 via better warp partitioning.",
+				About:         "Memory IO",
+				Quote:         "achieves roughly 2x speedup over FlashAttention through improved work partitioning",
+				URL:           "https://arxiv.org/abs/2307.08691",
+				Title:         "FlashAttention-2 Paper",
+				Agree:         3,
+				CrossLanguage: true,
+				Languages:     []string{"en", "zh"},
+			},
+			{
+				ID:        "f-conflict-a",
+				Claim:     "FP8 attention maintains zero accuracy drop across all sequence lengths.",
+				About:     "Precision",
+				Quote:     "maintains zero accuracy drop across all sequence lengths",
+				URL:       "https://arxiv.org/abs/2407.08608",
+				Title:     "FlashAttention-3",
+				Agree:     1,
+				Contested: []string{"f-conflict-b"},
+			},
+			{
+				ID:        "f-conflict-b",
+				Claim:     "FP8 attention degrades perplexity beyond 64k tokens without blockwise scaling.",
+				About:     "Precision",
+				Quote:     "degrades perplexity beyond 64k tokens without blockwise scaling",
+				URL:       "https://blog.example/fp8-audit",
+				Title:     "FP8 Audit",
+				Agree:     2,
+				Contested: []string{"f-conflict-a"},
+			},
+			{
+				ID:    "f-stale",
+				Claim: "Stale claim must be omitted.",
+				About: "Memory IO",
+				URL:   "https://stale.example/old",
+				Stale: true,
+			},
+		},
+		Works: []WorkSnapshot{
+			{ID: "w-old", URL: "https://arxiv.org/abs/2205.14135", Title: "FlashAttention-1", Year: 2022, CitedBy: 3000, Verdict: "keep", Read: true},
+			{ID: "w-new", URL: "https://arxiv.org/abs/2601.00001", Title: "FlashAttention-4 Preview", Year: 2026, CitedBy: 45, Verdict: "keep", Read: false, Site: "arxiv.org"},
+			{ID: "w-drop", URL: "https://spam.example/drop", Title: "Dropped Work", Year: 2026, Verdict: "drop", Read: false},
+		},
+		Siblings: []SiblingTopic{
+			{LabID: "lab-2", Name: "KV Cache Quantization", SharedURLs: []string{"https://arxiv.org/abs/2307.08691"}},
+			{LabID: "lab-3", Name: "Unrelated Topic"},
+		},
+	}
+
+	entry := CompileDeterministic(snap)
+
+	if entry.UpdatedBy != "deterministic" {
+		t.Errorf("UpdatedBy = %q, want deterministic", entry.UpdatedBy)
+	}
+	if strings.Contains(entry.BodyMarkdown, "Stale claim must be omitted") {
+		t.Error("stale fact leaked into markdown")
+	}
+	if strings.Contains(entry.BodyMarkdown, "Dropped Work") {
+		t.Error("dropped work leaked into markdown")
+	}
+
+	// Quote-anchored #:~:text= link must be present.
+	if !strings.Contains(entry.BodyMarkdown, "#:~:text=") {
+		t.Errorf("expected quote-anchored #:~:text= link in body:\n%s", entry.BodyMarkdown)
+	}
+
+	// Cross-language corroborated claim must sort before single-source claim in the same subject.
+	idxCorrob := strings.Index(entry.BodyMarkdown, "FlashAttention-2 reaches roughly 2x speedup")
+	idxSingle := strings.Index(entry.BodyMarkdown, "FlashAttention-1 reduces HBM reads")
+	if idxCorrob < 0 || idxSingle < 0 || idxCorrob > idxSingle {
+		t.Errorf("expected cross-language corroborated claim before single-source claim: corrob=%d single=%d", idxCorrob, idxSingle)
+	}
+
+	// Frontier sorted by year desc, dropped excluded.
+	if len(entry.Frontier) != 2 || entry.Frontier[0].Title != "FlashAttention-4 Preview" {
+		t.Errorf("unexpected frontier ordering: %+v", entry.Frontier)
+	}
+
+	// Conflict pair deduplicated to 1 entry.
+	if len(entry.Conflicts) != 1 {
+		t.Fatalf("conflicts len = %d, want 1: %+v", len(entry.Conflicts), entry.Conflicts)
+	}
+	if !strings.Contains(entry.BodyMarkdown, "## Where Sources Disagree") {
+		t.Error("missing conflicts section in markdown")
+	}
+
+	// Cross-topic wikilink present for sibling with overlap, omitted for unrelated.
+	if !slices.Equal(entry.Wikilinks, []string{"KV Cache Quantization"}) {
+		t.Errorf("wikilinks = %v, want [KV Cache Quantization]", entry.Wikilinks)
+	}
+	if !strings.Contains(entry.BodyMarkdown, "[[KV Cache Quantization]]") {
+		t.Error("missing Obsidian wikilink in markdown")
+	}
+}
+
+func TestSynthesizeEntryWithLLMAndFallback(t *testing.T) {
+	snap := TopicSnapshot{
+		LabID: "lab-llm",
+		Name:  "Speculative Decoding",
+		Facts: []FactSnapshot{
+			{
+				ID:    "f1",
+				Claim: "Draft-and-verify decoding preserves exact target distribution.",
+				About: "Correctness",
+				Quote: "rejection sampling preserves the exact target model distribution",
+				URL:   "https://arxiv.org/abs/2211.17192",
+				Title: "Fast Inference from Transformers",
+				Agree: 2,
+			},
+		},
+		Siblings: []SiblingTopic{
+			{LabID: "lab-other", Name: "KV Cache Quantization", SharedSubjects: []string{"inference"}},
+		},
+	}
+
+	// 1. Successful LLM polish preserves citations, tags usage scope, and appends wikilinks/sources.
+	chat := &fakeChat{
+		model: "qwen2.5-7b",
+		reply: `{"summary":"Speculative decoding accelerates autoregressive inference while preserving exact output distributions [1].","body_markdown":"## Overview\n\nSpeculative decoding pairs a small draft model with target verification [1]."}`,
+	}
+	entry, err := SynthesizeEntry(context.Background(), chat, snap, Intent{Preset: IntentPractical})
+	if err != nil {
+		t.Fatalf("SynthesizeEntry error: %v", err)
+	}
+	if chat.called != 1 {
+		t.Fatalf("chat called %d times, want 1", chat.called)
+	}
+	if chat.gotLab != "lab-llm" {
+		t.Errorf("usage scope labID = %q, want lab-llm", chat.gotLab)
+	}
+	if !strings.HasPrefix(entry.UpdatedBy, "llm:") {
+		t.Errorf("UpdatedBy = %q, want llm:*", entry.UpdatedBy)
+	}
+	if !strings.Contains(entry.BodyMarkdown, "[1]") || !strings.Contains(entry.BodyMarkdown, "[[KV Cache Quantization]]") {
+		t.Errorf("synthesized markdown missing citation or wikilink:\n%s", entry.BodyMarkdown)
+	}
+
+	// 2. Model failure falls back cleanly to deterministic compiler.
+	failing := &fakeChat{err: errors.New("provider 503")}
+	fallback, err := SynthesizeEntry(context.Background(), failing, snap, Intent{Preset: IntentDefault})
+	if err != nil {
+		t.Fatalf("SynthesizeEntry fallback error: %v", err)
+	}
+	if fallback.UpdatedBy != "deterministic" {
+		t.Errorf("fallback UpdatedBy = %q, want deterministic", fallback.UpdatedBy)
+	}
+	if !strings.Contains(fallback.BodyMarkdown, "#:~:text=") {
+		t.Errorf("fallback should preserve deterministic quote-anchored links")
+	}
+}
+
+func TestScanBriefingsAndDeduplication(t *testing.T) {
+	owner := "owner-1"
+	nowYear := time.Now().UTC().Year()
+
+	topics := []TopicSnapshot{
+		{
+			LabID:    "lab-a",
+			OwnerID:  owner,
+			Name:     "Topic A",
+			PageURLs: []string{"https://shared.example/paper"},
+			Facts: []FactSnapshot{
+				{ID: "a1", Claim: "Claim 1", About: "Latency", URL: "https://a.example/1", Agree: 1, Contested: []string{"a2"}},
+				{ID: "a2", Claim: "Claim 2 opposes Claim 1", About: "Latency", URL: "https://a.example/2", Agree: 1, Contested: []string{"a1"}},
+				{ID: "a3", Claim: "Claim 3", About: "Throughput", URL: "https://a.example/3", Agree: 1},
+				{ID: "a4", Claim: "Claim 4", About: "Memory", URL: "https://a.example/4", Agree: 1},
+			},
+			Works: []WorkSnapshot{
+				{ID: "w1", Title: "Fresh 2026 Result", URL: "https://arxiv.org/abs/2601.12345", Year: nowYear, Verdict: "keep", Read: false},
+			},
+		},
+		{
+			LabID:    "lab-b",
+			OwnerID:  owner,
+			Name:     "Topic B",
+			PageURLs: []string{"https://shared.example/paper"},
+			Facts: []FactSnapshot{
+				{ID: "b1", Claim: "Corroborated B", About: "Latency", URL: "https://b.example/1", Agree: 3},
+			},
+		},
+	}
+
+	briefings := ScanBriefings(owner, topics)
+	byKind := make(map[string]Briefing)
+	for _, b := range briefings {
+		byKind[b.Kind] = b
+	}
+
+	if b, ok := byKind[BriefingConflictFound]; !ok || b.Severity != SeverityHigh || b.ActionPrompt == "" {
+		t.Errorf("expected high-severity conflict_found briefing, got %+v", byKind[BriefingConflictFound])
+	}
+	if b, ok := byKind[BriefingFragileClaim]; !ok || b.Severity != SeverityMedium {
+		t.Errorf("expected medium-severity fragile_claim briefing, got %+v", byKind[BriefingFragileClaim])
+	}
+	if b, ok := byKind[BriefingFrontierUpdate]; !ok || b.Severity != SeverityInfo {
+		t.Errorf("expected info frontier_update briefing, got %+v", byKind[BriefingFrontierUpdate])
+	}
+	if b, ok := byKind[BriefingCrossTopicBridge]; !ok || !strings.Contains(b.Title, "[[Topic A]] ↔ [[Topic B]]") {
+		t.Errorf("expected cross_topic_bridge briefing with [[Topic A]] ↔ [[Topic B]], got %+v", byKind[BriefingCrossTopicBridge])
+	}
+
+	// Deduplication via store: running ScanAndSaveBriefings twice inserts 0 duplicates on the second run.
+	store := newMemStore()
+	store.putSnapshot(topics[0])
+	store.putSnapshot(topics[1])
+	svc := NewService(store)
+
+	first, err := svc.ScanAndSaveBriefings(context.Background(), owner)
+	if err != nil {
+		t.Fatalf("first scan error: %v", err)
+	}
+	if len(first) != 4 {
+		t.Fatalf("first scan saved %d briefings, want 4", len(first))
+	}
+
+	second, err := svc.ScanAndSaveBriefings(context.Background(), owner)
+	if err != nil {
+		t.Fatalf("second scan error: %v", err)
+	}
+	if len(second) != 0 {
+		t.Fatalf("second scan saved %d duplicates, want 0", len(second))
+	}
+
+	// Mark one read and ensure unread briefings still list first.
+	updated, err := svc.SetBriefingStatus(context.Background(), owner, first[0].ID, BriefingRead)
+	if err != nil || updated.Status != BriefingRead {
+		t.Fatalf("SetBriefingStatus = (%+v, %v)", updated, err)
+	}
+	listed, err := svc.ListBriefings(context.Background(), owner, BriefingFilter{})
+	if err != nil || len(listed) != 4 {
+		t.Fatalf("ListBriefings = (%d, %v)", len(listed), err)
+	}
+	if listed[0].Status != BriefingUnread || listed[len(listed)-1].Status != BriefingRead {
+		t.Errorf("expected unread briefings sorted before read briefings: first=%q last=%q", listed[0].Status, listed[len(listed)-1].Status)
+	}
+}
+
+func TestParallelMissionsAndPerTopicLock(t *testing.T) {
+	store := newMemStore()
+	owner := "owner-1"
+	store.putSnapshot(TopicSnapshot{
+		LabID:   "lab-1",
+		OwnerID: owner,
+		Name:    "Topic One",
+		Facts:   []FactSnapshot{{ID: "f1", Claim: "Fact 1", URL: "https://one.dev/1", Agree: 1}},
+	})
+	store.putSnapshot(TopicSnapshot{
+		LabID:   "lab-2",
+		OwnerID: owner,
+		Name:    "Topic Two",
+		Facts:   []FactSnapshot{{ID: "f2", Claim: "Fact 2", URL: "https://two.dev/1", Agree: 2}},
+	})
+
+	research := &blockingResearch{
+		started: make(chan string, 4),
+		release: make(chan struct{}),
+	}
+	svc := NewService(store, WithResearch(research), WithMissionTimeout(5*time.Second))
+
+	// Dispatch two different topics concurrently.
+	m1, err := svc.Dispatch(context.Background(), owner, "lab-1", DispatchRequest{
+		Action:      ActionResearch,
+		Instruction: "Find newest papers on Topic One",
+	})
+	if err != nil || m1.Status != MissionRunning {
+		t.Fatalf("dispatch lab-1 = (%+v, %v)", m1, err)
+	}
+
+	m2, err := svc.Dispatch(context.Background(), owner, "lab-2", DispatchRequest{
+		Action:      ActionResearch,
+		Instruction: "Find newest papers on Topic Two",
+	})
+	if err != nil || m2.Status != MissionRunning {
+		t.Fatalf("dispatch lab-2 = (%+v, %v)", m2, err)
+	}
+
+	// Prove both missions are running simultaneously (both reach research.StartResearch before release).
+	gotStarted := map[string]bool{}
+	for range 2 {
+		select {
+		case labID := <-research.started:
+			gotStarted[labID] = true
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for parallel missions to start; started=%v", gotStarted)
+		}
+	}
+	if !gotStarted["lab-1"] || !gotStarted["lab-2"] {
+		t.Fatalf("expected both topics running concurrently, got %v", gotStarted)
+	}
+
+	// Duplicate mission on the SAME topic must be rejected with ErrMissionRunning.
+	if _, err := svc.Dispatch(context.Background(), owner, "lab-1", DispatchRequest{Action: ActionCurate}); !errors.Is(err, ErrMissionRunning) {
+		t.Fatalf("duplicate dispatch on lab-1 err = %v, want ErrMissionRunning", err)
+	}
+
+	// Release both and wait for clean completion.
+	close(research.release)
+	svc.Wait()
+
+	// Both missions should be done, have refreshed Living Encyclopedia entries, and emitted entry_updated briefings.
+	for _, labID := range []string{"lab-1", "lab-2"} {
+		missions, err := svc.ListMissions(context.Background(), owner, labID, 10)
+		if err != nil || len(missions) != 1 {
+			t.Fatalf("missions for %s = (%+v, %v)", labID, missions, err)
+		}
+		if missions[0].Status != MissionDone || missions[0].FinishedAt == nil {
+			t.Errorf("mission %s status=%q finished=%v err=%q", labID, missions[0].Status, missions[0].FinishedAt, missions[0].Error)
+		}
+		if len(missions[0].Steps) < 4 {
+			t.Errorf("mission %s steps=%+v, want >= 4 steps", labID, missions[0].Steps)
+		}
+
+		entry, err := svc.GetEntry(context.Background(), owner, labID)
+		if err != nil || entry.Version != 1 {
+			t.Errorf("persisted entry for %s = (%+v, %v)", labID, entry, err)
+		}
+	}
+
+	briefings, err := svc.ListBriefings(context.Background(), owner, BriefingFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatedCount := 0
+	for _, b := range briefings {
+		if b.Kind == BriefingEntryUpdated {
+			updatedCount++
+		}
+	}
+	if updatedCount != 2 {
+		t.Errorf("entry_updated briefings = %d, want 2", updatedCount)
+	}
+
+	// After completion, a new mission on lab-1 succeeds and bumps encyclopedia version to v2.
+	m3, err := svc.Dispatch(context.Background(), owner, "lab-1", DispatchRequest{Action: ActionCurate})
+	if err != nil {
+		t.Fatalf("follow-up dispatch lab-1 err = %v", err)
+	}
+	svc.Wait()
+	if m3.ID == "" {
+		t.Error("expected non-empty mission ID")
+	}
+	entry, err := svc.GetEntry(context.Background(), owner, "lab-1")
+	if err != nil || entry.Version != 2 {
+		t.Errorf("entry version after second mission = (%d, %v), want 2", entry.Version, err)
+	}
+}
+
+func TestGetEntryOnTheFlyAndCounterAction(t *testing.T) {
+	store := newMemStore()
+	owner := "owner-1"
+	store.putSnapshot(TopicSnapshot{
+		LabID:   "lab-x",
+		OwnerID: owner,
+		Name:    "Zero-Copy Parsing",
+		Facts: []FactSnapshot{
+			{ID: "fx1", Claim: "SIMD JSON parsing exceeds 3 GB/s.", Quote: "exceeds 3 GB/s on modern CPUs", URL: "https://simd.dev/1", Agree: 1},
+		},
+	})
+
+	counter := &fakeCounter{summary: "found 1 challenging benchmark"}
+	svc := NewService(store, WithCounter(counter))
+
+	// GetEntry before any mission or refresh compiles deterministically on the fly (0 LLM calls).
+	entry, err := svc.GetEntry(context.Background(), owner, "lab-x")
+	if err != nil {
+		t.Fatalf("GetEntry on the fly error: %v", err)
+	}
+	if entry.UpdatedBy != "deterministic" || !strings.Contains(entry.BodyMarkdown, "SIMD JSON parsing") {
+		t.Errorf("unexpected on-the-fly entry: %+v", entry)
+	}
+
+	// Natural-language instruction classifies to counter_evidence automatically.
+	_, err = svc.Dispatch(context.Background(), owner, "lab-x", DispatchRequest{
+		Instruction: "Run an adversarial counter-evidence check on our parser speed claims",
+	})
+	if err != nil {
+		t.Fatalf("dispatch auto counter err: %v", err)
+	}
+	svc.Wait()
+
+	counter.mu.Lock()
+	gotClaims := slices.Clone(counter.claims)
+	counter.mu.Unlock()
+	if len(gotClaims) != 1 || gotClaims[0] != "SIMD JSON parsing exceeds 3 GB/s." {
+		t.Errorf("counter-evidence received claims = %v", gotClaims)
+	}
+}
