@@ -178,20 +178,22 @@ func TestMCPToolsAreListedWithHints(t *testing.T) {
 
 		if tool.Annotations != nil && tool.Annotations.ReadOnlyHint && !slices.Contains([]string{"search", "list_labs", "get_lab", "draft_report", "read_report", "read_map", "find_facts",
 			"list_history", "read_history", "report_proposals", "evidence_graph", "list_hypotheses", "list_matrices", "read_matrix",
-			"lab_health", "claim_provenance", "compare_answer", "decompose_question"}, tool.Name) {
+			"lab_health", "claim_provenance", "compare_answer", "decompose_question",
+			"brain_ask", "brain_scope_preview", "atlas_graph"}, tool.Name) {
 			t.Errorf("%s claims to change nothing", tool.Name)
 		}
 	}
 
-	want := []string{"add_sources", "ask", "build_matrix", "claim_provenance", "compare_answer", "create_hypothesis", "create_lab", "decompose_question",
-		"draft_report", "evaluate_hypothesis", "evidence_graph", "find_counter_evidence", "find_facts", "get_lab", "lab_health", "lab_protocol",
-		"list_history", "list_hypotheses", "list_labs", "list_matrices", "read_history", "read_map", "read_matrix", "read_report",
-		"report_proposals", "research", "save_answer", "search", "set_lab_watch", "set_work", "usage_stats", "write_report"}
+	want := []string{"add_sources", "ask", "atlas_graph", "brain_ask", "brain_scope_preview", "build_matrix", "claim_provenance", "compare_answer",
+		"create_hypothesis", "create_lab", "decompose_question", "draft_report", "evaluate_hypothesis", "evidence_graph", "find_counter_evidence",
+		"find_facts", "get_lab", "lab_health", "lab_protocol", "list_briefings", "list_history", "list_hypotheses", "list_labs", "list_matrices",
+		"read_history", "read_map", "read_matrix", "read_report", "report_proposals", "research", "save_answer", "search", "set_lab_watch",
+		"set_work", "topic_agent_dispatch", "topic_entry", "usage_stats", "write_report"}
 	if slices.Sort(names); !slices.Equal(names, want) {
 		t.Errorf("tools %v", names)
 	}
-	if len(names) != 32 {
-		t.Errorf("expected 32 MCP tools, got %d", len(names))
+	if len(names) != 38 {
+		t.Errorf("expected 38 MCP tools, got %d", len(names))
 	}
 }
 

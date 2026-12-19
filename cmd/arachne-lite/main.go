@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,6 +17,8 @@ import (
 	"web-crawler/internal/answer"
 	"web-crawler/internal/app"
 	"web-crawler/internal/artifacts"
+	"web-crawler/internal/atlas"
+	"web-crawler/internal/brain"
 	"web-crawler/internal/copies"
 	"web-crawler/internal/diagnostics"
 	"web-crawler/internal/endpoints"
@@ -34,6 +37,7 @@ import (
 	"web-crawler/internal/review"
 	"web-crawler/internal/runs"
 	"web-crawler/internal/searchapi"
+	"web-crawler/internal/topicagent"
 	"web-crawler/internal/turns"
 	"web-crawler/internal/uploads"
 	"web-crawler/internal/weblookup"
@@ -285,8 +289,9 @@ func main() {
 		scholar = client
 	}
 
+	var webLookupSvc *weblookup.Service
 	if web != nil {
-		webLookupSvc := weblookup.New(web, lookRuns, weblookup.NewPostgresPages(db), chat, weblookup.Config{
+		webLookupSvc = weblookup.New(web, lookRuns, weblookup.NewPostgresPages(db), chat, weblookup.Config{
 			Engines:      cfg.WebSearch.DefaultEngines,
 			Results:      cfg.WebLookup.Results,
 			Read:         cfg.WebLookup.Read,
@@ -350,6 +355,25 @@ func main() {
 		services.Turns = serverTurns{gate: gate, router: router}
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	services.Brain = brain.NewService(brain.NewPostgresStore(db))
+	services.Atlas = atlas.NewService(atlas.NewPostgresStore(db))
+
+	topicOpts := []topicagent.Option{topicagent.WithBaseContext(ctx)}
+	if serverChat != nil {
+		topicOpts = append(topicOpts, topicagent.WithChat(serverChat))
+	}
+	if cfg.Research.Enabled {
+		topicOpts = append(topicOpts, topicagent.WithResearch(topicResearchAdapter{service: researchService}))
+	}
+	if webLookupSvc != nil {
+		topicOpts = append(topicOpts, topicagent.WithCounter(topicCounterAdapter{service: webLookupSvc}))
+	}
+	topicAgentService := topicagent.NewService(topicagent.NewPostgresStore(db), topicOpts...)
+	services.TopicAgent = topicAgentService
+
 	handler := searchapi.NewHandler(logger, services, searchapi.Config{
 		ServerModel:      serverModel,
 		WebLookupTimeout: cfg.WebLookup.Timeout.Std(),
@@ -367,9 +391,6 @@ func main() {
 		Handler:           otelhttp.NewHandler(handler, "search"),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	if err := crawlerApp.StartApp(ctx); err != nil {
 		logger.Fatalf("Failed to start crawler: %v", err)
@@ -437,6 +458,17 @@ func main() {
 		logger.Warnw("Research did not stop in time", "error", err)
 	}
 
+	topicDone := make(chan struct{})
+	go func() {
+		defer close(topicDone)
+		topicAgentService.Wait()
+	}()
+	select {
+	case <-topicDone:
+	case <-shutdownCtx.Done():
+		logger.Warn("Topic agent missions did not stop in time")
+	}
+
 	bgWG.Wait()
 	announcer.Close()
 
@@ -458,4 +490,45 @@ func (t serverTurns) Hold(ctx context.Context) (release func()) {
 	}
 
 	return t.gate.Hold()
+}
+
+type topicResearchAdapter struct {
+	service *research.Service
+}
+
+func (a topicResearchAdapter) StartResearch(ctx context.Context, ownerID, labID, instruction string, intent topicagent.Intent) (string, error) {
+	request := strings.TrimSpace(instruction)
+	if request == "" {
+		request = topicagent.PromptDirective(intent)
+	}
+
+	run, err := a.service.Start(ctx, ownerID, labID, research.Ask{Request: request})
+	if err != nil {
+		return "", err
+	}
+
+	return fmt.Sprintf("research run %s (%s)", run.ID, run.Status), nil
+}
+
+type topicCounterAdapter struct {
+	service *weblookup.Service
+}
+
+func (a topicCounterAdapter) RunCounterEvidence(ctx context.Context, ownerID, _, claim, contextText string) (string, error) {
+	res, err := a.service.FindCounter(ctx, ownerID, weblookup.CounterRequest{
+		Claim:   claim,
+		Context: contextText,
+	})
+	if err != nil {
+		return "", err
+	}
+
+	challenges := 0
+	for _, f := range res.Findings {
+		if f.Stance == weblookup.StanceChallenges {
+			challenges++
+		}
+	}
+
+	return fmt.Sprintf("counter-evidence found %d findings (%d challenging)", len(res.Findings), challenges), nil
 }
