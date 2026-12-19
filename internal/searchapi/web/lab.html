@@ -103,12 +103,20 @@
       <button type="button" class="tab" role="tab" data-main-tab="hypotheses" data-tab="hypotheses" id="tabHypotheses" aria-selected="false">Hypotheses <span class="count" id="countHypotheses"></span></button>
       <button type="button" class="tab" role="tab" data-main-tab="matrices" data-tab="matrices" id="tabMatrices" aria-selected="false">Matrices <span class="count" id="countMatrices"></span></button>
       <button type="button" class="tab" role="tab" data-main-tab="artifacts" data-tab="artifacts" aria-selected="false">Reports <span class="count" id="countArtifacts"></span></button>
+      <button type="button" class="tab" role="tab" data-main-tab="audit" data-tab="audit" id="tabAudit" aria-selected="false">Audit <span class="count" id="countAudit"></span></button>
     </nav>
   </div>
 
   <section class="panel" id="overview" role="tabpanel">
     <div class="lab-ask-card">
-      <p class="lab-ask-label"><span aria-hidden="true">✦</span> Ask this lab</p>
+      <div class="lab-ask-head">
+        <p class="lab-ask-label"><span aria-hidden="true">✦</span> Ask this lab</p>
+        <div class="segmented small" id="labAskMode" role="group" aria-label="Ask mode">
+          <button type="button" class="seg" data-ask-mode="answer" aria-pressed="true">Answer</button>
+          <button type="button" class="seg" data-ask-mode="compare" aria-pressed="false" title="Side-by-side Raw RAG baseline vs Arachne Harness">Compare</button>
+          <button type="button" class="seg" data-ask-mode="decompose" aria-pressed="false" title="Multi-hop question decomposition with per-hop verification">Decompose</button>
+        </div>
+      </div>
       <form id="labAskForm" class="composer compact" role="search">
         <div class="composer-input-row">
           <input id="labAskInput" type="search" placeholder="Ask a question grounded in this lab's facts and sources…" autocomplete="off" required aria-label="Ask this lab">
@@ -116,6 +124,7 @@
         </div>
       </form>
       <div id="labAnswerHost"></div>
+      <div id="labHarnessHost" class="harness-host" hidden></div>
       <div class="lab-recent" id="labRecent" hidden>
         <div class="lab-recent-head">
           <span class="sidebar-section-title">Recent questions</span>
@@ -355,6 +364,112 @@
     <ul class="artifact-list" id="artifactRows"></ul>
   </section>
 
+  <section class="panel" id="audit" role="tabpanel" hidden>
+    <div class="panel-bar audit-top-bar">
+      <div>
+        <p class="eyebrow">Research harness · reproducibility &amp; diagnostics</p>
+        <p class="note" id="auditMetaNote" aria-live="polite">Systematic protocol, PRISMA screening funnel, information-theoretic corpus health, and load-bearing source fragility.</p>
+      </div>
+      <div class="buttons">
+        <button type="button" class="action small" id="auditRefresh">↻ Refresh</button>
+        <a class="action primary small" id="auditBundleTop" href="#" download="">↓ Audit Bundle (.zip)</a>
+      </div>
+    </div>
+
+    <div class="audit-stack">
+      <details class="audit-card audit-protocol" id="protocolCard" open>
+        <summary class="audit-card-summary">
+          <span class="audit-card-title">A · Systematic Research Protocol</span>
+          <span class="audit-summary-right">
+            <span class="tag" id="protoStatusTag">not set</span>
+            <span class="audit-chevron" aria-hidden="true">▾</span>
+          </span>
+        </summary>
+        <div class="audit-card-body">
+          <p class="note">Defines inclusion/exclusion rules, time range, languages, and source types used by research screening and exported in the audit bundle.</p>
+          <form id="protocolForm" class="settings-form audit-proto-form">
+            <div class="field">
+              <label for="protoQuestion">Research question</label>
+              <textarea id="protoQuestion" maxlength="1000" rows="2" placeholder="What specific question is this systematic review answering?"></textarea>
+            </div>
+            <div class="audit-proto-cols-2">
+              <div class="field">
+                <label for="protoInclusion">Inclusion criteria (one per line)</label>
+                <textarea id="protoInclusion" rows="4" placeholder="Peer-reviewed benchmarks or empirical measurements&#10;Primary documentation with reproducible metrics"></textarea>
+              </div>
+              <div class="field">
+                <label for="protoExclusion">Exclusion criteria (one per line)</label>
+                <textarea id="protoExclusion" rows="4" placeholder="Marketing posts without quantitative results&#10;Secondary summaries repeating earlier reports"></textarea>
+              </div>
+            </div>
+            <div class="audit-proto-cols-4">
+              <div class="field">
+                <label for="protoMinYear">Min year</label>
+                <input id="protoMinYear" type="number" min="1900" max="2100" inputmode="numeric" placeholder="e.g. 2020">
+              </div>
+              <div class="field">
+                <label for="protoMaxYear">Max year</label>
+                <input id="protoMaxYear" type="number" min="1900" max="2100" inputmode="numeric" placeholder="e.g. 2026">
+              </div>
+              <div class="field">
+                <label for="protoLanguages">Languages (comma-separated)</label>
+                <input id="protoLanguages" type="text" placeholder="en, ru" autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="protoSourceTypes">Source types (comma-separated)</label>
+                <input id="protoSourceTypes" type="text" placeholder="paper, benchmark, docs" autocomplete="off">
+              </div>
+            </div>
+            <div class="field">
+              <label for="protoNotes">Protocol notes</label>
+              <textarea id="protoNotes" maxlength="4000" rows="2" placeholder="Additional screening boundaries, search strategy notes, or caveats…"></textarea>
+            </div>
+            <div class="buttons">
+              <button class="action primary" id="protoSave">Save protocol</button>
+              <span class="note" id="protoNote" aria-live="polite"></span>
+            </div>
+          </form>
+        </div>
+      </details>
+
+      <div class="audit-card" id="prismaCard">
+        <div class="audit-card-head">
+          <div>
+            <h2>B · PRISMA Screening Funnel</h2>
+            <p class="note">Deterministic flow from discovery channels through screening, retrieval, and fact-ledger digestion.</p>
+          </div>
+          <a class="action small primary" id="prismaBundleLink" href="#" download="">↓ Audit Bundle (.zip)</a>
+        </div>
+        <div id="prismaBody" class="audit-card-body"></div>
+      </div>
+
+      <div class="audit-card" id="healthCard">
+        <div class="audit-card-head">
+          <div>
+            <h2>C · Corpus Health &amp; Entropy Scorecard</h2>
+            <p class="note">Information-theoretic domain &amp; language diversity, copy-inflation ratio, temporal recency, and review-gate audit.</p>
+          </div>
+          <div class="chips" id="healthHeaderChips"></div>
+        </div>
+        <div class="audit-card-body">
+          <div id="healthWarnings" class="audit-warnings"></div>
+          <div id="healthBody" class="audit-metric-grid"></div>
+        </div>
+      </div>
+
+      <div class="audit-card" id="fragilityCard">
+        <div class="audit-card-head">
+          <div>
+            <h2>D · Load-Bearing Source Fragility (Blast Radius)</h2>
+            <p class="note">Single-point-of-failure sources whose retraction or drift would collapse sole-backed claims, hypotheses, or reports.</p>
+          </div>
+          <div class="chips" id="fragilityHeaderChips"></div>
+        </div>
+        <div id="fragilityBody" class="audit-card-body"></div>
+      </div>
+    </div>
+  </section>
+
   <section class="panel" id="settings" role="tabpanel" hidden>
     <div class="settings-card">
       <h2>Name and topic</h2>
@@ -413,6 +528,15 @@
 </div>
 </div>
 
+<div class="prov-backdrop" id="provBackdrop" hidden></div>
+<aside class="prov-drawer" id="provDrawer" role="dialog" aria-modal="true" aria-labelledby="provTitle" hidden>
+  <div class="prov-head">
+    <span class="prov-title" id="provTitle">Provenance Chain</span>
+    <button type="button" class="inspector-close" id="provClose" aria-label="Close provenance drawer">Esc ✕</button>
+  </div>
+  <div class="prov-body" id="provBody"></div>
+</aside>
+
 <script src="/static/theme.js"></script>
 <script src="/static/common.js"></script>
 <script>
@@ -423,7 +547,25 @@ let lab = null;
 
 initSidebar({ labID });
 
-// ---- inline Ask this lab (Workspace) ----
+// ---- inline Ask this lab (Workspace): Answer (streaming) | Compare | Decompose ----
+let labAskMode = "answer";
+let labHarnessSeq = 0;
+
+const askModeMeta = {
+  answer: {
+    btn: "Ask",
+    placeholder: "Ask a question grounded in this lab's facts and sources…",
+  },
+  compare: {
+    btn: "Compare",
+    placeholder: "Compare Raw RAG baseline vs Arachne Harness on this lab…",
+  },
+  decompose: {
+    btn: "Decompose",
+    placeholder: "Break a complex question into verified sub-questions…",
+  },
+};
+
 const labAnswerView = createAnswerView($("labAnswerHost"), {
   fixedLabID: labID,
   canWebLookup: () => Boolean(engines.look_up),
@@ -436,6 +578,355 @@ const labAnswerView = createAnswerView($("labAnswerHost"), {
     draftOutline();
   },
 });
+
+function setLabAskMode(mode) {
+  if (!askModeMeta[mode]) return;
+  labAskMode = mode;
+  document.querySelectorAll("#labAskMode .seg").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.askMode === mode));
+  });
+  const m = askModeMeta[mode];
+  $("labAskGo").textContent = m.btn;
+  $("labAskInput").placeholder = m.placeholder;
+  if (mode === "answer") {
+    $("labHarnessHost").hidden = true;
+    $("labAnswerHost").hidden = false;
+  } else if ($("labHarnessHost").childElementCount > 0) {
+    $("labAnswerHost").hidden = true;
+    $("labHarnessHost").hidden = false;
+  }
+}
+
+document.querySelectorAll("#labAskMode .seg").forEach((b) => b.addEventListener("click", () => setLabAskMode(b.dataset.askMode)));
+
+const harnessAbstainReasons = {
+  weak_retrieval: "weak retrieval match",
+  low_term_coverage: "low query-term coverage",
+  low_verification: "fewer than half of claims verified",
+  no_citations: "no sources cited",
+  unresolved_conflict: "unresolved source contradiction",
+  no_sources: "no matching sources found",
+};
+
+function renderInlineFormatted(text, sourceByN) {
+  const nodes = [];
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|\[\d+\])/g;
+  let last = 0;
+  let m;
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m.index > last) nodes.push(text.slice(last, m.index));
+    const tok = m[0];
+    if (tok.startsWith("**") && tok.endsWith("**")) {
+      nodes.push(el("strong", {}, tok.slice(2, -2)));
+    } else if (tok.startsWith("`") && tok.endsWith("`")) {
+      nodes.push(el("code", {}, tok.slice(1, -1)));
+    } else if (tok.startsWith("*") && tok.endsWith("*")) {
+      nodes.push(el("em", {}, tok.slice(1, -1)));
+    } else if (tok.startsWith("[") && tok.endsWith("]")) {
+      const n = Number(tok.slice(1, -1));
+      const src = sourceByN.get(n);
+      if (src && src.url) {
+        nodes.push(el("a", {
+          class: "cite",
+          href: pageHref(src.url),
+          target: "_blank",
+          rel: "noopener noreferrer",
+          title: src.title || src.url,
+        }, tok));
+      } else {
+        nodes.push(el("span", { class: "cite" }, tok));
+      }
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+function renderSimpleMarkdown(md, sources) {
+  const wrap = el("div", { class: "harness-md" });
+  const raw = String(md || "").trim();
+  if (!raw) {
+    wrap.append(el("p", { class: "note" }, "No answer text returned."));
+    return wrap;
+  }
+  const sourceByN = new Map((sources || []).map((s) => [s.n, s]));
+  const blocks = raw.split(/\n{2,}/);
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
+    if (!lines.length) continue;
+    if (lines.every((l) => /^[-*•]\s+/.test(l.trim()))) {
+      wrap.append(el("ul", {}, lines.map((l) => el("li", {}, ...renderInlineFormatted(l.trim().replace(/^[-*•]\s+/, ""), sourceByN)))));
+      continue;
+    }
+    if (lines.every((l) => /^\d+\.\s+/.test(l.trim()))) {
+      wrap.append(el("ol", {}, lines.map((l) => el("li", {}, ...renderInlineFormatted(l.trim().replace(/^\d+\.\s+/, ""), sourceByN)))));
+      continue;
+    }
+    const first = lines[0].trim();
+    if (lines.length === 1 && /^#{1,4}\s+/.test(first)) {
+      wrap.append(el("h4", { class: "harness-md-h" }, ...renderInlineFormatted(first.replace(/^#{1,4}\s+/, ""), sourceByN)));
+      continue;
+    }
+    const pNodes = [];
+    lines.forEach((line, i) => {
+      if (i > 0) pNodes.push(el("br", {}));
+      pNodes.push(...renderInlineFormatted(line.trim(), sourceByN));
+    });
+    wrap.append(el("p", {}, ...pNodes));
+  }
+  return wrap;
+}
+
+function renderHarnessSourceList(sources, citedNums, withChain) {
+  const list = sources || [];
+  if (!list.length) return el("p", { class: "note" }, "No sources read.");
+  const citedSet = new Set(citedNums || []);
+  return el("ul", { class: "harness-sources" }, list.map((s) => {
+    const isCited = citedSet.has(s.n);
+    const domain = isUpload(s.url) ? "uploaded file" : (s.host || host(s.url));
+    return el("li", { class: isCited ? "is-cited" : "" },
+      el("div", { class: "harness-src-row" },
+        el("span", { class: "source-num" }, `[${s.n}]`),
+        el("a", { href: pageHref(s.url), target: "_blank", rel: "noopener noreferrer", class: "harness-src-link" },
+          s.title || domain || s.url),
+        withChain && s.url ? provenanceButton({ url: s.url }, "Chain") : null),
+      el("div", { class: "harness-src-meta" },
+        [domain, s.published ? fmtDate(s.published) : null, isCited ? "cited" : null].filter(Boolean).join(" · ")));
+  }));
+}
+
+function renderAbstainBanner(abstention, prefix) {
+  if (!abstention || !abstention.recommend) return null;
+  const reasons = (abstention.reasons || []).map((r) => harnessAbstainReasons[r] || r.replaceAll("_", " "));
+  const metrics = [];
+  if (typeof abstention.verified_share === "number") metrics.push(`${Math.round(abstention.verified_share * 100)}% claims verified`);
+  if (typeof abstention.term_coverage === "number") metrics.push(`${Math.round(abstention.term_coverage * 100)}% query terms covered`);
+  return el("div", { class: "abstain-box harness-abstain" },
+    el("div", { class: "abstain-head" },
+      el("span", { class: "abstain-badge" }, prefix || "▲ Abstention recommended"),
+      metrics.length ? el("span", { class: "abstain-metrics" }, metrics.join(" · ")) : null),
+    reasons.length ? el("p", { class: "abstain-reasons" }, "Signals: " + reasons.join(" · ") + ".") : null);
+}
+
+function renderCompareArm(arm, title, isHarness) {
+  const totalTok = (arm.input_tokens || 0) + (arm.output_tokens || 0);
+  const metaParts = [
+    arm.model || null,
+    typeof arm.duration_ms === "number" ? `${arm.duration_ms.toLocaleString()} ms` : null,
+    totalTok > 0 ? `${totalTok.toLocaleString()} tok` : null,
+    `${(arm.cited || []).length}/${(arm.sources || []).length} cited`,
+  ].filter(Boolean);
+
+  const verifyStrip = isHarness && arm.verified_claims > 0
+    ? el("div", { class: "harness-verify-strip" },
+      el("span", { class: "tag lab" }, `✓ ${arm.supported_claims} supported`),
+      arm.partly_claims ? el("span", { class: "tag" }, `~ ${arm.partly_claims} partly`) : null,
+      arm.unsupported_claims ? el("span", { class: "tag bad" }, `✗ ${arm.unsupported_claims} unsupported`) : null)
+    : null;
+
+  const conflictsBlock = isHarness && arm.conflicts && arm.conflicts.length
+    ? el("div", { class: "harness-conflicts" },
+      el("span", { class: "control-label" }, `▲ Contradictions caught (${arm.conflicts.length})`),
+      ...arm.conflicts.map((c) => el("div", { class: "harness-conflict-item" },
+        el("p", { class: "harness-conflict-about" }, c.about || "Source disagreement"),
+        el("div", { class: "harness-conflict-pair" },
+          el("blockquote", { class: "fact-quote" }, `[${c.a}] “${c.quote_a}”`),
+          el("blockquote", { class: "fact-quote" }, `[${c.b}] “${c.quote_b}”`)))))
+    : null;
+
+  return el("article", { class: "compare-arm " + (isHarness ? "is-harness" : "is-baseline") },
+    el("div", { class: "compare-arm-head" },
+      el("div", { class: "compare-arm-title-row" },
+        el("span", { class: "compare-arm-badge" + (isHarness ? " primary" : "") }, title),
+        arm.weak ? el("span", { class: "tag bad" }, "weak retrieval") : null),
+      el("span", { class: "work-meta" }, metaParts.join(" · "))),
+    isHarness ? renderAbstainBanner(arm.abstention, "▲ Harness abstention flagged") : null,
+    verifyStrip,
+    renderSimpleMarkdown(arm.answer, arm.sources),
+    conflictsBlock,
+    el("details", { class: "options harness-src-details", open: (arm.sources || []).length <= 4 },
+      el("summary", {}, `Sources (${(arm.sources || []).length})`),
+      renderHarnessSourceList(arm.sources, arm.cited, isHarness)));
+}
+
+function renderCompareResult(res) {
+  const d = res.diff || {};
+  const b = res.baseline || {};
+  const h = res.harness || {};
+  const supportPct = h.verified_claims > 0
+    ? `${Math.round((d.verified_support_rate || 0) * 100)}% (${h.supported_claims}/${h.verified_claims})`
+    : "—";
+  const latDelta = typeof d.latency_delta_ms === "number"
+    ? `${d.latency_delta_ms >= 0 ? "+" : ""}${d.latency_delta_ms.toLocaleString()} ms`
+    : "—";
+  const tokDelta = typeof d.token_delta === "number"
+    ? `${d.token_delta >= 0 ? "+" : ""}${d.token_delta.toLocaleString()} tok`
+    : "—";
+
+  const closeBtn = el("button", {
+    type: "button",
+    class: "link",
+    onclick: () => { $("labHarnessHost").replaceChildren(); $("labHarnessHost").hidden = true; },
+  }, "clear");
+
+  $("labHarnessHost").replaceChildren(
+    el("div", { class: "compare-panel" },
+      el("div", { class: "compare-diff-strip" },
+        el("div", { class: "compare-diff-top" },
+          el("span", { class: "eyebrow" }, "Raw RAG Baseline vs Arachne Harness"),
+          closeBtn),
+        d.summary ? el("p", { class: "compare-diff-summary" }, d.summary) : null,
+        el("div", { class: "compare-diff-metrics" },
+          el("div", { class: "diff-metric" },
+            el("span", { class: "diff-metric-lbl" }, "Verified support"),
+            el("span", { class: "diff-metric-val" }, supportPct)),
+          el("div", { class: "diff-metric" + (d.conflict_count > 0 ? " is-bad" : "") },
+            el("span", { class: "diff-metric-lbl" }, "Conflicts caught"),
+            el("span", { class: "diff-metric-val" }, String(d.conflict_count || 0))),
+          el("div", { class: "diff-metric" + (d.harness_abstained ? " is-bad" : "") },
+            el("span", { class: "diff-metric-lbl" }, "Abstention"),
+            el("span", { class: "diff-metric-val" }, d.harness_abstained ? "▲ Abstained" : "✓ Grounded")),
+          el("div", { class: "diff-metric" },
+            el("span", { class: "diff-metric-lbl" }, "Sources (raw / harness)"),
+            el("span", { class: "diff-metric-val" }, `${d.baseline_source_count || 0} / ${d.harness_source_count || 0}`)),
+          el("div", { class: "diff-metric" },
+            el("span", { class: "diff-metric-lbl" }, "Latency delta"),
+            el("span", { class: "diff-metric-val" }, latDelta)),
+          el("div", { class: "diff-metric" },
+            el("span", { class: "diff-metric-lbl" }, "Token delta"),
+            el("span", { class: "diff-metric-val" }, tokDelta)))),
+      el("div", { class: "compare-grid" },
+        renderCompareArm(b, "Raw RAG Baseline", false),
+        renderCompareArm(h, "Arachne Harness", true))));
+}
+
+function renderDecomposeResult(res) {
+  const hops = res.hops || [];
+  const supported = hops.filter((h) => h.status === "supported").length;
+  const contested = hops.filter((h) => h.status === "contested").length;
+  const insufficient = hops.filter((h) => h.status === "insufficient").length;
+  const usage = res.usage || {};
+  const totalTok = (usage.input_tokens || 0) + (usage.output_tokens || 0);
+
+  const hopBadge = (status) => {
+    if (status === "supported") return el("span", { class: "hop-status supported" }, "✓ supported");
+    if (status === "contested") return el("span", { class: "hop-status contested" }, "⚠ contested");
+    return el("span", { class: "hop-status insufficient" }, "✗ insufficient");
+  };
+
+  let abstentionBanner = null;
+  if (res.all_insufficient) {
+    abstentionBanner = el("div", { class: "decompose-banner is-all-insufficient" },
+      el("span", { class: "abstain-badge" }, "▲ All sub-questions insufficient"),
+      el("p", {}, "None of the sub-questions had enough verified support in this lab to synthesize an answer."));
+  } else if (res.partial_abstention) {
+    abstentionBanner = el("div", { class: "decompose-banner is-partial" },
+      el("span", { class: "abstain-badge" }, "△ Partial abstention"),
+      el("p", {}, `${plural(insufficient, "sub-question")} lacked sufficient verified evidence and ${insufficient === 1 ? "was" : "were"} excluded from synthesis.`));
+  }
+
+  const closeBtn = el("button", {
+    type: "button",
+    class: "link",
+    onclick: () => { $("labHarnessHost").replaceChildren(); $("labHarnessHost").hidden = true; },
+  }, "clear");
+
+  const metaLine = [
+    res.decomposed ? `${plural(hops.length, "hop")}` : "atomic (1 hop)",
+    supported ? `${supported} supported` : null,
+    contested ? `${contested} contested` : null,
+    insufficient ? `${insufficient} insufficient` : null,
+    res.model || null,
+    typeof res.duration_ms === "number" ? `${res.duration_ms.toLocaleString()} ms` : null,
+    totalTok > 0 ? `${totalTok.toLocaleString()} tok` : null,
+  ].filter(Boolean).join(" · ");
+
+  const trace = el("details", { class: "decompose-trace", open: true },
+    el("summary", { class: "decompose-trace-summary" },
+      el("span", {}, `Sub-question reasoning trace (${hops.length})`),
+      el("span", { class: "work-meta" }, [
+        supported ? `✓ ${supported}` : null,
+        contested ? `⚠ ${contested}` : null,
+        insufficient ? `✗ ${insufficient}` : null,
+      ].filter(Boolean).join(" · "))),
+    el("ol", { class: "hop-list" }, hops.map((h) => {
+      const ratio = h.verified_count > 0 ? `${h.supported_count}/${h.verified_count} verified` : "unverified";
+      const hopReasons = h.abstention && h.abstention.recommend && h.abstention.reasons && h.abstention.reasons.length
+        ? h.abstention.reasons.map((r) => harnessAbstainReasons[r] || r.replaceAll("_", " ")).join(" · ")
+        : "";
+      return el("li", { class: "hop-card status-" + (h.status || "insufficient") },
+        el("div", { class: "hop-head" },
+          el("div", { class: "hop-title-wrap" },
+            el("span", { class: "hop-idx" }, "Q" + h.index),
+            el("span", { class: "hop-q" }, h.question)),
+          el("div", { class: "hop-badges" },
+            hopBadge(h.status),
+            el("span", { class: "work-meta" }, ratio),
+            h.conflict_count ? el("span", { class: "tag bad" }, `${plural(h.conflict_count, "conflict")}`) : null,
+            typeof h.duration_ms === "number" ? el("span", { class: "work-meta" }, `${h.duration_ms} ms`) : null)),
+        hopReasons ? el("p", { class: "note hop-abstain-note" }, "Abstention signals: " + hopReasons) : null,
+        h.answer ? renderSimpleMarkdown(h.answer, h.sources) : el("p", { class: "note" }, "No verified answer for this sub-question."),
+        h.sources && h.sources.length
+          ? el("div", { class: "hop-sources" },
+            h.sources.map((s) => el("a", {
+              class: "hop-src-pill",
+              href: pageHref(s.url),
+              target: "_blank",
+              rel: "noopener noreferrer",
+              title: s.title || s.url,
+            }, `[${s.n}] ${s.title || host(s.url)}`)))
+          : null);
+    })));
+
+  $("labHarnessHost").replaceChildren(
+    el("div", { class: "decompose-panel" },
+      el("div", { class: "decompose-head" },
+        el("div", {},
+          el("span", { class: "eyebrow" }, res.decomposed ? "Multi-Hop Verified Synthesis" : "Verified Single-Hop Answer"),
+          el("p", { class: "work-meta" }, metaLine)),
+        closeBtn),
+      abstentionBanner,
+      el("div", { class: "decompose-answer" },
+        renderSimpleMarkdown(res.answer, res.sources)),
+      res.sources && res.sources.length
+        ? el("details", { class: "options harness-src-details" },
+          el("summary", {}, `Merged sources (${res.sources.length})`),
+          renderHarnessSourceList(res.sources, res.cited, true))
+        : null,
+      trace));
+}
+
+async function runHarnessAsk(q, mode) {
+  const seq = ++labHarnessSeq;
+  labAnswerView.clear();
+  $("labAnswerHost").hidden = true;
+  $("labHarnessHost").hidden = false;
+  $("labAskGo").disabled = true;
+
+  const busyMsg = mode === "compare"
+    ? "Running Raw RAG baseline and Arachne Harness side-by-side…"
+    : "Decomposing question into atomic sub-questions and verifying each hop…";
+  $("labHarnessHost").replaceChildren(
+    el("div", { class: "harness-loading" },
+      el("span", { class: "step-dot", "aria-hidden": "true" }),
+      el("span", {}, busyMsg)));
+
+  try {
+    const res = await send("POST", `${base}/${mode}`, { question: q, lab_only: true });
+    if (seq !== labHarnessSeq) return;
+    if (mode === "compare") renderCompareResult(res);
+    else renderDecomposeResult(res);
+    loadLabUsage();
+  } catch (err) {
+    if (seq !== labHarnessSeq) return;
+    $("labHarnessHost").replaceChildren(
+      el("div", { class: "harness-error" },
+        el("p", { class: "error", role: "alert" }, err.message)));
+  } finally {
+    if (seq === labHarnessSeq) $("labAskGo").disabled = false;
+  }
+}
 
 async function loadLabHistory() {
   try {
@@ -522,13 +1013,20 @@ $("labUsageBgToggle").addEventListener("click", async () => {
 $("labAskForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const q = $("labAskInput").value.trim();
-  if (q) labAnswerView.ask(q);
+  if (!q) return;
+  if (labAskMode === "answer") {
+    $("labHarnessHost").hidden = true;
+    $("labAnswerHost").hidden = false;
+    labAnswerView.ask(q);
+  } else {
+    runHarnessAsk(q, labAskMode);
+  }
 });
 
-// ---- lab navigation (Workspace, Knowledge subviews, Research Map, Hypotheses, Matrices, Reports + Settings) ----
-const tabs = ["overview", "sources", "research", "facts", "egraph", "references", "hypotheses", "matrices", "artifacts", "pages", "settings"];
+// ---- lab navigation (Workspace, Knowledge subviews, Research Map, Hypotheses, Matrices, Reports, Audit + Settings) ----
+const tabs = ["overview", "sources", "research", "facts", "egraph", "references", "hypotheses", "matrices", "artifacts", "audit", "pages", "settings"];
 const knowledgeSubs = ["facts", "egraph", "sources", "pages", "references"];
-const tabAliases = { web: "research", reports: "artifacts", graph: "egraph", hypothesis: "hypotheses", matrix: "matrices" };
+const tabAliases = { web: "research", reports: "artifacts", graph: "egraph", hypothesis: "hypotheses", matrix: "matrices", protocol: "audit", prisma: "audit", health: "audit", fragility: "audit" };
 let current = "overview";
 let lastKnowledgeSub = "";
 
@@ -561,6 +1059,7 @@ function showTab(name, focus) {
   if (focus) $(focus).focus();
   if (name === "facts" && ledger && ledger.digested + ledger.waiting < ledger.pages) loadFacts();
   if (name === "egraph") loadEvidenceGraph();
+  if (name === "audit") loadAudit();
 }
 
 document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
@@ -729,6 +1228,7 @@ function redrawCounterHosts() {
   factList.redraw();
   if (current === "egraph") showEgPicked();
   if (current === "hypotheses") renderHypotheses();
+  if (current === "audit" && lastHealthReport) renderFragility(lastHealthReport.fragility);
 }
 
 async function searchFactCounter(f) {
@@ -888,13 +1388,16 @@ function groupItem(g) {
     el("blockquote", { class: "fact-quote" }, f.quote),
     el("div", { class: "fact-foot" },
       factSource(f),
-      !f.stale ? counterButton(f) : null),
+      el("div", { class: "fact-foot-actions" },
+        provenanceButton({ factID: f.id }),
+        !f.stale ? counterButton(f) : null)),
     !f.stale ? factCounterPanel(f) : null,
     open ? el("ul", { class: "fact-others" + (g.pages > 1 ? "" : " copy") }, others.map((o) => el("li", {},
       el("p", { class: "fact-claim" }, o.claim), el("blockquote", { class: "fact-quote" }, o.quote), factSource(o)))) : null,
     g.against.length ? el("ul", { class: "fact-against" }, g.against.map((o) => el("li", {},
       el("p", { class: "fact-claim" }, el("span", { class: "note" }, "but "), o.claim),
-      el("blockquote", { class: "fact-quote" }, o.quote), factSource(o)))) : null);
+      el("blockquote", { class: "fact-quote" }, o.quote),
+      el("div", { class: "fact-foot" }, factSource(o), provenanceButton({ factID: o.id }))))) : null);
 }
 
 function groupsOfFacts(facts) {
@@ -1174,7 +1677,7 @@ async function load() {
 
   const [researching, building] = await Promise.all([
     loadResearch(), loadArtifacts(), loadPages(), loadReferences(), loadQuality(), loadFacts(), loadGaps(), loadChanges(),
-    loadHypotheses(), loadMatrices(), loadLabUsage(),
+    loadHypotheses(), loadMatrices(), loadLabUsage(), loadAudit(),
   ]);
   const kCount = (ledger && ledger.facts ? ledger.facts.length : 0) || allPages.length || lab.sources.length || "";
   if ($("countKnowledge")) $("countKnowledge").textContent = kCount;
@@ -2035,7 +2538,12 @@ document.addEventListener("fullscreenchange", () => {
   if (!document.fullscreenElement && egGraphIsFull()) setEgFull(false);
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || document.fullscreenElement) return;
+  if (e.key !== "Escape") return;
+  if (!$("provDrawer").hidden) {
+    closeProvenance();
+    return;
+  }
+  if (document.fullscreenElement) return;
   if (graphIsFull()) setGraphFull(false);
   if (egGraphIsFull()) setEgFull(false);
 });
@@ -2781,9 +3289,11 @@ function showEgPicked() {
           "Echoed by ",
           el("a", { href: pageHref(zombie.echo_url), target: "_blank", rel: "noopener noreferrer" }, zombie.echo_title || host(zombie.echo_url)),
           zombie.echo_date ? ` (${fmtDate(zombie.echo_date)})` : "")) : null,
-      !c.stale && rep ? el("div", { class: "eg-section" },
-        counterButton(rep),
-        factCounterPanel(rep)) : null,
+      el("div", { class: "eg-section" },
+        el("div", { class: "buttons" },
+          provenanceButton({ factID: rep ? rep.id : c.id }),
+          !c.stale && rep ? counterButton(rep) : null),
+        !c.stale && rep ? factCounterPanel(rep) : null),
       opp.length ? el("div", { class: "eg-section" },
         el("p", { class: "eg-section-title" }, `⇄ Contradicting claims (${opp.length})`),
         el("ul", { class: "eg-list" }, opp.map((o) => el("li", { class: "eg-card contested" },
@@ -3125,7 +3635,9 @@ function hypEvidenceItem(item) {
     item.reason ? el("p", { class: "note hyp-ev-reason" }, item.reason) : null,
     el("div", { class: "hyp-ev-foot" },
       sourceNode,
-      item.published ? el("span", { class: "hyp-ev-date" }, fmtDate(item.published)) : null));
+      el("div", { class: "hyp-ev-foot-right" },
+        item.published ? el("span", { class: "hyp-ev-date" }, fmtDate(item.published)) : null,
+        (item.fact_id || item.url) ? provenanceButton(item.fact_id ? { factID: item.fact_id } : { url: item.url, quote: item.quote || "" }) : null)));
 }
 
 function hypEvidenceSection(title, cls, items) {
@@ -3544,11 +4056,13 @@ function renderMatrixInspector(m) {
   return el("div", { class: "matrix-inspector" + (cell.conflict ? " is-conflict" : "") },
     el("div", { class: "matrix-inspector-head" },
       el("span", { class: "inspector-label" }, `Evidence · ${col.name}`),
-      el("button", {
-        type: "button",
-        class: "inspector-close",
-        onclick: () => { selectedCell = null; renderMatrixViewer(); },
-      }, "✕ Close")),
+      el("div", { class: "buttons" },
+        row.url ? provenanceButton({ url: row.url, quote: cell.quote || "" }) : null,
+        el("button", {
+          type: "button",
+          class: "inspector-close",
+          onclick: () => { selectedCell = null; renderMatrixViewer(); },
+        }, "✕ Close"))),
     cell.conflict ? el("div", { class: "matrix-conflict-note" },
       `△ Conflict flagged: this source's reported value disagrees with another source in the “${col.name}” column.`) : null,
     el("div", { class: "matrix-inspector-grid" },
@@ -3683,6 +4197,728 @@ function renderMatrixViewer() {
       inspectorPanel,
       hint),
   ].filter(Boolean));
+}
+
+// ---- Audit tab: Protocol, PRISMA funnel, Corpus Health & Source Fragility ----
+$("auditBundleTop").href = `${base}/audit-bundle`;
+$("prismaBundleLink").href = `${base}/audit-bundle`;
+
+let protocolDirty = false;
+let lastPRISMA = null;
+let lastHealthReport = null;
+const fragilityCounter = new Map();
+
+function protocolHasContent(p) {
+  if (!p) return false;
+  return Boolean(
+    (p.research_question && p.research_question.trim()) ||
+    (p.notes && p.notes.trim()) ||
+    p.min_year || p.max_year ||
+    (p.inclusion_criteria && p.inclusion_criteria.length) ||
+    (p.exclusion_criteria && p.exclusion_criteria.length) ||
+    (p.languages && p.languages.length) ||
+    (p.source_types && p.source_types.length),
+  );
+}
+
+function renderProtocolForm(p) {
+  const configured = protocolHasContent(p);
+  $("protoStatusTag").textContent = configured ? "configured" : "not set";
+  $("protoStatusTag").classList.toggle("lab", configured);
+  if (protocolDirty) return;
+  $("protoQuestion").value = (p && p.research_question) || "";
+  $("protoInclusion").value = ((p && p.inclusion_criteria) || []).join("\n");
+  $("protoExclusion").value = ((p && p.exclusion_criteria) || []).join("\n");
+  $("protoMinYear").value = (p && p.min_year) ? String(p.min_year) : "";
+  $("protoMaxYear").value = (p && p.max_year) ? String(p.max_year) : "";
+  $("protoLanguages").value = ((p && p.languages) || []).join(", ");
+  $("protoSourceTypes").value = ((p && p.source_types) || []).join(", ");
+  $("protoNotes").value = (p && p.notes) || "";
+}
+
+$("protocolForm").addEventListener("input", () => {
+  protocolDirty = true;
+  $("protoNote").textContent = "";
+});
+
+$("protocolForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("protoSave").disabled = true;
+  $("protoNote").textContent = "Saving…";
+  const splitLines = (v) => String(v || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const splitComma = (v) => String(v || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const minRaw = $("protoMinYear").value.trim();
+  const maxRaw = $("protoMaxYear").value.trim();
+  const payload = {
+    research_question: $("protoQuestion").value.trim(),
+    inclusion_criteria: splitLines($("protoInclusion").value),
+    exclusion_criteria: splitLines($("protoExclusion").value),
+    min_year: minRaw ? Number(minRaw) : 0,
+    max_year: maxRaw ? Number(maxRaw) : 0,
+    languages: splitComma($("protoLanguages").value),
+    source_types: splitComma($("protoSourceTypes").value),
+    notes: $("protoNotes").value.trim(),
+  };
+  try {
+    const updated = await send("PUT", `${base}/protocol`, payload);
+    protocolDirty = false;
+    renderProtocolForm(updated);
+    $("protoNote").textContent = "Saved.";
+  } catch (err) {
+    $("protoNote").replaceChildren(el("span", { class: "error", role: "alert" }, err.message));
+  } finally {
+    $("protoSave").disabled = false;
+  }
+});
+
+async function loadProtocol() {
+  try {
+    const res = await call(`${base}/protocol`);
+    if (res.status === 503 || res.status === 404) return;
+    const p = await res.json();
+    if (!res.ok) throw new Error(p.error || res.statusText);
+    renderProtocolForm(p);
+  } catch (err) {
+    $("protoNote").replaceChildren(el("span", { class: "error" }, err.message));
+  }
+}
+
+function renderPRISMA(flow) {
+  const hostEl = $("prismaBody");
+  if (!flow) {
+    hostEl.replaceChildren(el("p", { class: "note" }, "PRISMA screening data is unavailable on this server."));
+    return;
+  }
+
+  const maxCount = Math.max(
+    1,
+    flow.identified_total || 0,
+    flow.unique_works || 0,
+    flow.screened || 0,
+    flow.sought_for_retrieval || 0,
+    flow.included || 0,
+    flow.digested_pages || 0,
+  );
+  const pctWidth = (n) => (n > 0 ? Math.max(3, Math.min(100, Math.round((n / maxCount) * 100))) : 0) + "%";
+
+  const channels = flow.identified_by_channel || {};
+  const channelOrder = [
+    ["search", "search"],
+    ["reference", "reference"],
+    ["citing", "citing"],
+    ["seed", "seed"],
+  ];
+  const extraChannels = Object.keys(channels).filter((k) => !channelOrder.some(([id]) => id === k)).sort();
+  const channelPills = [
+    ...channelOrder.map(([k, lbl]) => el("span", { class: "prisma-pill" }, `${lbl}: ${channels[k] || 0}`)),
+    ...extraChannels.map((k) => el("span", { class: "prisma-pill" }, `${k}: ${channels[k] || 0}`)),
+  ];
+
+  const notRetStates = Object.entries(flow.not_retrieved_by_state || {})
+    .filter(([, v]) => v > 0)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
+  const exclReasons = flow.excluded_reasons || [];
+  const reviewRejects = Object.entries(flow.review_rejects || {})
+    .filter(([, v]) => v > 0)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
+  const step = (idx, label, count, extras, side) => el("div", { class: "prisma-step" },
+    el("div", { class: "prisma-step-main" },
+      el("div", { class: "prisma-step-head" },
+        el("span", { class: "prisma-step-idx" }, idx),
+        el("span", { class: "prisma-step-label" }, label),
+        el("span", { class: "prisma-step-count" }, Number(count || 0).toLocaleString())),
+      el("div", { class: "prisma-bar-track" },
+        el("div", { class: "prisma-bar-fill", style: `width: ${pctWidth(count || 0)}` })),
+      extras ? el("div", { class: "prisma-pills" }, extras) : null),
+    side ? el("div", { class: "prisma-step-side" }, side) : null);
+
+  const funnel = el("div", { class: "prisma-funnel" },
+    step("01", "Identified", flow.identified_total, channelPills, null),
+    step("02", "Deduplicated (Unique works)", flow.unique_works,
+      [
+        flow.duplicates_removed ? el("span", { class: "prisma-pill" }, `−${flow.duplicates_removed} duplicates removed`) : el("span", { class: "prisma-pill" }, "0 duplicates removed"),
+        flow.pending_screening ? el("span", { class: "prisma-pill" }, `${flow.pending_screening} pending screening`) : null,
+      ].filter(Boolean),
+      null),
+    step("03", "Screened", flow.screened,
+      [
+        el("span", { class: "prisma-pill is-ink" }, `${flow.kept || 0} kept`),
+        el("span", { class: "prisma-pill" }, `${flow.maybe || 0} maybe`),
+        el("span", { class: "prisma-pill" + (flow.excluded_screening ? " is-bad" : "") }, `${flow.excluded_screening || 0} excluded`),
+      ],
+      flow.excluded_screening > 0 ? el("div", { class: "prisma-drop-box" },
+        el("span", { class: "prisma-drop-title" }, `Excluded at screening (${flow.excluded_screening})`),
+        exclReasons.length
+          ? el("ul", { class: "prisma-reason-list" }, exclReasons.slice(0, 6).map((r) => el("li", {},
+            el("span", { class: "prisma-reason-text" }, r.reason),
+            el("span", { class: "prisma-reason-n" }, String(r.count)))))
+          : el("p", { class: "note" }, "No exclusion reasons recorded.")) : null),
+    step("04", "Sought for retrieval", flow.sought_for_retrieval,
+      [
+        flow.reading ? el("span", { class: "prisma-pill" }, `${flow.reading} fetching`) : null,
+        flow.copies_removed ? el("span", { class: "prisma-pill" }, `${flow.copies_removed} copies removed`) : null,
+        el("span", { class: "prisma-pill" + (flow.not_retrieved ? " is-bad" : "") }, `${flow.not_retrieved || 0} not retrieved`),
+      ].filter(Boolean),
+      flow.not_retrieved > 0 ? el("div", { class: "prisma-drop-box" },
+        el("span", { class: "prisma-drop-title" }, `Not retrieved (${flow.not_retrieved})`),
+        el("div", { class: "prisma-pills" }, notRetStates.map(([k, v]) =>
+          el("span", { class: "prisma-pill is-bad" }, `${readNames[k] || k}: ${v}`)))) : null),
+    step("05", "Included in lab", flow.included,
+      reviewRejects.length
+        ? reviewRejects.slice(0, 4).map(([k, v]) => el("span", { class: "prisma-pill" }, `review skip · ${reasonNames[k] || k}: ${v}`))
+        : [el("span", { class: "prisma-pill" }, "retrieved & indexed")],
+      null),
+    el("div", { class: "prisma-step is-digest" },
+      el("div", { class: "prisma-step-main" },
+        el("div", { class: "prisma-step-head" },
+          el("span", { class: "prisma-step-idx" }, "06"),
+          el("span", { class: "prisma-step-label" }, "Digested knowledge"),
+          el("span", { class: "prisma-step-count" }, `${Number(flow.digested_pages || 0).toLocaleString()} pages · ${Number(flow.digested_claims || 0).toLocaleString()} claims`)),
+        el("div", { class: "prisma-bar-track" },
+          el("div", { class: "prisma-bar-fill is-ink", style: `width: ${pctWidth(flow.digested_pages || 0)}` })))));
+
+  const notes = flow.stage_notes && flow.stage_notes.length
+    ? el("ul", { class: "prisma-notes" }, flow.stage_notes.map((n) => el("li", {}, n)))
+    : null;
+
+  hostEl.replaceChildren(...[funnel, notes].filter(Boolean));
+}
+
+async function loadPRISMA() {
+  try {
+    const res = await call(`${base}/prisma`);
+    if (res.status === 503 || res.status === 404) {
+      lastPRISMA = null;
+      renderPRISMA(null);
+      return;
+    }
+    const flow = await res.json();
+    if (!res.ok) throw new Error(flow.error || res.statusText);
+    lastPRISMA = flow;
+    renderPRISMA(flow);
+  } catch (err) {
+    $("prismaBody").replaceChildren(el("p", { class: "error" }, err.message));
+  }
+}
+
+function warningActionButton(w) {
+  if (!w || !w.action) return null;
+  if (w.action === "add_sources") {
+    return el("button", {
+      type: "button",
+      class: "action small",
+      onclick: () => { showTab("sources"); openDrawer("addDrawer", "growText"); },
+    }, "+ Add sources →");
+  }
+  if (w.action === "research_more") {
+    const canRes = !$("tabResearch").hidden;
+    return el("button", {
+      type: "button",
+      class: "action small",
+      onclick: () => {
+        if (canRes) {
+          showTab("research");
+          openDrawer("researchDrawer", "researchText");
+        } else {
+          showTab("sources");
+          openDrawer("addDrawer", "growText");
+        }
+      },
+    }, canRes ? "Research more →" : "+ Add sources →");
+  }
+  if (w.action === "counter_evidence") {
+    return el("button", {
+      type: "button",
+      class: "action small",
+      onclick: () => {
+        if (!$("tabEGraph").hidden) {
+          egFilter = "single";
+          document.querySelectorAll("#egFilters .eg-pill").forEach((x) => {
+            x.setAttribute("aria-pressed", String(x.dataset.egFilter === "single"));
+          });
+          showTab("egraph");
+        } else {
+          showTab("facts");
+        }
+      },
+    }, "Counter-evidence →");
+  }
+  return null;
+}
+
+function renderHealthWarnings(warnings) {
+  const box = $("healthWarnings");
+  const list = warnings || [];
+  if (!list.length) {
+    box.replaceChildren();
+    return;
+  }
+  box.replaceChildren(...list.map((w) => {
+    const sev = w.severity || "low";
+    return el("div", { class: "audit-warning sev-" + sev },
+      el("div", { class: "audit-warning-main" },
+        el("span", { class: "audit-sev-pill sev-" + sev }, sev),
+        el("span", { class: "audit-warning-msg" }, w.message)),
+      warningActionButton(w));
+  }));
+}
+
+function renderHBarRows(items, labelFn) {
+  if (!items || !items.length) return el("p", { class: "note" }, "No data yet.");
+  return el("ul", { class: "audit-bars" }, items.map((it) => {
+    const pct = Math.round((it.share || 0) * 100);
+    return el("li", { class: "audit-bar-row" },
+      el("div", { class: "audit-bar-head" },
+        el("span", { class: "audit-bar-key clamp-1", title: it.key }, labelFn ? labelFn(it.key) : it.key),
+        el("span", { class: "audit-bar-val" }, `${it.count} (${pct}%)`)),
+      el("div", { class: "audit-bar-track" },
+        el("div", { class: "audit-bar-fill", style: `width: ${Math.max(2, Math.min(100, pct))}%` })));
+  }));
+}
+
+function renderHealth(health) {
+  const chips = $("healthHeaderChips");
+  const body = $("healthBody");
+  if (!health) {
+    chips.replaceChildren();
+    $("healthWarnings").replaceChildren();
+    body.replaceChildren(el("p", { class: "note" }, "Corpus health diagnostics are unavailable on this server."));
+    return;
+  }
+
+  chips.replaceChildren(
+    el("span", { class: "chip" }, el("b", {}, health.total_pages || 0), " active pages"),
+    el("span", { class: "chip" }, el("b", {}, health.independent_texts || 0), " independent texts"),
+    el("span", { class: "chip" }, el("b", {}, health.total_claims || 0), " claims"),
+  );
+
+  renderHealthWarnings(health.warnings);
+
+  const dom = health.domain_diversity || {};
+  const lang = health.language_diversity || {};
+  const temp = health.temporal || {};
+  const rev = health.review_audit || {};
+
+  const singleShare = health.total_claims > 0 ? Math.round((health.single_source_claims / health.total_claims) * 100) : 0;
+  const contestedShare = health.total_claims > 0 ? Math.round((health.contested_claims / health.total_claims) * 100) : 0;
+
+  // 1. Domain diversity & entropy
+  const domainTile = el("div", { class: "audit-tile audit-tile-wide" },
+    el("span", { class: "audit-tile-eyebrow" }, "Domain Entropy & Concentration"),
+    el("div", { class: "audit-tile-hero" },
+      el("span", { class: "audit-big" }, `H = ${(dom.shannon_entropy || 0).toFixed(2)}`),
+      el("span", { class: "audit-unit" }, "bits")),
+    el("div", { class: "audit-kv-grid" },
+      el("div", { class: "audit-kv" }, el("span", { class: "audit-kv-l" }, "Evenness (J)"), el("span", { class: "audit-kv-v" }, (dom.evenness || 0).toFixed(2))),
+      el("div", { class: "audit-kv" }, el("span", { class: "audit-kv-l" }, "Effective (2^H)"), el("span", { class: "audit-kv-v" }, (dom.effective_domains || 0).toFixed(1))),
+      el("div", { class: "audit-kv" }, el("span", { class: "audit-kv-l" }, "Gini"), el("span", { class: "audit-kv-v" }, (dom.gini || 0).toFixed(2))),
+      el("div", { class: "audit-kv" }, el("span", { class: "audit-kv-l" }, "Unique domains"), el("span", { class: "audit-kv-v" }, String(dom.unique_domains || 0))),
+      el("div", { class: "audit-kv" }, el("span", { class: "audit-kv-l" }, "Top-1 share"), el("span", { class: "audit-kv-v" + ((dom.top1_share || 0) >= 0.65 ? " is-bad" : "") }, `${Math.round((dom.top1_share || 0) * 100)}%`)),
+      el("div", { class: "audit-kv" }, el("span", { class: "audit-kv-l" }, "Top-3 share"), el("span", { class: "audit-kv-v" }, `${Math.round((dom.top3_share || 0) * 100)}%`))),
+    el("div", { class: "audit-sub-block" },
+      el("span", { class: "control-label" }, "Top domains"),
+      renderHBarRows(dom.top_domains)));
+
+  // 2. Language diversity
+  const langNames = { en: "EN · English", ru: "RU · Russian", other: "Other scripts" };
+  const langTile = el("div", { class: "audit-tile" },
+    el("span", { class: "audit-tile-eyebrow" }, "Language Entropy"),
+    el("div", { class: "audit-tile-hero" },
+      el("span", { class: "audit-big" }, `H = ${(lang.shannon_entropy || 0).toFixed(2)}`),
+      el("span", { class: "audit-unit" }, `bits · J = ${(lang.evenness || 0).toFixed(2)}`)),
+    el("div", { class: "audit-sub-block" },
+      renderHBarRows(lang.breakdown, (k) => langNames[k] || k.toUpperCase())),
+    el("p", { class: "note audit-tile-foot" },
+      health.cross_language_claims
+        ? `${plural(health.cross_language_claims, "claim")} corroborated across languages.`
+        : "No cross-language corroborated claims yet."));
+
+  // 3. Copy inflation & claim robustness
+  const inflationHigh = (health.copy_inflation_ratio || 0) >= 2.0;
+  const copyTile = el("div", { class: "audit-tile" },
+    el("span", { class: "audit-tile-eyebrow" }, "Copy Inflation & Claims"),
+    el("div", { class: "audit-tile-hero" },
+      el("span", { class: "audit-big" + (inflationHigh ? " is-bad" : "") }, `${(health.copy_inflation_ratio || 0).toFixed(2)}×`),
+      el("span", { class: "audit-unit" }, `${health.total_pages || 0} pages / ${health.independent_texts || 0} texts`)),
+    el("div", { class: "audit-sub-block" },
+      el("div", { class: "audit-bar-row" },
+        el("div", { class: "audit-bar-head" },
+          el("span", { class: "audit-bar-key" }, "Single-source claims"),
+          el("span", { class: "audit-bar-val" + (singleShare >= 80 ? " is-bad" : "") }, `${health.single_source_claims || 0}/${health.total_claims || 0} (${singleShare}%)`)),
+        el("div", { class: "audit-bar-track" },
+          el("div", { class: "audit-bar-fill" + (singleShare >= 80 ? " is-bad" : ""), style: `width: ${singleShare}%` }))),
+      el("div", { class: "audit-bar-row" },
+        el("div", { class: "audit-bar-head" },
+          el("span", { class: "audit-bar-key" }, "Contested claims"),
+          el("span", { class: "audit-bar-val" + (health.contested_claims ? " is-bad" : "") }, `${health.contested_claims || 0}/${health.total_claims || 0} (${contestedShare}%)`)),
+        el("div", { class: "audit-bar-track" },
+          el("div", { class: "audit-bar-fill is-bad", style: `width: ${contestedShare}%` })))));
+
+  // 4. Temporal recency
+  const hist = temp.year_histogram || [];
+  const histMax = Math.max(1, ...hist.map((y) => y.count || 0));
+  const yearRange = (temp.oldest_year && temp.newest_year)
+    ? (temp.oldest_year === temp.newest_year ? String(temp.oldest_year) : `${temp.oldest_year}–${temp.newest_year}`)
+    : "no dates";
+  const temporalTile = el("div", { class: "audit-tile" },
+    el("span", { class: "audit-tile-eyebrow" }, "Temporal Recency"),
+    el("div", { class: "audit-tile-hero" },
+      el("span", { class: "audit-big" }, yearRange),
+      temp.median_year ? el("span", { class: "audit-unit" }, `median ${temp.median_year}`) : null),
+    el("div", { class: "audit-kv-grid" },
+      el("div", { class: "audit-kv" }, el("span", { class: "audit-kv-l" }, "Dated"), el("span", { class: "audit-kv-v" }, String(temp.dated_pages || 0))),
+      el("div", { class: "audit-kv" }, el("span", { class: "audit-kv-l" }, "Undated"), el("span", { class: "audit-kv-v" + ((temp.undated_share || 0) >= 0.5 ? " is-bad" : "") }, `${temp.undated_pages || 0} (${Math.round((temp.undated_share || 0) * 100)}%)`))),
+    hist.length
+      ? el("div", { class: "audit-hist", role: "img", "aria-label": "Publication year histogram" },
+        hist.map((y) => {
+          const hPct = Math.max(8, Math.round((y.count / histMax) * 100));
+          return el("div", { class: "audit-hist-col", title: `${y.year}: ${plural(y.count, "page")}` },
+            el("span", { class: "audit-hist-n" }, String(y.count)),
+            el("div", { class: "audit-hist-bar-wrap" },
+              el("div", { class: "audit-hist-bar", style: `height: ${hPct}%` })),
+            el("span", { class: "audit-hist-yr" }, String(y.year).slice(-2)));
+        }))
+      : el("p", { class: "note" }, "No dated pages yet."));
+
+  // 5. Review-gate audit
+  const reviewTile = el("div", { class: "audit-tile" },
+    el("span", { class: "audit-tile-eyebrow" }, "Review-Gate Audit"),
+    el("div", { class: "audit-tile-hero" },
+      el("span", { class: "audit-big" }, String(rev.kept || 0)),
+      el("span", { class: "audit-unit" }, `kept · ${rev.rejected || 0} rejected` + (rev.unreviewed ? ` · ${rev.unreviewed} unreviewed` : ""))),
+    el("div", { class: "audit-sub-block" },
+      el("span", { class: "control-label" }, "Rejected by reason"),
+      rev.rejected_by_reason && rev.rejected_by_reason.length
+        ? renderHBarRows(rev.rejected_by_reason, (k) => reasonNames[k] || k)
+        : el("p", { class: "note" }, "No pages rejected by the review gate.")));
+
+  body.replaceChildren(domainTile, langTile, copyTile, temporalTile, reviewTile);
+}
+
+async function searchFragilityCounter(s) {
+  const state = { status: "loading", open: true, res: null, error: "", adding: new Set(), addingAll: false, addError: "" };
+  fragilityCounter.set(s.url, state);
+  if (lastHealthReport) renderFragility(lastHealthReport.fragility);
+  try {
+    state.res = await send("POST", "/api/counter-evidence", {
+      claim: s.title || s.domain || s.url,
+      context: (lab && lab.name) || "",
+      exclude_url: isUpload(s.url) ? "" : s.url,
+      lab_id: labID,
+    });
+    state.status = "done";
+  } catch (err) {
+    state.status = "error";
+    state.error = err.message;
+  }
+  if (lastHealthReport) renderFragility(lastHealthReport.fragility);
+}
+
+function renderFragility(fragility) {
+  const chips = $("fragilityHeaderChips");
+  const body = $("fragilityBody");
+  if (!fragility) {
+    chips.replaceChildren();
+    body.replaceChildren(el("p", { class: "note" }, "Source fragility diagnostics are unavailable on this server."));
+    return;
+  }
+
+  const spof = fragility.single_point_of_failure_count || 0;
+  chips.replaceChildren(
+    el("span", { class: "chip" + (spof > 0 ? " bad" : "") }, el("b", {}, spof), " single-point-of-failure"),
+    el("span", { class: "chip" }, el("b", {}, fragility.total_sources_evaluated || 0), " sources evaluated"),
+  );
+
+  const list = fragility.sources || [];
+  if (!list.length) {
+    body.replaceChildren(el("p", { class: "note" }, "No load-bearing fragility sources detected yet. Add and digest sources to analyze blast radius."));
+    return;
+  }
+
+  body.replaceChildren(
+    el("ol", { class: "frag-list" }, list.map((s) => {
+      const risk = s.risk_level || "low";
+      const cState = fragilityCounter.get(s.url);
+      const cBusy = Boolean(cState && cState.status === "loading");
+      const cLabel = cBusy ? "Searching…" : cState && cState.status === "done" && cState.open ? "↻ Counter-evidence" : "◎ Counter-evidence";
+      const affectedHyps = s.affected_hypotheses || [];
+      const affectedArts = s.affected_artifacts || [];
+
+      return el("li", { class: "frag-card risk-" + risk },
+        el("div", { class: "frag-head" },
+          el("div", { class: "frag-title-col" },
+            el("div", { class: "frag-badges" },
+              el("span", { class: "risk-badge risk-" + risk }, `${risk} risk`),
+              el("span", { class: "frag-score" }, `score ${s.fragility_score || 0}`),
+              s.cluster_size > 1 ? el("span", { class: "tag" }, `cluster of ${s.cluster_size}`) : null),
+            el("a", {
+              class: "frag-title",
+              href: pageHref(s.url),
+              target: "_blank",
+              rel: "noopener noreferrer",
+            }, s.title || s.domain || host(s.url)),
+            el("div", { class: "work-meta" },
+              [s.domain || host(s.url), s.published_at ? fmtDate(s.published_at) : null].filter(Boolean).join(" · "))),
+          el("div", { class: "frag-metrics" },
+            el("div", { class: "frag-stat" },
+              el("span", { class: "frag-stat-v" + (s.sole_claims > 0 ? " is-bad" : "") }, `${s.sole_claims || 0}/${s.total_claims || 0}`),
+              el("span", { class: "frag-stat-l" }, "sole claims")),
+            el("div", { class: "frag-stat" },
+              el("span", { class: "frag-stat-v" + (s.sole_hypotheses > 0 ? " is-bad" : "") }, String(s.sole_hypotheses || 0)),
+              el("span", { class: "frag-stat-l" }, "sole hyps")),
+            el("div", { class: "frag-stat" },
+              el("span", { class: "frag-stat-v" }, String(s.artifact_refs || 0)),
+              el("span", { class: "frag-stat-l" }, "report refs")))),
+        s.impact_summary ? el("p", { class: "frag-impact" }, s.impact_summary) : null,
+        (affectedHyps.length || affectedArts.length) ? el("div", { class: "frag-refs" },
+          ...affectedHyps.map((h) => el("button", {
+            type: "button",
+            class: "frag-ref-pill",
+            onclick: () => showTab("hypotheses"),
+            title: `Hypothesis (${h.status}) — loses ${h.side}`,
+          }, `H · ${h.statement}`)),
+          ...affectedArts.map((a) => el("a", {
+            class: "frag-ref-pill",
+            href: `/labs/${labID}/artifacts/${a.artifact_id}`,
+          }, `Report v${a.version} · ${a.title}`))) : null,
+        el("div", { class: "frag-actions buttons" },
+          provenanceButton({ url: s.url }, "Inspect chain"),
+          el("button", {
+            type: "button",
+            class: "action small",
+            disabled: cBusy,
+            onclick: () => {
+              if (cState && cState.status === "done" && !cState.open) {
+                cState.open = true;
+                renderFragility(fragility);
+                return;
+              }
+              searchFragilityCounter(s);
+            },
+          }, cLabel)),
+        counterFindingsPanel(cState));
+    })));
+}
+
+async function loadHealth() {
+  try {
+    const res = await call(`${base}/health`);
+    if (res.status === 503 || res.status === 404) {
+      lastHealthReport = null;
+      renderHealth(null);
+      renderFragility(null);
+      $("countAudit").textContent = "";
+      return;
+    }
+    const report = await res.json();
+    if (!res.ok) throw new Error(report.error || res.statusText);
+    lastHealthReport = report;
+    renderHealth(report.health);
+    renderFragility(report.fragility);
+    const warnCount = ((report.health && report.health.warnings) || []).length;
+    const highFrag = ((report.fragility && report.fragility.sources) || []).filter((s) => s.risk_level === "high").length;
+    const badge = warnCount + highFrag;
+    $("countAudit").textContent = badge || "";
+  } catch (err) {
+    $("healthBody").replaceChildren(el("p", { class: "error" }, err.message));
+    $("fragilityBody").replaceChildren(el("p", { class: "error" }, err.message));
+  }
+}
+
+async function loadAudit() {
+  await Promise.all([loadProtocol(), loadPRISMA(), loadHealth()]);
+}
+
+$("auditRefresh").addEventListener("click", async () => {
+  $("auditRefresh").disabled = true;
+  $("auditMetaNote").textContent = "Refreshing audit diagnostics…";
+  try {
+    await loadAudit();
+    $("auditMetaNote").textContent = "Systematic protocol, PRISMA screening funnel, information-theoretic corpus health, and load-bearing source fragility.";
+  } finally {
+    $("auditRefresh").disabled = false;
+  }
+});
+
+// ---- Unified Claim Provenance Drawer (GET /api/labs/{id}/provenance) ----
+let provSeq = 0;
+
+function provenanceButton(query, label = "Chain") {
+  return el("button", {
+    type: "button",
+    class: "action small prov-btn",
+    title: "Inspect deterministic claim provenance chain",
+    onclick: (e) => {
+      e.stopPropagation();
+      openProvenance(query);
+    },
+  }, "⟐ " + label);
+}
+
+function closeProvenance() {
+  $("provDrawer").classList.remove("open");
+  $("provBackdrop").classList.remove("open");
+  $("provDrawer").hidden = true;
+  $("provBackdrop").hidden = true;
+}
+
+$("provClose").addEventListener("click", closeProvenance);
+$("provBackdrop").addEventListener("click", closeProvenance);
+
+const epistemicMeta = {
+  corroborated_cross_lang: { label: "◎ Corroborated · Cross-Lang", cls: "status-cross" },
+  corroborated: { label: "✓ Corroborated", cls: "status-ok" },
+  contested: { label: "⇄ Contested", cls: "status-bad" },
+  single_source: { label: "○ Single Source", cls: "status-neutral" },
+  superseded: { label: "◇ Superseded", cls: "status-bad" },
+};
+
+function renderProvenanceChain(chain) {
+  const claim = chain.claim || {};
+  const ep = chain.epistemic_status || {};
+  const epInfo = epistemicMeta[ep.status] || { label: ep.status || "Unknown", cls: "status-neutral" };
+  const support = chain.support_cluster || [];
+  const contradictions = chain.contradictions || [];
+  const zombie = chain.zombie_alert || null;
+  const downstream = chain.downstream_impact || {};
+  const hyps = downstream.hypotheses || [];
+  const arts = downstream.artifacts || [];
+
+  const claimMetaPills = [
+    claim.about ? el("span", { class: "tag" }, claim.about) : null,
+    claim.languages && claim.languages.length
+      ? el("span", { class: "tag" + (claim.cross_language ? " cross-lang" : "") }, claim.languages.join(" + "))
+      : (claim.language ? el("span", { class: "tag" }, claim.language) : null),
+    el("span", { class: "tag lab" }, `${plural(claim.independent_texts || 0, "independent text")} · ${plural(claim.raw_pages || 0, "raw page")}`),
+    claim.stale ? el("span", { class: "tag bad" }, "stale") : null,
+  ].filter(Boolean);
+
+  const zombieBox = zombie ? el("div", { class: "eg-zombie-box prov-zombie" },
+    el("p", { class: "eg-zombie-head" }, "◇ Superseded / Zombie Alert"),
+    zombie.message ? el("p", { class: "prov-zombie-msg" }, zombie.message) : null,
+    el("p", { class: "eg-zombie-meta" }, [
+      zombie.origin_date ? `Origin ${fmtDate(zombie.origin_date)}` : null,
+      zombie.contested_by ? `Contested${zombie.contested_date ? " " + fmtDate(zombie.contested_date) : ""} by “${zombie.contested_by}”` : null,
+    ].filter(Boolean).join(" · ")),
+    zombie.echo_url ? el("p", { class: "eg-zombie-meta" },
+      "Echoed by ",
+      el("a", { href: pageHref(zombie.echo_url), target: "_blank", rel: "noopener noreferrer" }, zombie.echo_title || host(zombie.echo_url)),
+      zombie.echo_date ? ` (${fmtDate(zombie.echo_date)})` : "") : null) : null;
+
+  const supportBlock = el("div", { class: "inspector-block" },
+    el("span", { class: "inspector-label" }, `Independent Support Clusters (${support.length})`),
+    support.length
+      ? el("ul", { class: "prov-list" }, support.map((s) => {
+        const dups = s.duplicate_urls || [];
+        const qHref = (!isUpload(s.url) && s.quote) ? textFragment(s.url, s.quote) : "";
+        return el("li", { class: "prov-item" },
+          el("div", { class: "prov-item-head" },
+            el("a", { href: pageHref(s.url), target: "_blank", rel: "noopener noreferrer", class: "prov-item-title" },
+              s.title || s.domain || host(s.url)),
+            el("div", { class: "prov-item-meta" },
+              el("span", {}, s.domain || host(s.url)),
+              s.published_at ? el("span", {}, fmtDate(s.published_at)) : (s.fetched_at ? el("span", {}, "fetched " + fmtDate(s.fetched_at)) : null),
+              s.language ? el("span", { class: "tag" }, s.language) : null,
+              s.review_verdict ? el("span", { class: "tag" + (s.review_verdict === "skip" ? " bad" : "") }, "review: " + s.review_verdict) : null)),
+          s.quote ? el("blockquote", { class: "inspector-quote prov-quote" }, `“${s.quote}”`) : null,
+          qHref ? el("a", { class: "link prov-qlink", href: qHref, target: "_blank", rel: "noopener noreferrer" }, "open at exact quote ↗") : null,
+          dups.length ? el("details", { class: "options prov-dups" },
+            el("summary", {}, `+ ${plural(dups.length, "duplicate / reprint URL")} collapsed`),
+            el("ul", { class: "prov-dup-list" }, dups.map((u) => el("li", {},
+              el("a", { href: pageHref(u), target: "_blank", rel: "noopener noreferrer" }, host(u) + shortPath(u)))))) : null);
+      }))
+      : el("p", { class: "note" }, "No support clusters recorded."));
+
+  const contraBlock = contradictions.length ? el("div", { class: "inspector-block" },
+    el("span", { class: "inspector-label prov-contra-label" }, `⇄ Contradicting Claims (${contradictions.length})`),
+    el("ul", { class: "prov-list" }, contradictions.map((c) => el("li", { class: "prov-item is-contra" },
+      el("div", { class: "prov-contra-head" },
+        el("p", { class: "prov-contra-claim" }, c.claim),
+        c.fact_id ? provenanceButton({ factID: c.fact_id }, "Open") : null),
+      el("div", { class: "prov-item-meta" },
+        el("span", {}, plural(c.independent_texts || 0, "independent text")),
+        c.latest_date ? el("span", {}, fmtDate(c.latest_date)) : null,
+        c.about ? el("span", {}, c.about) : null),
+      c.sources && c.sources.length ? el("ul", { class: "prov-contra-sources" }, c.sources.map((src) => el("li", {},
+        el("a", { href: pageHref(src.url), target: "_blank", rel: "noopener noreferrer" }, src.title || src.domain || host(src.url)),
+        src.published_at ? el("span", { class: "work-meta" }, " · " + fmtDate(src.published_at)) : null,
+        src.quote ? el("blockquote", { class: "fact-quote" }, `“${src.quote}”`) : null))) : null)))) : null;
+
+  const impactBlock = el("div", { class: "inspector-block" },
+    el("span", { class: "inspector-label" }, "Downstream Impact"),
+    (!hyps.length && !arts.length)
+      ? el("p", { class: "note" }, "No downstream hypotheses or report versions reference this claim yet.")
+      : el("div", { class: "prov-impact-wrap" },
+        hyps.length ? el("div", { class: "prov-impact-group" },
+          el("span", { class: "control-label" }, `Hypotheses (${hyps.length})`),
+          el("ul", { class: "prov-impact-list" }, hyps.map((h) => el("li", {},
+            el("button", {
+              type: "button",
+              class: "prov-impact-btn",
+              onclick: () => { closeProvenance(); showTab("hypotheses"); },
+            },
+              el("span", { class: "tag" }, h.status),
+              el("span", { class: "tag" + (h.stance === "challenges" ? " bad" : "") }, h.stance),
+              el("span", { class: "prov-impact-text" }, h.statement)))))) : null,
+        arts.length ? el("div", { class: "prov-impact-group" },
+          el("span", { class: "control-label" }, `Reports & Artifacts (${arts.length})`),
+          el("ul", { class: "prov-impact-list" }, arts.map((a) => el("li", {},
+            el("a", { class: "prov-impact-link", href: `/labs/${labID}/artifacts/${a.artifact_id}` },
+              el("span", { class: "tag" }, `${a.kind || "report"} v${a.version}`),
+              el("span", { class: "prov-impact-text" }, a.title)),
+            a.sections && a.sections.length ? el("div", { class: "work-meta" }, "Sections: " + a.sections.join(" · ")) : null)))) : null));
+
+  $("provBody").replaceChildren(...[
+    el("div", { class: "prov-epistemic " + epInfo.cls },
+      el("span", { class: "prov-epistemic-badge " + epInfo.cls }, epInfo.label),
+      ep.explanation ? el("p", { class: "prov-epistemic-exp" }, ep.explanation) : null),
+    el("div", { class: "inspector-block" },
+      el("span", { class: "inspector-label" }, "Claim"),
+      el("p", { class: "inspector-claim" }, claim.claim || "—"),
+      el("div", { class: "eg-badges" }, claimMetaPills)),
+    zombieBox,
+    supportBlock,
+    contraBlock,
+    impactBlock,
+  ].filter(Boolean));
+}
+
+async function openProvenance(query) {
+  const seq = ++provSeq;
+  const params = new URLSearchParams();
+  if (query && query.factID) {
+    params.set("fact_id", query.factID);
+  } else if (query && query.url) {
+    params.set("url", query.url);
+    if (query.quote) params.set("quote", query.quote);
+  } else {
+    return;
+  }
+
+  $("provBackdrop").hidden = false;
+  $("provDrawer").hidden = false;
+  requestAnimationFrame(() => {
+    $("provBackdrop").classList.add("open");
+    $("provDrawer").classList.add("open");
+  });
+  $("provBody").replaceChildren(
+    el("div", { class: "harness-loading" },
+      el("span", { class: "step-dot", "aria-hidden": "true" }),
+      el("span", {}, "Resolving deterministic provenance chain…")));
+
+  try {
+    const chain = await api(`${base}/provenance?${params.toString()}`);
+    if (seq !== provSeq) return;
+    renderProvenanceChain(chain);
+  } catch (err) {
+    if (seq !== provSeq) return;
+    $("provBody").replaceChildren(
+      el("div", { class: "inspector-block" },
+        el("p", { class: "error", role: "alert" }, err.message),
+        el("p", { class: "note" }, "This source or quote may not have digested fact-ledger claims yet.")));
+  }
 }
 
 // Arriving from Look up with a question to make a report of: outline it.
