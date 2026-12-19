@@ -619,6 +619,7 @@ p { margin: 0 0 0.9rem; }
 .tag.web { border-color: var(--red); color: var(--red); }
 .tag.ok { border-color: var(--ok); color: var(--ok); }
 .tag.bad { border-color: var(--red); color: var(--red); background: var(--red-soft); }
+.tag.cross-lang { border-color: var(--fg); color: var(--fg); }
 
 /* ---- Form Fields & Checkboxes ---- */
 .field { display: grid; gap: 0.3rem; min-width: 0; }
@@ -1702,6 +1703,37 @@ body.asked .lookup-hero-head { display: none; }
 .fact-others.copy { border-left-color: var(--muted); }
 .fact-against { border-left: 2px solid var(--red); background: var(--red-soft); padding: 0.65rem 0.85rem; }
 .fact-others .fact-claim, .fact-against .fact-claim { font-size: 0.88rem; }
+.fact-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem 0.85rem;
+}
+.fact-foot .work-meta { margin-top: 0; }
+.fact-counter {
+  margin-top: 0.65rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 0.5rem;
+}
+.fact-counter > .note, .fact-counter > .error { margin: 0; }
+.fact-counter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem 0.75rem;
+}
+.fact-counter-bar .work-meta, .fact-counter-bar .error { margin: 0; }
+.fact-counter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+.fact-counter-err { margin: 0; font-size: 0.8rem; }
 
 /* ---- Research Map & Cytoscape Graph ---- */
 .research-budget { display: flex; flex-wrap: wrap; gap: 0.6rem 1.4rem; font-size: 0.86rem; color: var(--muted); align-items: center; }
@@ -2199,6 +2231,27 @@ body.no-scroll { overflow: hidden; }
 .counter-reason {
   margin: 0;
   font-size: 0.78rem;
+}
+.counter-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.counter-item-meta .work-meta { margin-top: 0; }
+.counter-add { color: var(--fg); }
+.counter-add:hover { color: var(--red); }
+.counter-added {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 0.06rem 0.45rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--fg);
+  white-space: nowrap;
 }
 
 /* ---- Utilities ---- */

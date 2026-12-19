@@ -553,6 +553,140 @@ async function loadPages() {
 // its face. What contradicts any of them shows under it.
 let ledger = null;
 const openGroups = new Set();
+const factCounter = new Map();
+const addedCounterURLs = new Set();
+const counterStanceGlyphs = { challenges: "△", nuances: "◐", supports: "✓", unclear: "·" };
+
+function urlInLab(url) {
+  return Boolean(url && (addedCounterURLs.has(url) || (lab && lab.sources && lab.sources.some((s) => s.url === url))));
+}
+
+async function searchFactCounter(f) {
+  const state = { status: "loading", open: true, res: null, error: "", adding: new Set(), addingAll: false, addError: "" };
+  factCounter.set(f.id, state);
+  factList.redraw();
+  try {
+    state.res = await send("POST", "/api/counter-evidence", {
+      claim: f.claim,
+      context: lab ? lab.name : "",
+      exclude_url: isUpload(f.url) ? "" : f.url,
+      lab_id: labID,
+    });
+    state.status = "done";
+  } catch (err) {
+    state.status = "error";
+    state.error = err.message;
+  }
+  factList.redraw();
+}
+
+async function addCounterSources(state, urls, bulk) {
+  const fresh = urls.filter((u) => u && !urlInLab(u));
+  if (!fresh.length) return;
+  state.addError = "";
+  if (bulk) state.addingAll = true;
+  else fresh.forEach((u) => state.adding.add(u));
+  factList.redraw();
+  try {
+    await send("POST", `${base}/sources`, { sources: fresh.map((url) => ({ url, scope: "page" })) });
+    fresh.forEach((u) => addedCounterURLs.add(u));
+    load();
+  } catch (err) {
+    state.addError = err.message;
+  } finally {
+    if (bulk) state.addingAll = false;
+    else fresh.forEach((u) => state.adding.delete(u));
+    factList.redraw();
+  }
+}
+
+function counterButton(f) {
+  const st = factCounter.get(f.id);
+  const busy = Boolean(st && st.status === "loading");
+  const label = busy ? "Searching…" : st && st.status === "done" && st.open ? "↻ Search again" : "◎ Counter-evidence";
+  return el("button", {
+    type: "button",
+    class: "action small fact-counter-btn",
+    disabled: busy,
+    onclick: () => {
+      if (st && st.status === "done" && !st.open) {
+        st.open = true;
+        factList.redraw();
+        return;
+      }
+      searchFactCounter(f);
+    },
+  }, label);
+}
+
+function factCounterPanel(f) {
+  const st = factCounter.get(f.id);
+  if (!st || !st.open) return null;
+
+  if (st.status === "loading") {
+    return el("div", { class: "fact-counter" },
+      el("p", { class: "note" }, "Searching counter-evidence…"));
+  }
+
+  if (st.status === "error") {
+    return el("div", { class: "fact-counter" },
+      el("div", { class: "fact-counter-bar" },
+        el("p", { class: "error" }, st.error),
+        el("button", { type: "button", class: "link", onclick: () => { st.open = false; factList.redraw(); } }, "hide")));
+  }
+
+  const res = st.res || {};
+  const findings = res.findings || [];
+  const challenges = findings.filter((item) => item.stance === "challenges" && item.url);
+  const unaddedChallenges = challenges.filter((item) => !urlInLab(item.url));
+
+  let bulkAction = null;
+  if (challenges.length > 0) {
+    bulkAction = unaddedChallenges.length > 0
+      ? el("button", {
+        type: "button",
+        class: "action small",
+        disabled: st.addingAll,
+        onclick: () => addCounterSources(st, unaddedChallenges.map((c) => c.url), true),
+      }, st.addingAll ? "Adding…" : "+ Add challenges to lab")
+      : el("span", { class: "counter-added" }, "✓ added");
+  }
+
+  return el("div", { class: "fact-counter" },
+    el("div", { class: "fact-counter-bar" },
+      res.queries && res.queries.length
+        ? el("span", { class: "work-meta counter-queries" }, "Queries: " + res.queries.join(" · "))
+        : el("span", { class: "work-meta" }, "Counter-evidence"),
+      el("div", { class: "fact-counter-actions" },
+        bulkAction,
+        el("button", { type: "button", class: "link", onclick: () => { st.open = false; factList.redraw(); } }, "hide"))),
+    st.addError ? el("p", { class: "error fact-counter-err", role: "alert" }, st.addError) : null,
+    findings.length
+      ? el("ul", { class: "counter-list" }, findings.slice(0, 6).map((item) => {
+        const stance = item.stance || "unclear";
+        const addable = (stance === "challenges" || stance === "nuances") && Boolean(item.url);
+        const added = addable && urlInLab(item.url);
+        const adding = addable && st.adding.has(item.url);
+        return el("li", { class: "counter-item " + stance },
+          el("div", { class: "counter-item-head" },
+            el("span", { class: "stance-pill " + stance }, `${counterStanceGlyphs[stance] || "·"} ${stance}`),
+            el("div", { class: "counter-item-meta" },
+              el("span", { class: "work-meta" }, hostOf(item.url) || item.engine || ""),
+              addable
+                ? (added
+                  ? el("span", { class: "counter-added" }, "✓ added")
+                  : el("button", {
+                    type: "button",
+                    class: "link counter-add",
+                    disabled: adding || st.addingAll,
+                    onclick: () => addCounterSources(st, [item.url], false),
+                  }, adding ? "adding…" : "+ Add to lab"))
+                : null)),
+          el("a", { href: item.url, target: "_blank", rel: "noopener noreferrer", class: "counter-link" }, item.title || item.url),
+          item.reason ? el("p", { class: "note counter-reason" }, item.reason) : null);
+      }))
+      : el("p", { class: "note" }, "No external counter-evidence results found."));
+}
 
 function factSource(f) {
   return el("div", { class: "work-meta" },
@@ -574,10 +708,15 @@ function groupItem(g) {
   return el("li", { class: "fact" + (f.stale ? " stale" : "") + (g.against.length ? " contested" : "") },
     el("p", { class: "fact-claim" }, f.claim,
       onPages > 1 ? toggle : null,
+      g.crossLanguage ? el("span", { class: "tag cross-lang", title: "Corroborated by independent texts in different languages" },
+        g.languages.length ? "cross-lang · " + g.languages.join("+") : "cross-lang") : null,
       g.against.length ? el("span", { class: "tag bad" }, "contested") : null,
       f.stale ? el("span", { class: "tag", title: "A later version of the page no longer has these sentences" }, "page changed") : null),
     el("blockquote", { class: "fact-quote" }, f.quote),
-    factSource(f),
+    el("div", { class: "fact-foot" },
+      factSource(f),
+      !f.stale ? counterButton(f) : null),
+    !f.stale ? factCounterPanel(f) : null,
     open ? el("ul", { class: "fact-others" + (g.pages > 1 ? "" : " copy") }, others.map((o) => el("li", {},
       el("p", { class: "fact-claim" }, o.claim), el("blockquote", { class: "fact-quote" }, o.quote), factSource(o)))) : null,
     g.against.length ? el("ul", { class: "fact-against" }, g.against.map((o) => el("li", {},
@@ -589,11 +728,16 @@ function groupsOfFacts(facts) {
   const byID = new Map(facts.map((f) => [f.id, f]));
   const groups = new Map();
   for (const f of facts) {
-    const g = groups.get(f.group) || { facts: [], pages: f.agree, against: [] };
+    const g = groups.get(f.group) || { facts: [], pages: f.agree, against: [], crossLanguage: false, languages: [] };
     g.facts.push(f);
+    if (f.cross_language) g.crossLanguage = true;
+    for (const lang of f.languages || []) {
+      if (lang && !g.languages.includes(lang)) g.languages.push(lang);
+    }
     groups.set(f.group, g);
   }
   for (const g of groups.values()) {
+    g.languages.sort();
     // Agreement counts texts: a reprint, or a page quoting another, is on
     // more pages than it is texts, and is shown as such rather than hidden.
     g.onPages = new Set(g.facts.map((f) => f.url)).size;
@@ -610,6 +754,7 @@ const factList = listView({
   filters: [
     ["live", "current", (g) => !g.facts[0].stale],
     ["agreed", "agreed by 2+", (g) => g.pages > 1],
+    ["cross", "cross-language", (g) => g.crossLanguage],
     ["contested", "contested", (g) => g.against.length > 0],
     ["copied", "one text, several pages", (g) => g.onPages > g.pages],
     ["stale", "changed since", (g) => g.facts[0].stale],
@@ -649,6 +794,7 @@ async function loadFacts() {
   const said = [
     `${plural(live, "fact")} from ${ledger.digested} of ${plural(ledger.pages, "page")}`,
     ledger.agreed ? `${ledger.agreed} stated by two pages or more` : (live ? "none stated by two pages yet" : null),
+    ledger.cross_language ? `${ledger.cross_language} corroborated across languages` : null,
     ledger.contested ? `${ledger.contested} contested by another page` : null,
   ];
   const how = [
@@ -980,6 +1126,7 @@ function renderOverview() {
       ledger.digested + ledger.waiting < ledger.pages ? ["digesting the rest…"] : null,
       ledger.waiting ? [`${ledger.waiting} waiting for the index`] : null,
       ledger.agreed ? [`${ledger.agreed} agreed by 2+ texts`, () => { showTab("facts"); factList.show("agreed"); }] : null,
+      ledger.cross_language ? [`${ledger.cross_language} cross-language`, () => { showTab("facts"); factList.show("cross"); }] : null,
       ledger.contested ? [`${ledger.contested} contested`, () => { showTab("facts"); factList.show("contested"); }] : null,
       stale ? [`${stale} no longer on their page`, () => { showTab("facts"); factList.show("stale"); }] : null,
     ]));
