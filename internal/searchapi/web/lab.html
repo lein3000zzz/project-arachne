@@ -92,6 +92,8 @@
       <button type="button" class="tab" role="tab" data-main-tab="overview" data-tab="overview" aria-selected="true">Workspace</button>
       <button type="button" class="tab" role="tab" data-main-tab="knowledge" data-tab="knowledge" aria-selected="false">Knowledge <span class="count" id="countKnowledge"></span></button>
       <button type="button" class="tab" role="tab" data-main-tab="research" data-tab="research" id="tabResearch" hidden aria-selected="false">Research Map <span class="count" id="countResearch"></span></button>
+      <button type="button" class="tab" role="tab" data-main-tab="hypotheses" data-tab="hypotheses" id="tabHypotheses" aria-selected="false">Hypotheses <span class="count" id="countHypotheses"></span></button>
+      <button type="button" class="tab" role="tab" data-main-tab="matrices" data-tab="matrices" id="tabMatrices" aria-selected="false">Matrices <span class="count" id="countMatrices"></span></button>
       <button type="button" class="tab" role="tab" data-main-tab="artifacts" data-tab="artifacts" aria-selected="false">Reports <span class="count" id="countArtifacts"></span></button>
     </nav>
   </div>
@@ -274,6 +276,61 @@
     </div>
   </section>
 
+  <section class="panel" id="hypotheses" role="tabpanel" hidden>
+    <div class="settings-card hyp-new-card">
+      <h2>New hypothesis</h2>
+      <form id="hypForm" class="ask">
+        <div class="field">
+          <label for="hypStatement">Statement</label>
+          <textarea id="hypStatement" maxlength="600" placeholder="e.g. Small local models outperform passage RAG when reading a pre-digested fact ledger" required></textarea>
+        </div>
+        <div class="field">
+          <label for="hypNotes">Notes (optional)</label>
+          <input id="hypNotes" maxlength="4000" placeholder="scope, assumptions, or what would falsify this" autocomplete="off">
+        </div>
+        <div class="buttons">
+          <button class="action primary" id="hypAddGo">Add hypothesis</button>
+          <span class="note" id="hypFormNote" aria-live="polite"></span>
+        </div>
+      </form>
+    </div>
+    <p class="note" id="hypListNote" aria-live="polite"></p>
+    <div id="hypothesisList" class="hyp-list"></div>
+  </section>
+
+  <section class="panel" id="matrices" role="tabpanel" hidden>
+    <div class="settings-card matrix-builder">
+      <h2>Build evidence matrix</h2>
+      <form id="matrixForm" class="ask">
+        <div class="matrix-builder-fields">
+          <div class="field">
+            <label for="matrixTitle">Title (optional)</label>
+            <input id="matrixTitle" maxlength="200" placeholder="e.g. Architecture &amp; benchmark comparison" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="matrixPrompt">Focus / comparison goal (optional)</label>
+            <input id="matrixPrompt" maxlength="1000" placeholder="Compare methods, benchmarks, hardware requirements, and limitations" autocomplete="off">
+          </div>
+        </div>
+        <div class="matrix-cols-head">
+          <span class="control-label">Columns (1–6)</span>
+          <div class="buttons">
+            <button type="button" class="action small" id="matrixSuggest">✦ Suggest columns</button>
+            <button type="button" class="action small" id="matrixAddCol">+ Add column</button>
+          </div>
+        </div>
+        <div id="matrixColsList" class="matrix-cols-list"></div>
+        <div class="buttons">
+          <button class="action primary" id="matrixBuildGo">Build matrix</button>
+          <span class="note" id="matrixFormNote" aria-live="polite"></span>
+        </div>
+      </form>
+    </div>
+    <div id="matrixSwitcher" class="matrix-switcher" role="group" aria-label="Saved evidence matrices" hidden></div>
+    <p class="note" id="matrixNote" aria-live="polite"></p>
+    <div id="matrixViewer" class="matrix-viewer"></div>
+  </section>
+
   <section class="panel" id="artifacts" role="tabpanel" hidden>
     <div class="settings-card">
       <form id="reportForm" class="ask">
@@ -398,10 +455,10 @@ $("labAskForm").addEventListener("submit", (e) => {
   if (q) labAnswerView.ask(q);
 });
 
-// ---- 4-view navigation (Workspace, Knowledge subviews, Research Map, Reports + Settings) ----
-const tabs = ["overview", "sources", "research", "facts", "egraph", "references", "artifacts", "pages", "settings"];
+// ---- lab navigation (Workspace, Knowledge subviews, Research Map, Hypotheses, Matrices, Reports + Settings) ----
+const tabs = ["overview", "sources", "research", "facts", "egraph", "references", "hypotheses", "matrices", "artifacts", "pages", "settings"];
 const knowledgeSubs = ["facts", "egraph", "sources", "pages", "references"];
-const tabAliases = { web: "research", reports: "artifacts", graph: "egraph" };
+const tabAliases = { web: "research", reports: "artifacts", graph: "egraph", hypothesis: "hypotheses", matrix: "matrices" };
 let current = "overview";
 let lastKnowledgeSub = "";
 
@@ -601,6 +658,7 @@ function urlInLab(url) {
 function redrawCounterHosts() {
   factList.redraw();
   if (current === "egraph") showEgPicked();
+  if (current === "hypotheses") renderHypotheses();
 }
 
 async function searchFactCounter(f) {
@@ -661,8 +719,7 @@ function counterButton(f) {
   }, label);
 }
 
-function factCounterPanel(f) {
-  const st = factCounter.get(f.id);
+function counterFindingsPanel(st) {
   if (!st || !st.open) return null;
 
   if (st.status === "loading") {
@@ -728,6 +785,10 @@ function factCounterPanel(f) {
           item.reason ? el("p", { class: "note counter-reason" }, item.reason) : null);
       }))
       : el("p", { class: "note" }, "No external counter-evidence results found."));
+}
+
+function factCounterPanel(f) {
+  return counterFindingsPanel(factCounter.get(f.id));
 }
 
 function factSource(f) {
@@ -1041,7 +1102,10 @@ async function load() {
   renderEngines(lab.engines);
   renderWatch(lab);
 
-  const [researching, building] = await Promise.all([loadResearch(), loadArtifacts(), loadPages(), loadReferences(), loadQuality(), loadFacts(), loadGaps(), loadChanges()]);
+  const [researching, building] = await Promise.all([
+    loadResearch(), loadArtifacts(), loadPages(), loadReferences(), loadQuality(), loadFacts(), loadGaps(), loadChanges(),
+    loadHypotheses(), loadMatrices(),
+  ]);
   const kCount = (ledger && ledger.facts ? ledger.facts.length : 0) || allPages.length || lab.sources.length || "";
   if ($("countKnowledge")) $("countKnowledge").textContent = kCount;
   renderOverview();
@@ -1175,6 +1239,34 @@ function renderOverview() {
       ledger.contested ? [`${ledger.contested} contested`, () => { showTab("facts"); factList.show("contested"); }] : null,
       stale ? [`${stale} no longer on their page`, () => { showTab("facts"); factList.show("stale"); }] : null,
       ledger.facts.length ? ["Open Evidence Graph →", () => showTab("egraph")] : null,
+    ]));
+  }
+
+  if (hypothesesAvailable) {
+    const supported = hypothesisList.filter((h) => h.status === "supported").length;
+    const challenged = hypothesisList.filter((h) => h.status === "challenged" || h.status === "refuted").length;
+    const openCount = hypothesisList.filter((h) => h.status === "open").length;
+    cards.push(card("hypotheses", "Hypotheses", hypothesisList.length, hypothesisList.length ? [
+      supported ? [`${supported} supported`] : null,
+      challenged ? [`${challenged} challenged / refuted`] : null,
+      openCount ? [`${openCount} open`] : null,
+      ["latest: " + hypothesisList[0].statement, () => showTab("hypotheses")],
+    ] : [
+      ["none yet"],
+      ["Add a hypothesis →", () => showTab("hypotheses", "hypStatement")],
+    ]));
+  }
+
+  if (matricesAvailable) {
+    const runningM = matrixList.filter((m) => m.status === "running").length;
+    const conflictsM = matrixList.reduce((sum, m) => sum + matrixConflictCount(m), 0);
+    cards.push(card("matrices", "Matrices", matrixList.length, matrixList.length ? [
+      runningM ? [`${runningM} building…`] : null,
+      conflictsM ? [`${plural(conflictsM, "cell conflict")}`] : null,
+      ["latest: " + matrixList[0].title, () => { selectMatrix(matrixList[0].id); showTab("matrices"); }],
+    ] : [
+      ["none yet"],
+      ["Build a matrix →", () => showTab("matrices", "matrixPrompt")],
     ]));
   }
 
@@ -2813,6 +2905,660 @@ $("deleteLab").addEventListener("click", async () => {
     showError($("deleteLab"), err.message);
   }
 });
+
+// ---- hypotheses: falsifiable claims evaluated against the lab's fact ledger ----
+let hypothesesAvailable = true;
+let hypothesisList = [];
+let shownHypotheses = "";
+const hypEvaluating = new Set();
+const hypErrors = new Map();
+const hypCounter = new Map();
+
+const hypStatusGlyphs = {
+  open: "○",
+  supported: "✓",
+  challenged: "△",
+  inconclusive: "◐",
+  refuted: "✕",
+};
+
+async function loadHypotheses() {
+  try {
+    const res = await call(`${base}/hypotheses`);
+    if (res.status === 503) {
+      hypothesesAvailable = false;
+      $("tabHypotheses").hidden = true;
+      return;
+    }
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || res.statusText);
+    const list = body.hypotheses || [];
+    hypothesesAvailable = true;
+    $("tabHypotheses").hidden = false;
+    $("hypListNote").textContent = "";
+    const snap = JSON.stringify(list);
+    if (snap === shownHypotheses) return;
+    shownHypotheses = snap;
+    hypothesisList = list;
+    $("countHypotheses").textContent = hypothesisList.length || "";
+    renderHypotheses();
+  } catch (err) {
+    $("hypListNote").replaceChildren(el("span", { class: "error" }, err.message));
+  }
+}
+
+async function evaluateHypothesis(id) {
+  if (hypEvaluating.has(id)) return;
+  hypEvaluating.add(id);
+  hypErrors.delete(id);
+  renderHypotheses();
+  try {
+    const updated = await send("POST", `${base}/hypotheses/${id}/evaluate`);
+    const idx = hypothesisList.findIndex((x) => x.id === id);
+    if (idx >= 0) hypothesisList[idx] = updated;
+    else hypothesisList.unshift(updated);
+    shownHypotheses = JSON.stringify(hypothesisList);
+    renderOverview();
+  } catch (err) {
+    hypErrors.set(id, err.message);
+  } finally {
+    hypEvaluating.delete(id);
+    renderHypotheses();
+  }
+}
+
+async function searchHypothesisCounter(h) {
+  const state = { status: "loading", open: true, res: null, error: "", adding: new Set(), addingAll: false, addError: "" };
+  hypCounter.set(h.id, state);
+  renderHypotheses();
+  try {
+    state.res = await send("POST", "/api/counter-evidence", {
+      claim: h.statement,
+      context: (lab && lab.name) || "",
+      lab_id: labID,
+    });
+    state.status = "done";
+  } catch (err) {
+    state.status = "error";
+    state.error = err.message;
+  }
+  renderHypotheses();
+}
+
+function hypEvidenceItem(item) {
+  const href = item.url
+    ? ((!isUpload(item.url) && item.quote && textFragment(item.url, item.quote)) || pageHref(item.url))
+    : "";
+  const sourceNode = href
+    ? el("a", { href, target: "_blank", rel: "noopener noreferrer" }, item.title || host(item.url))
+    : el("span", {}, item.title || "source");
+  return el("li", { class: "hyp-ev-item" },
+    el("p", { class: "hyp-ev-claim" },
+      item.claim,
+      item.agree > 1 ? el("span", { class: "tag lab" }, `${item.agree} texts agree`) : null,
+      item.cross_language ? el("span", { class: "tag cross-lang" },
+        item.languages && item.languages.length ? "cross-lang · " + item.languages.join("+") : "cross-lang") : null),
+    item.quote ? el("blockquote", { class: "fact-quote hyp-ev-quote" }, `“${item.quote}”`) : null,
+    item.reason ? el("p", { class: "note hyp-ev-reason" }, item.reason) : null,
+    el("div", { class: "hyp-ev-foot" },
+      sourceNode,
+      item.published ? el("span", { class: "hyp-ev-date" }, fmtDate(item.published)) : null));
+}
+
+function hypEvidenceSection(title, cls, items) {
+  if (!items || !items.length) return null;
+  return el("div", { class: "hyp-ev-col " + cls },
+    el("div", { class: "hyp-ev-head" },
+      el("span", { class: "hyp-ev-title" }, title),
+      el("span", { class: "hyp-ev-count" }, String(items.length))),
+    el("ul", { class: "hyp-ev-list" }, items.map(hypEvidenceItem)));
+}
+
+function renderHypothesisDossier(d) {
+  const health = d.health || {};
+  const span = fmtDateSpan(health.earliest_date, health.latest_date);
+  const crossLang = Boolean(health.cross_language_support || health.cross_language_challenge);
+  const crossTitle = [
+    health.cross_language_support ? "supporting evidence across multiple languages" : null,
+    health.cross_language_challenge ? "challenging evidence across multiple languages" : null,
+  ].filter(Boolean).join("; ");
+
+  const sections = [
+    hypEvidenceSection("Supporting", "supports", d.supports),
+    hypEvidenceSection("Challenging", "challenges", d.challenges),
+    hypEvidenceSection("Nuancing", "nuances", d.nuances),
+  ].filter(Boolean);
+
+  const canResearch = !$("tabResearch").hidden;
+  const gapsBlock = d.gaps && d.gaps.length
+    ? el("div", { class: "hyp-gaps-wrap" },
+      el("span", { class: "control-label" }, "Research gaps"),
+      el("ul", { class: "hyp-gaps" }, d.gaps.map((gap) => el("li", { class: "hyp-gap-item" },
+        el("span", { class: "hyp-gap-text" }, gap),
+        el("div", { class: "buttons" },
+          canResearch
+            ? el("button", {
+              type: "button",
+              class: "action small",
+              onclick: () => {
+                showTab("research");
+                openDrawer("researchDrawer", "researchText");
+                $("researchText").value = gap;
+                $("researchText").focus();
+              },
+            }, "Research this →")
+            : el("a", { class: "action small", href: `/?q=${encodeURIComponent(gap)}&labs=${labID}` }, "Research this →"),
+          canResearch
+            ? el("a", { class: "link", href: `/?q=${encodeURIComponent(gap)}&labs=${labID}` }, "Look up ↗")
+            : null)))))
+    : null;
+
+  return el("div", { class: "hyp-dossier" },
+    el("div", { class: "hyp-health chips" },
+      el("span", { class: "chip" }, el("b", {}, health.supporting_texts || 0), " supporting texts"),
+      el("span", { class: "chip" + (health.challenging_texts ? " bad" : "") }, el("b", {}, health.challenging_texts || 0), " challenging texts"),
+      el("span", { class: "chip" }, el("b", {}, health.nuancing_texts || 0), " nuancing"),
+      crossLang ? el("span", { class: "chip cross-lang", title: crossTitle }, "◎ cross-lang") : null,
+      span ? el("span", { class: "chip" }, span) : null,
+      el("span", { class: "chip" }, el("b", {}, health.facts_checked || 0), " facts checked"),
+      d.model ? el("span", { class: "chip" }, d.model) : null),
+    d.summary ? el("p", { class: "hyp-summary" }, d.summary) : null,
+    sections.length ? el("div", { class: "hyp-evidence-grid" }, sections) : null,
+    gapsBlock);
+}
+
+function renderHypotheses() {
+  const hostEl = $("hypothesisList");
+  if (!hypothesisList.length) {
+    hostEl.replaceChildren(el("p", { class: "note hyp-empty" },
+      "No hypotheses yet. Add a testable statement above and evaluate it against this lab's fact ledger."));
+    return;
+  }
+
+  hostEl.replaceChildren(...hypothesisList.map((h, idx) => {
+    const status = h.status || "open";
+    const busy = hypEvaluating.has(h.id);
+    const cState = hypCounter.get(h.id);
+    const cBusy = Boolean(cState && cState.status === "loading");
+    const cLabel = cBusy ? "Searching…" : cState && cState.status === "done" && cState.open ? "↻ Counter-evidence" : "◎ Counter-evidence";
+
+    const delBtn = el("button", { type: "button", class: "action small danger" }, "Delete");
+    delBtn.addEventListener("click", async () => {
+      if (!(await confirmInline(delBtn, "Delete this hypothesis?", "delete"))) return;
+      delBtn.disabled = true;
+      try {
+        await send("DELETE", `${base}/hypotheses/${h.id}`);
+        hypothesisList = hypothesisList.filter((x) => x.id !== h.id);
+        shownHypotheses = JSON.stringify(hypothesisList);
+        hypCounter.delete(h.id);
+        hypErrors.delete(h.id);
+        $("countHypotheses").textContent = hypothesisList.length || "";
+        renderHypotheses();
+        renderOverview();
+      } catch (err) {
+        hypErrors.set(h.id, err.message);
+        renderHypotheses();
+      }
+    });
+
+    return el("article", { class: "hyp-card status-" + status },
+      el("div", { class: "hyp-head" },
+        el("div", { class: "hyp-head-top" },
+          el("div", { class: "hyp-head-meta" },
+            el("span", { class: "hyp-idx" }, "H" + (idx + 1)),
+            el("span", { class: "hyp-status " + status }, `${hypStatusGlyphs[status] || "○"} ${status}`),
+            el("span", { class: "hyp-time" }, h.evaluated_at ? "evaluated " + ago(h.evaluated_at) : "not evaluated yet")),
+          el("div", { class: "hyp-actions buttons" },
+            el("button", {
+              type: "button",
+              class: "action small" + (!h.dossier ? " primary" : ""),
+              disabled: busy,
+              onclick: () => evaluateHypothesis(h.id),
+            }, busy ? "Evaluating…" : "✦ Evaluate"),
+            el("button", {
+              type: "button",
+              class: "action small",
+              disabled: cBusy,
+              onclick: () => {
+                if (cState && cState.status === "done" && !cState.open) {
+                  cState.open = true;
+                  renderHypotheses();
+                  return;
+                }
+                searchHypothesisCounter(h);
+              },
+            }, cLabel),
+            el("a", { class: "action small", href: `${base}/hypotheses/${h.id}/markdown`, download: "" }, "↓ .md"),
+            delBtn)),
+        el("p", { class: "hyp-statement" }, h.statement),
+        h.notes ? el("p", { class: "note hyp-notes" }, h.notes) : null,
+        hypErrors.has(h.id) ? el("p", { class: "error hyp-err", role: "alert" }, hypErrors.get(h.id)) : null),
+      counterFindingsPanel(cState),
+      h.dossier ? renderHypothesisDossier(h.dossier) : null);
+  }));
+}
+
+$("hypForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const statement = $("hypStatement").value.trim();
+  const notes = $("hypNotes").value.trim();
+  if (!statement) return;
+  $("hypAddGo").disabled = true;
+  $("hypFormNote").textContent = "Adding…";
+  try {
+    const created = await send("POST", `${base}/hypotheses`, { statement, notes });
+    hypothesisList.unshift(created);
+    shownHypotheses = JSON.stringify(hypothesisList);
+    $("hypStatement").value = "";
+    $("hypNotes").value = "";
+    $("hypFormNote").textContent = "Added.";
+    $("countHypotheses").textContent = hypothesisList.length || "";
+    renderHypotheses();
+    renderOverview();
+  } catch (err) {
+    $("hypFormNote").replaceChildren(el("span", { class: "error" }, err.message));
+  } finally {
+    $("hypAddGo").disabled = false;
+  }
+});
+
+// ---- matrices: quote-anchored Source x Column evidence tables ----
+let matricesAvailable = true;
+let matrixList = [];
+let shownMatrices = "";
+let activeMatrixID = "";
+let activeMatrix = null;
+let selectedCell = null;
+let matrixPollTimer = null;
+
+function defaultMatrixColumns() {
+  return [
+    { name: "Method", description: "Approach, architecture, or technique used" },
+    { name: "Findings", description: "Key quantitative or qualitative results" },
+    { name: "Hardware / Cost", description: "Compute, memory, or resource requirements" },
+    { name: "Limitations", description: "Caveats, failure modes, or open issues" },
+  ];
+}
+
+let matrixCols = defaultMatrixColumns();
+
+function matrixConflictCount(m) {
+  let n = 0;
+  for (const row of (m && m.rows) || []) {
+    for (const cell of Object.values((row && row.cells) || {})) {
+      if (cell && cell.status === "found" && cell.conflict) n++;
+    }
+  }
+  return n;
+}
+
+function renderMatrixCols() {
+  $("matrixAddCol").disabled = matrixCols.length >= 6;
+  $("matrixColsList").replaceChildren(...matrixCols.map((col, idx) => {
+    const nameInput = el("input", {
+      type: "text",
+      class: "matrix-col-name",
+      value: col.name || "",
+      maxlength: "80",
+      placeholder: "Column name",
+      required: true,
+      "aria-label": `Column ${idx + 1} name`,
+      oninput: (ev) => { col.name = ev.target.value; },
+    });
+    const descInput = el("input", {
+      type: "text",
+      class: "matrix-col-desc",
+      value: col.description || "",
+      maxlength: "300",
+      placeholder: "What to extract (optional)",
+      "aria-label": `Column ${idx + 1} description`,
+      oninput: (ev) => { col.description = ev.target.value; },
+    });
+    const rmBtn = el("button", {
+      type: "button",
+      class: "action small matrix-col-rm",
+      disabled: matrixCols.length <= 1,
+      title: "Remove column",
+      "aria-label": `Remove column ${idx + 1}`,
+      onclick: () => {
+        if (matrixCols.length <= 1) return;
+        matrixCols.splice(idx, 1);
+        renderMatrixCols();
+      },
+    }, "✕");
+    return el("div", { class: "matrix-col-row" },
+      el("span", { class: "matrix-col-idx" }, "C" + (idx + 1)),
+      nameInput,
+      descInput,
+      rmBtn);
+  }));
+}
+
+renderMatrixCols();
+
+$("matrixAddCol").addEventListener("click", () => {
+  if (matrixCols.length >= 6) return;
+  matrixCols.push({ name: "", description: "" });
+  renderMatrixCols();
+  const inputs = $("matrixColsList").querySelectorAll(".matrix-col-name");
+  if (inputs.length) inputs[inputs.length - 1].focus();
+});
+
+$("matrixSuggest").addEventListener("click", async () => {
+  $("matrixSuggest").disabled = true;
+  $("matrixSuggest").textContent = "Suggesting…";
+  $("matrixFormNote").textContent = "";
+  try {
+    const body = await send("POST", `${base}/matrices/columns`, { prompt: $("matrixPrompt").value.trim() });
+    const cols = body && body.columns ? body.columns : [];
+    if (cols.length) {
+      matrixCols = cols.slice(0, 6).map((c) => ({ name: c.name || "", description: c.description || "" }));
+      renderMatrixCols();
+      $("matrixFormNote").textContent = `Suggested ${plural(matrixCols.length, "column")}.`;
+    } else {
+      $("matrixFormNote").textContent = "No columns suggested; edit the defaults below.";
+    }
+  } catch (err) {
+    $("matrixFormNote").replaceChildren(el("span", { class: "error" }, err.message));
+  } finally {
+    $("matrixSuggest").disabled = false;
+    $("matrixSuggest").textContent = "✦ Suggest columns";
+  }
+});
+
+$("matrixForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const columns = matrixCols
+    .map((c) => ({ name: (c.name || "").trim(), description: (c.description || "").trim() }))
+    .filter((c) => c.name);
+  if (!columns.length) {
+    $("matrixFormNote").replaceChildren(el("span", { class: "error" }, "Add at least one column name."));
+    return;
+  }
+  $("matrixBuildGo").disabled = true;
+  $("matrixBuildGo").textContent = "Building…";
+  $("matrixFormNote").textContent = "";
+  try {
+    const created = await send("POST", `${base}/matrices`, {
+      title: $("matrixTitle").value.trim(),
+      prompt: $("matrixPrompt").value.trim(),
+      columns,
+    });
+    matrixList = [created, ...matrixList.filter((m) => m.id !== created.id)];
+    shownMatrices = JSON.stringify(matrixList);
+    activeMatrixID = created.id;
+    activeMatrix = created;
+    selectedCell = null;
+    $("matrixTitle").value = "";
+    $("matrixPrompt").value = "";
+    $("matrixFormNote").textContent = "Matrix build started — extracting quote-anchored cells…";
+    $("countMatrices").textContent = matrixList.length || "";
+    renderMatrixSwitcher();
+    renderMatrixViewer();
+    renderOverview();
+    scheduleMatrixPoll();
+  } catch (err) {
+    $("matrixFormNote").replaceChildren(el("span", { class: "error" }, err.message));
+  } finally {
+    $("matrixBuildGo").disabled = false;
+    $("matrixBuildGo").textContent = "Build matrix";
+  }
+});
+
+function scheduleMatrixPoll() {
+  clearTimeout(matrixPollTimer);
+  const target = (activeMatrix && activeMatrix.status === "running")
+    ? activeMatrix.id
+    : (matrixList.find((m) => m.status === "running") || {}).id;
+  if (!target) return;
+  matrixPollTimer = setTimeout(() => pollMatrix(target), 3000);
+}
+
+async function pollMatrix(id) {
+  try {
+    const fresh = await api(`/api/matrices/${id}`);
+    const idx = matrixList.findIndex((m) => m.id === id);
+    if (idx >= 0) matrixList[idx] = fresh;
+    else matrixList.unshift(fresh);
+    shownMatrices = JSON.stringify(matrixList);
+    if (activeMatrixID === id) activeMatrix = fresh;
+    renderMatrixSwitcher();
+    if (activeMatrixID === id) renderMatrixViewer();
+    renderOverview();
+  } catch (_) {}
+  scheduleMatrixPoll();
+}
+
+async function selectMatrix(id) {
+  activeMatrixID = id;
+  selectedCell = null;
+  activeMatrix = matrixList.find((m) => m.id === id) || null;
+  renderMatrixSwitcher();
+  renderMatrixViewer();
+  try {
+    const fresh = await api(`/api/matrices/${id}`);
+    const idx = matrixList.findIndex((m) => m.id === id);
+    if (idx >= 0) matrixList[idx] = fresh;
+    shownMatrices = JSON.stringify(matrixList);
+    if (activeMatrixID === id) {
+      activeMatrix = fresh;
+      renderMatrixSwitcher();
+      renderMatrixViewer();
+    }
+    scheduleMatrixPoll();
+  } catch (err) {
+    $("matrixNote").replaceChildren(el("span", { class: "error" }, err.message));
+  }
+}
+
+async function loadMatrices() {
+  try {
+    const res = await call(`${base}/matrices`);
+    if (res.status === 503) {
+      matricesAvailable = false;
+      $("tabMatrices").hidden = true;
+      return;
+    }
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || res.statusText);
+    const list = body.matrices || [];
+    matricesAvailable = true;
+    $("tabMatrices").hidden = false;
+    $("matrixNote").textContent = "";
+    const snap = JSON.stringify(list);
+    if (snap === shownMatrices) {
+      scheduleMatrixPoll();
+      return;
+    }
+    shownMatrices = snap;
+    matrixList = list;
+    $("countMatrices").textContent = matrixList.length || "";
+    if (!activeMatrixID || !matrixList.some((m) => m.id === activeMatrixID)) {
+      activeMatrixID = matrixList[0] ? matrixList[0].id : "";
+      selectedCell = null;
+    }
+    activeMatrix = matrixList.find((m) => m.id === activeMatrixID) || null;
+    renderMatrixSwitcher();
+    renderMatrixViewer();
+    scheduleMatrixPoll();
+  } catch (err) {
+    $("matrixNote").replaceChildren(el("span", { class: "error" }, err.message));
+  }
+}
+
+function matrixStatusGlyph(status) {
+  return status === "running" ? "●" : status === "failed" ? "✕" : "✓";
+}
+
+function renderMatrixSwitcher() {
+  const sw = $("matrixSwitcher");
+  sw.hidden = matrixList.length === 0;
+  if (!matrixList.length) {
+    sw.replaceChildren();
+    return;
+  }
+  sw.replaceChildren(...matrixList.map((m) => el("button", {
+    type: "button",
+    class: "matrix-pill status-" + (m.status || "done"),
+    "aria-pressed": String(m.id === activeMatrixID),
+    onclick: () => selectMatrix(m.id),
+  },
+    el("span", { class: "matrix-pill-glyph", "aria-hidden": "true" }, matrixStatusGlyph(m.status)),
+    el("span", { class: "matrix-pill-title" }, m.title || "Evidence Matrix"),
+    el("span", { class: "matrix-pill-meta" }, `${(m.rows || []).length} rows · ${agoShort(m.created_at)}`))));
+}
+
+function renderMatrixInspector(m) {
+  if (!selectedCell || selectedCell.matrixID !== m.id) return null;
+  const row = (m.rows || [])[selectedCell.rowIdx];
+  const col = (m.columns || []).find((c) => c.key === selectedCell.colKey);
+  const cell = row && row.cells ? row.cells[selectedCell.colKey] : null;
+  if (!row || !col || !cell || cell.status !== "found") return null;
+
+  const quoteHref = (!isUpload(row.url) && cell.quote) ? textFragment(row.url, cell.quote) : "";
+  return el("div", { class: "matrix-inspector" + (cell.conflict ? " is-conflict" : "") },
+    el("div", { class: "matrix-inspector-head" },
+      el("span", { class: "inspector-label" }, `Evidence · ${col.name}`),
+      el("button", {
+        type: "button",
+        class: "inspector-close",
+        onclick: () => { selectedCell = null; renderMatrixViewer(); },
+      }, "✕ Close")),
+    cell.conflict ? el("div", { class: "matrix-conflict-note" },
+      `△ Conflict flagged: this source's reported value disagrees with another source in the “${col.name}” column.`) : null,
+    el("div", { class: "matrix-inspector-grid" },
+      el("div", { class: "inspector-block" },
+        el("span", { class: "inspector-label" }, "Source"),
+        el("a", { href: pageHref(row.url), target: "_blank", rel: "noopener noreferrer", class: "matrix-inspector-src" },
+          row.title || host(row.url)),
+        el("span", { class: "work-meta" },
+          [row.host || host(row.url), row.published ? fmtDate(row.published) : null].filter(Boolean).join(" · "))),
+      el("div", { class: "inspector-block" },
+        el("span", { class: "inspector-label" }, "Extracted value"),
+        el("p", { class: "inspector-claim" }, cell.value))),
+    cell.quote ? el("div", { class: "inspector-block" },
+      el("span", { class: "inspector-label" }, "Verbatim quote"),
+      el("blockquote", { class: "inspector-quote" }, `“${cell.quote}”`),
+      quoteHref ? el("a", { class: "link", href: quoteHref, target: "_blank", rel: "noopener noreferrer" }, "open at exact quote ↗") : null) : null);
+}
+
+function renderMatrixViewer() {
+  const hostEl = $("matrixViewer");
+  const m = activeMatrix;
+  if (!m) {
+    hostEl.replaceChildren(el("p", { class: "note matrix-empty-state" },
+      "No evidence matrices yet. Choose columns above or click Suggest columns to build a quote-anchored comparison table."));
+    return;
+  }
+
+  const cols = m.columns || [];
+  const rows = m.rows || [];
+  const conflicts = matrixConflictCount(m);
+  const status = m.status || "done";
+  let foundCells = 0;
+
+  const delBtn = el("button", { type: "button", class: "action small danger" }, "Delete");
+  delBtn.addEventListener("click", async () => {
+    if (!(await confirmInline(delBtn, "Delete this evidence matrix?", "delete"))) return;
+    delBtn.disabled = true;
+    try {
+      await send("DELETE", `/api/matrices/${m.id}`);
+      matrixList = matrixList.filter((x) => x.id !== m.id);
+      shownMatrices = JSON.stringify(matrixList);
+      activeMatrixID = matrixList[0] ? matrixList[0].id : "";
+      activeMatrix = matrixList[0] || null;
+      selectedCell = null;
+      $("countMatrices").textContent = matrixList.length || "";
+      renderMatrixSwitcher();
+      renderMatrixViewer();
+      renderOverview();
+      scheduleMatrixPoll();
+    } catch (err) {
+      $("matrixNote").replaceChildren(el("span", { class: "error" }, err.message));
+      delBtn.disabled = false;
+    }
+  });
+
+  const toolbar = el("div", { class: "matrix-toolbar" },
+    el("div", { class: "matrix-toolbar-info" },
+      el("h3", {}, m.title || "Evidence Matrix"),
+      el("div", { class: "matrix-meta" },
+        el("span", { class: "matrix-status " + status }, `${matrixStatusGlyph(status)} ${status}`),
+        el("span", { class: "work-meta" }, `${plural(rows.length, "source")} · ${plural(cols.length, "column")}`),
+        conflicts ? el("span", { class: "tag bad" }, `△ ${plural(conflicts, "conflict")}`) : null,
+        m.model ? el("span", { class: "work-meta" }, m.model) : null,
+        el("span", { class: "work-meta" }, ago(m.updated_at || m.created_at)))),
+    el("div", { class: "buttons" },
+      el("a", { class: "action small", href: `/api/matrices/${m.id}/export?format=md`, download: "" }, "↓ Markdown"),
+      el("a", { class: "action small", href: `/api/matrices/${m.id}/export?format=csv`, download: "" }, "↓ CSV"),
+      el("a", { class: "action small", href: `/api/matrices/${m.id}/export?format=tex`, download: "" }, "↓ LaTeX"),
+      delBtn));
+
+  const banner = status === "running"
+    ? el("div", { class: "matrix-status-banner running" },
+      el("span", { class: "step-dot", "aria-hidden": "true" }),
+      el("span", {}, "Building matrix — reading sources and verifying verbatim quotes… refreshing every 3 s."))
+    : status === "failed"
+      ? el("div", { class: "matrix-status-banner failed" },
+        el("span", { class: "error" }, "Build failed: " + (m.error || "unknown error")))
+      : null;
+
+  const tbodyRows = rows.length
+    ? rows.map((row, rIdx) => el("tr", {},
+      el("td", { class: "matrix-src-col" },
+        el("a", { href: pageHref(row.url), target: "_blank", rel: "noopener noreferrer", class: "matrix-src-title" },
+          row.title || host(row.url)),
+        el("div", { class: "work-meta" },
+          [row.host || host(row.url), row.published ? fmtDate(row.published) : null].filter(Boolean).join(" · "))),
+      ...cols.map((col) => {
+        const cell = row.cells && row.cells[col.key];
+        if (!cell || cell.status !== "found") {
+          return el("td", { class: "matrix-td is-empty" }, el("span", { class: "matrix-empty", "aria-label": "Not stated" }, "—"));
+        }
+        foundCells++;
+        const isSelected = Boolean(selectedCell && selectedCell.matrixID === m.id && selectedCell.rowIdx === rIdx && selectedCell.colKey === col.key);
+        return el("td", { class: "matrix-td" + (cell.conflict ? " is-conflict" : "") + (isSelected ? " is-selected" : "") },
+          el("button", {
+            type: "button",
+            class: "matrix-cell-btn",
+            "aria-pressed": String(isSelected),
+            onclick: () => {
+              selectedCell = isSelected ? null : { matrixID: m.id, rowIdx: rIdx, colKey: col.key };
+              renderMatrixViewer();
+            },
+          },
+            el("span", { class: "matrix-cell-val" }, cell.value),
+            el("span", { class: "matrix-cell-tags" },
+              cell.quote ? el("span", { class: "matrix-quote-mark", title: "Quote-anchored — click to inspect verbatim quote" }, "“”") : null,
+              cell.conflict ? el("span", { class: "matrix-conflict-badge" }, "△ conflict") : null)));
+      })))
+    : [el("tr", {}, el("td", { class: "matrix-td-placeholder", colspan: String(cols.length + 1) },
+      status === "running" ? "Extracting quote-anchored evidence from lab pages…" : "No indexed pages in this lab yet."))];
+
+  const tableWrap = cols.length
+    ? el("div", { class: "matrix-table-wrap" },
+      el("table", { class: "matrix-table" },
+        el("thead", {}, el("tr", {},
+          el("th", { class: "matrix-src-col" }, "Source"),
+          ...cols.map((col) => el("th", { title: col.description || col.name }, col.name)))),
+        el("tbody", {}, tbodyRows)))
+    : null;
+
+  const inspectorPanel = renderMatrixInspector(m);
+  const hint = (!inspectorPanel && foundCells > 0)
+    ? el("p", { class: "note matrix-hint" }, "Click any populated cell (“”) to inspect its verbatim source quote.")
+    : null;
+
+  hostEl.replaceChildren(...[
+    el("div", { class: "matrix-card" },
+      toolbar,
+      m.prompt ? el("p", { class: "note matrix-prompt-line" }, "Focus: " + m.prompt) : null,
+      banner,
+      tableWrap,
+      inspectorPanel,
+      hint),
+  ].filter(Boolean));
+}
 
 // Arriving from Look up with a question to make a report of: outline it.
 {
