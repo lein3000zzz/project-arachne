@@ -57,7 +57,7 @@ const (
 	defaultCounterResults = 8
 	maxCounterResults     = 12
 	counterQueryTokens    = 250
-	counterClassifyMax    = 1000
+	counterClassifyMax    = 2400
 	fallbackBaseRunes     = 120
 )
 
@@ -339,7 +339,9 @@ func (s *Service) classifyCounter(ctx context.Context, claim, contextText string
 		fmt.Fprintf(&b, "%d. %s\n   %s\n   %s\n", i+1, cut(f.Title, 120), f.URL, cut(f.Snippet, 220))
 	}
 
-	tokens := min(max(s.cfg.ChooseTokens, len(findings)*75+100), counterClassifyMax)
+	// Reasoning models emit thinking tokens before JSON, so give batch
+	// classification generous headroom without exceeding counterClassifyMax.
+	tokens := min(max(s.cfg.ChooseTokens*2, len(findings)*150+400), counterClassifyMax)
 
 	resp, err := s.chat.Stream(ctx, llm.Request{
 		System:      classifyCounterPrompt,

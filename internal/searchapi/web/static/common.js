@@ -313,11 +313,12 @@ const inspector = (() => {
     titleEl.textContent = opts.total ? `Claim ${opts.index + 1} of ${opts.total}` : "Claim evidence";
 
     if (!claim || !claim.verdict) {
-      bodyEl.replaceChildren(
+      bodyEl.replaceChildren(...[
         el("div", { class: "inspector-verdict unchecked" }, "? Verifying against cited sources…"),
         claim && claim.text ? el("div", { class: "inspector-block" },
           el("span", { class: "inspector-label" }, "Claim"),
-          el("p", { class: "inspector-claim" }, claim.text)) : null);
+          el("p", { class: "inspector-claim" }, claim.text)) : null,
+      ].filter(Boolean));
       footEl.hidden = true;
       show();
       return;
@@ -353,6 +354,7 @@ const inspector = (() => {
             `[${s.n}] ${s.title || (isUpload(s.url) ? "Uploaded file" : s.url)}`),
           el("span", { class: "meta" },
             [isUpload(s.url) ? "uploaded file" : (s.host || hostOf(s.url)), s.published ? s.published.slice(0, 10) : null].filter(Boolean).join(" · ")))))) : null,
+      claim.text ? counterEvidenceBlock(claim.text, citedSources[0] ? citedSources[0].url : "", opts.labID || "") : null,
     ].filter(Boolean);
 
     bodyEl.replaceChildren(...nodes);
@@ -389,6 +391,50 @@ const inspector = (() => {
     bodyEl.replaceChildren(...nodes);
     footEl.hidden = true;
     show();
+  }
+
+  const stanceGlyphs = { challenges: "△", nuances: "◐", supports: "✓", unclear: "·" };
+
+  function counterEvidenceBlock(claimText, excludeURL, labID) {
+    const out = el("div", { class: "counter-results" });
+    const btn = el("button", { type: "button", class: "action small" }, "◎ Find counter-evidence");
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "Searching counter-evidence…";
+      out.replaceChildren();
+      try {
+        const payload = { claim: claimText };
+        if (excludeURL && !isUpload(excludeURL)) payload.exclude_url = excludeURL;
+        if (labID) payload.lab_id = labID;
+        const res = await send("POST", "/api/counter-evidence", payload);
+        const findings = res.findings || [];
+        const parts = [];
+        if (res.queries && res.queries.length) {
+          parts.push(el("p", { class: "meta counter-queries" }, "Queries: " + res.queries.join(" · ")));
+        }
+        if (!findings.length) {
+          parts.push(el("p", { class: "note" }, "No external counter-evidence results found."));
+        } else {
+          parts.push(el("ul", { class: "counter-list" }, findings.slice(0, 6).map((f) => el("li", { class: "counter-item " + (f.stance || "unclear") },
+            el("div", { class: "counter-item-head" },
+              el("span", { class: "stance-pill " + (f.stance || "unclear") }, `${stanceGlyphs[f.stance] || "·"} ${f.stance || "unclear"}`),
+              el("span", { class: "meta" }, hostOf(f.url) || f.engine || "")),
+            el("a", { href: f.url, target: "_blank", rel: "noopener noreferrer", class: "counter-link" }, f.title || f.url),
+            f.reason ? el("p", { class: "note counter-reason" }, f.reason) : null))));
+        }
+        out.replaceChildren(...parts.filter(Boolean));
+        btn.textContent = "↻ Search again";
+      } catch (err) {
+        out.replaceChildren(el("p", { class: "error" }, err.message));
+        btn.textContent = "◎ Find counter-evidence";
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    return el("div", { class: "inspector-block counter-box" },
+      el("span", { class: "inspector-label" }, "Counter-evidence check"),
+      el("div", { class: "buttons" }, btn),
+      out);
   }
 
   return { openClaim, openSource, close };

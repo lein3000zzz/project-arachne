@@ -2133,6 +2133,74 @@ body.no-scroll { overflow: hidden; }
   flex: none;
 }
 
+/* ---- Counter-Evidence Check (Inspector) ---- */
+.counter-box {
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--line);
+}
+.counter-results {
+  display: grid;
+  gap: 0.55rem;
+}
+.counter-queries {
+  line-height: 1.45;
+  word-break: break-word;
+}
+.counter-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.45rem;
+}
+.counter-item {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.counter-item.challenges {
+  border-left: 2px solid var(--red);
+}
+.counter-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.stance-pill {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0.1rem 0.42rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted);
+}
+.stance-pill.challenges {
+  border-color: var(--red);
+  color: var(--red);
+}
+.stance-pill.nuances {
+  border-color: var(--fg);
+  color: var(--fg);
+}
+.counter-link {
+  font-size: 0.82rem;
+  color: var(--fg);
+  text-decoration: none;
+  line-height: 1.35;
+}
+.counter-link:hover {
+  text-decoration: underline;
+}
+.counter-reason {
+  margin: 0;
+  font-size: 0.78rem;
+}
+
 /* ---- Utilities ---- */
 .clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .clamp-1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
