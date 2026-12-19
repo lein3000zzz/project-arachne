@@ -150,6 +150,8 @@ func (d *Digester) lead(ctx context.Context) {
 			// Foreground work took the model: nothing failed, and what was
 			// due still is.
 			wait = min(wait, yieldWait)
+		case errors.Is(err, llm.ErrBackgroundPaused):
+			// Paused by operator: retry quietly on the normal cadence.
 		case err != nil && ctx.Err() == nil:
 			d.logger.Warnw("Digesting pages into facts failed; trying again later", "error", err)
 			wait = max(wait, modelBackoff)
@@ -257,7 +259,12 @@ func (d *Digester) chunksOf(ctx context.Context, page Due, ordinals []int, passa
 		return "", err
 	}
 
-	for _, n := range todo {
+	// Digest chunks of the same page consecutively in ascending order so the
+	// static system prompt and page-title prefix stay hot in the prompt cache.
+	ordered := slices.Clone(todo)
+	slices.Sort(ordered)
+
+	for _, n := range ordered {
 		if page.ReviewHash != "" && len(d.wanted) > 0 {
 			return "", nil
 		}
@@ -283,7 +290,8 @@ func (d *Digester) digest(ctx context.Context, url, indexHash string, row vector
 	}
 
 	started := time.Now()
-	res, err := d.extract.Extract(ctx, row.Title, row.Text)
+	extractCtx := llm.WithUsageScope(llm.WithBackground(ctx), llm.ScopeDigest, "")
+	res, err := d.extract.Extract(extractCtx, row.Title, row.Text)
 
 	dg := Digested{Ordinal: int(row.Ordinal), TextHash: TextHash(row.Text), Facts: res.Facts, Rejected: len(res.Rejected),
 		Seconds: time.Since(started).Seconds(), Model: res.Model}

@@ -83,6 +83,7 @@ func (s *Service) Verify(ctx context.Context, res Result, events VerifyEvents) (
 		}
 	}
 
+	ctx = llm.WithUsageScope(ctx, llm.ScopeVerify, "")
 	ctx, cancel := context.WithTimeout(ctx, s.verifyCfg.Timeout)
 	defer cancel()
 
@@ -141,21 +142,37 @@ func (s *Service) Verify(ctx context.Context, res Result, events VerifyEvents) (
 // consecutive prompts that start alike let the model server reuse the start.
 // Claims past MaxClaims are marked unchecked.
 func (s *Service) checkOrder(list []Claim) []int {
-	var order []int
+	order := make([]int, 0, len(list))
+	checked := 0
 
 	for i := range list {
-		if list[i].Verdict == "" && len(order) == s.verifyCfg.MaxClaims {
-			list[i].Verdict, list[i].Note = Unchecked, fmt.Sprintf("only the first %d claims are checked", s.verifyCfg.MaxClaims)
+		if list[i].Verdict == "" {
+			if checked >= s.verifyCfg.MaxClaims {
+				list[i].Verdict, list[i].Note = Unchecked, fmt.Sprintf("only the first %d claims are checked", s.verifyCfg.MaxClaims)
+			} else {
+				checked++
+			}
 		}
 
 		order = append(order, i)
 	}
 
 	slices.SortStableFunc(order, func(a, b int) int {
-		return slices.Compare(list[a].Cites, list[b].Cites)
+		return slices.Compare(sortedCites(list[a].Cites), sortedCites(list[b].Cites))
 	})
 
 	return order
+}
+
+func sortedCites(cites []int) []int {
+	if slices.IsSorted(cites) {
+		return cites
+	}
+
+	out := slices.Clone(cites)
+	slices.Sort(out)
+
+	return out
 }
 
 type verdictReply struct {
@@ -168,7 +185,7 @@ func (s *Service) check(ctx context.Context, c Claim, shown []string) (Verdict, 
 
 	b.WriteString("Excerpts:\n\n")
 
-	for _, n := range c.Cites {
+	for _, n := range sortedCites(c.Cites) {
 		fmt.Fprintf(&b, "[%d] %s\n\n", n, shown[n-1])
 	}
 
