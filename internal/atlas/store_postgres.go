@@ -440,6 +440,7 @@ func (s *PostgresStore) loadWorks(ctx context.Context, topicIDs []string) ([]Sou
 			verdict
 		FROM works
 		WHERE lab_id = ANY($1::uuid[])
+		  AND (verdict IN ('keep', 'maybe') OR source_id IS NOT NULL)
 		ORDER BY lab_id, created_at, id`, topicIDs)
 	if err != nil {
 		return nil, err
