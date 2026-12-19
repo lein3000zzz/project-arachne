@@ -35,6 +35,7 @@ type Verification struct {
 	// Sources that say different things about one point; nil when not
 	// looked for.
 	Conflicts []Conflict `json:"conflicts,omitempty"`
+	Abstain   *Abstain   `json:"abstain,omitempty"`
 	Model     string     `json:"model"`
 	Seconds   float64    `json:"seconds"`
 }
@@ -130,6 +131,7 @@ func (s *Service) Verify(ctx context.Context, res Result, events VerifyEvents) (
 		}
 	}
 
+	v.Abstain = Assess(res, v)
 	v.Seconds = time.Since(started).Seconds()
 
 	return v, nil

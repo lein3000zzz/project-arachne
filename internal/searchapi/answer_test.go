@@ -22,6 +22,7 @@ type fakeAnswerer struct {
 	err       error
 	got       answer.Request
 	verifying bool
+	abstain   *answer.Abstain
 }
 
 func (f *fakeAnswerer) Verifying() bool { return f.verifying }
@@ -44,7 +45,7 @@ func (f *fakeAnswerer) Verify(_ context.Context, res answer.Result, events answe
 		_ = events.Conflicts(conflicts)
 	}
 
-	return answer.Verification{Parts: parts, Claims: claims, Conflicts: conflicts, Model: "checker"}, nil
+	return answer.Verification{Parts: parts, Claims: claims, Conflicts: conflicts, Abstain: f.abstain, Model: "checker"}, nil
 }
 
 func (f *fakeAnswerer) Answer(_ context.Context, req answer.Request, events answer.Events) (answer.Result, error) {
@@ -186,6 +187,37 @@ func TestACheckedAnswerGoesOnAfterDone(t *testing.T) {
 	rec = serveAnswer(&fakeAnswerer{verifying: true}, "/answer?q=goroutines&verify=0")
 	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || res.Verification != nil {
 		t.Errorf("JSON with verify=0: %s, %v", rec.Body, err)
+	}
+}
+
+func TestCheckedAnswerSurfacesAbstainInJSONAndSSE(t *testing.T) {
+	abstain := &answer.Abstain{
+		Recommend:     true,
+		Weak:          true,
+		VerifiedShare: 0.25,
+		TermCoverage:  0.2,
+		Reasons:       []string{"weak_retrieval", "low_term_coverage", "low_verification"},
+	}
+
+	rec := serveAnswer(&fakeAnswerer{verifying: true, abstain: abstain}, "/answer/stream?q=goroutines")
+	body := rec.Body.String()
+	if !strings.Contains(body, "event: verified\n") || !strings.Contains(body, `"abstain":{"recommend":true`) || !strings.Contains(body, `"weak_retrieval"`) {
+		t.Errorf("SSE verified event missing abstain:\n%s", body)
+	}
+
+	recNoAbstain := serveAnswer(&fakeAnswerer{verifying: true}, "/answer/stream?q=goroutines")
+	if strings.Contains(recNoAbstain.Body.String(), `"abstain"`) {
+		t.Errorf("SSE verified event should omit nil abstain:\n%s", recNoAbstain.Body)
+	}
+
+	var res struct {
+		Verification *answer.Verification `json:"verification"`
+	}
+
+	rec = serveAnswer(&fakeAnswerer{verifying: true, abstain: abstain}, "/answer?q=goroutines")
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || res.Verification == nil || res.Verification.Abstain == nil ||
+		!reflect.DeepEqual(res.Verification.Abstain, abstain) {
+		t.Errorf("JSON abstain = %+v, err = %v\n%s", res.Verification, err, rec.Body)
 	}
 }
 
