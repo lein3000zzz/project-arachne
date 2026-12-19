@@ -108,6 +108,15 @@ func main() {
 		serverModel = searchapi.ServerModel{Provider: cfg.Chat.Provider, Model: serverChat.Model()}
 	}
 
+	usageTracker := llm.NewUsageTracker(serverChat, llm.UsageConfig{
+		MaxCallsPerHour: cfg.Usage.MaxCallsPerHour,
+		MaxTokensPerDay: cfg.Usage.MaxTokensPerDay,
+		PauseBackground: cfg.Usage.PauseBackground,
+	})
+	if serverChat != nil {
+		serverChat = usageTracker
+	}
+
 	// The crawler reviews pages with the same model: it holds back while an
 	// answer someone waits on holds the gate.
 	announcer := turns.NewAnnouncer(logger, db)
@@ -167,7 +176,12 @@ func main() {
 			// its own is served from the same place, so it goes first too.
 			var serverVerifier llm.Client
 			if serverChat != nil {
-				serverVerifier = gate.Foreground(platform.NewVerifyClient(logger, cfg, sm, serverChat))
+				vc := platform.NewVerifyClient(logger, cfg, sm, serverChat)
+				if vc != nil && vc != serverChat {
+					vc = usageTracker.Wrap(vc)
+				}
+
+				serverVerifier = gate.Foreground(vc)
 			}
 
 			service.Verifies(endpoints.NewRouter(ownEndpoints, serverVerifier), answer.VerifyConfig{
@@ -186,7 +200,7 @@ func main() {
 	}
 
 	services := searchapi.Services{Auth: accounts, Tokens: accounts, Searcher: retriever, Answerer: answerer,
-		Base: pages.NewStatsReader(db, time.Minute)}
+		Base: pages.NewStatsReader(db, time.Minute), Usage: usageTracker}
 	if own != nil {
 		services.Endpoints = own
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -190,7 +191,8 @@ func (r *Relater) Relate(ctx context.Context) error {
 
 	budget := r.cfg.PairsPerSweep
 
-	for lab, signature := range labs {
+	for _, lab := range slices.Sorted(maps.Keys(labs)) {
+		signature := labs[lab]
 		done, asked, err := r.relateLab(ctx, lab, signature, budget)
 		if err != nil {
 			return err
@@ -254,6 +256,8 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 		w.signature = signature
 	}
 
+	judgeCtx := llm.WithUsageScope(llm.WithBackground(ctx), llm.ScopeRelate, lab)
+
 	for len(w.queue) > 0 {
 		if asked == budget {
 			return false, asked, nil
@@ -271,7 +275,7 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 			continue
 		}
 
-		relation, err := r.judge(ctx, p.a, p.b)
+		relation, err := r.judge(judgeCtx, p.a, p.b)
 		if err != nil {
 			return false, asked, err
 		}
@@ -372,7 +376,17 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 		}
 	}
 
-	slices.SortStableFunc(w.queue, func(x, y pair) int { return cmp.Compare(y.similarity, x.similarity) })
+	slices.SortStableFunc(w.queue, func(x, y pair) int {
+		if c := cmp.Compare(y.similarity, x.similarity); c != 0 {
+			return c
+		}
+
+		if c := cmp.Compare(x.a.ID, y.a.ID); c != 0 {
+			return c
+		}
+
+		return cmp.Compare(x.b.ID, y.b.ID)
+	})
 	w.upto, w.added = newest, latest
 
 	return nil
@@ -489,6 +503,7 @@ func (r *Relater) ask(ctx context.Context, a, b Claim) (string, error) {
 		return "", err
 	}
 
+	ctx = llm.WithUsageScope(llm.WithBackground(ctx), llm.ScopeRelate, "")
 	ctx, cancel := context.WithTimeout(ctx, relateTimeout)
 	defer cancel()
 

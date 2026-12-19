@@ -18,6 +18,7 @@ type Config struct {
 	Search      Search      `yaml:"search"`
 	Rank        Rank        `yaml:"rank"`
 	Chat        Chat        `yaml:"chat"`
+	Usage       Usage       `yaml:"usage"`
 	Rerank      Rerank      `yaml:"rerank"`
 	CrawlAPI    CrawlAPI    `yaml:"crawl_api"`
 	Auth        Auth        `yaml:"auth"`
@@ -168,6 +169,14 @@ type Chat struct {
 	// when none does, the best found are read and the answer is marked weak. In
 	// the reranker's own units.
 	MinRelevance float64 `yaml:"min_relevance"`
+}
+
+// Usage sets optional budget guardrails and background pause state for server
+// chat model calls. Zero limits mean unlimited.
+type Usage struct {
+	MaxCallsPerHour int  `yaml:"max_calls_per_hour"`
+	MaxTokensPerDay int  `yaml:"max_tokens_per_day"`
+	PauseBackground bool `yaml:"pause_background"`
 }
 
 // Review has the chat model look at each new or changed page before it is
@@ -544,6 +553,11 @@ func Default() Config {
 			ContextChunks:  4,
 			SourceRunes:    600,
 		},
+		Usage: Usage{
+			MaxCallsPerHour: 0,
+			MaxTokensPerDay: 0,
+			PauseBackground: false,
+		},
 		Cache: Cache{
 			PageTTL:         Duration(12 * time.Hour),
 			RobotsTTL:       Duration(12 * time.Hour),
@@ -809,6 +823,14 @@ func (c *Config) Validate() error {
 
 	if t := c.Chat.Temperature; t != nil && (*t < 0 || *t > 2) {
 		return fmt.Errorf("%w: chat.temperature must be in [0, 2], got %v", ErrInvalidConfig, *t)
+	}
+
+	if c.Usage.MaxCallsPerHour < 0 {
+		return fmt.Errorf("%w: usage.max_calls_per_hour must be >= 0, got %d", ErrInvalidConfig, c.Usage.MaxCallsPerHour)
+	}
+
+	if c.Usage.MaxTokensPerDay < 0 {
+		return fmt.Errorf("%w: usage.max_tokens_per_day must be >= 0, got %d", ErrInvalidConfig, c.Usage.MaxTokensPerDay)
 	}
 
 	if c.Search.Listen == "" {

@@ -260,3 +260,40 @@ func TestNewValidates(t *testing.T) {
 		}
 	}
 }
+
+func TestCachedTokensCapturedForOpenAIAndAnthropic(t *testing.T) {
+	openAISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sse(w,
+			`data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`,
+			`data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":96}}}`,
+			`data: [DONE]`)
+	}))
+	defer openAISrv.Close()
+
+	resp, _, err := collect(t, newClient(t, ProviderOpenAICompatible, openAISrv.URL), Request{System: "sys"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if resp.Usage != (Usage{InputTokens: 120, OutputTokens: 10, CachedTokens: 96}) {
+		t.Errorf("openai cached usage = %+v", resp.Usage)
+	}
+
+	anthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sse(w,
+			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":80,\"cache_read_input_tokens\":64}}}",
+			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}",
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}",
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}")
+	}))
+	defer anthSrv.Close()
+
+	resp, _, err = collect(t, newClient(t, ProviderAnthropic, anthSrv.URL), Request{System: "sys"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if resp.Usage != (Usage{InputTokens: 80, OutputTokens: 5, CachedTokens: 64}) {
+		t.Errorf("anthropic cached usage = %+v", resp.Usage)
+	}
+}

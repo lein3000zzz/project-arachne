@@ -79,6 +79,7 @@ type Services struct {
 	Questions       QuestionLog
 	History         HistoryService
 	Turns           Turns
+	Usage           UsageService
 }
 
 func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.Handler {
@@ -129,6 +130,11 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	enginesAPI := &enginesHandler{logger: logger, lister: services.Engines, defaults: cfg.DefaultEngines, lookUp: services.WebLookup != nil}
 	mux.Handle("GET /api/engines", signIn.api(enginesAPI.engines))
 	mux.Handle("GET /api/base", signIn.api((&baseHandler{logger: logger, stats: services.Base}).get))
+
+	usageAPI := &usageHandler{service: services.Usage, labs: labsAPI}
+	mux.Handle("GET /api/usage", signIn.api(usageAPI.global))
+	mux.Handle("GET /api/labs/{id}/usage", signIn.api(usageAPI.lab))
+	mux.Handle("POST /api/usage/background", signIn.api(usageAPI.setBackground))
 
 	researchAPI := &researchHandler{logger: logger, service: services.Research, labs: labsAPI}
 	factsAPI := &factsHandler{service: services.Facts, labs: labsAPI}

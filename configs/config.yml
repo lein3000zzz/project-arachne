@@ -136,6 +136,13 @@ chat:
   # applies with reranking on.
   min_relevance: 0
 
+usage:
+  # optional rolling budget guardrails for server chat model calls; 0 = unlimited
+  max_calls_per_hour: 0
+  max_tokens_per_day: 0
+  # pause background LLM loops (digest, relate) without affecting interactive calls
+  pause_background: false
+
 review:
   # the chat model looks at every new or changed page before it is indexed, and
   # turns away menus, error pages, spam and text aimed at AI models. Costs one

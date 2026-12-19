@@ -55,7 +55,8 @@ type anthropicEvent struct {
 	Index   int    `json:"index"`
 	Message struct {
 		Usage struct {
-			InputTokens int `json:"input_tokens"`
+			InputTokens          int `json:"input_tokens"`
+			CacheReadInputTokens int `json:"cache_read_input_tokens"`
 		} `json:"usage"`
 	} `json:"message"`
 	ContentBlock struct {
@@ -70,7 +71,9 @@ type anthropicEvent struct {
 		StopReason  string `json:"stop_reason"`
 	} `json:"delta"`
 	Usage struct {
-		OutputTokens int `json:"output_tokens"`
+		InputTokens          int `json:"input_tokens"`
+		OutputTokens         int `json:"output_tokens"`
+		CacheReadInputTokens int `json:"cache_read_input_tokens"`
 	} `json:"usage"`
 	Error struct {
 		Type    string `json:"type"`
@@ -148,6 +151,7 @@ func (c *anthropicClient) attempt(ctx context.Context, payload []byte, onDelta f
 		switch event.Type {
 		case "message_start":
 			resp.Usage.InputTokens = event.Message.Usage.InputTokens
+			resp.Usage.CachedTokens = event.Message.Usage.CacheReadInputTokens
 		case "content_block_start":
 			if event.ContentBlock.Type == "tool_use" {
 				calls.add(event.Index, event.ContentBlock.ID, event.ContentBlock.Name, "")
@@ -169,6 +173,12 @@ func (c *anthropicClient) attempt(ctx context.Context, payload []byte, onDelta f
 		case "message_delta":
 			resp.StopReason = event.Delta.StopReason
 			resp.Usage.OutputTokens = event.Usage.OutputTokens
+			if event.Usage.InputTokens > 0 {
+				resp.Usage.InputTokens = event.Usage.InputTokens
+			}
+			if event.Usage.CacheReadInputTokens > 0 {
+				resp.Usage.CachedTokens = event.Usage.CacheReadInputTokens
+			}
 		case "message_stop":
 			finished = true
 			return true, nil

@@ -305,6 +305,12 @@ func (s *Service) Write(ctx context.Context, req Request, res Result, onDelta fu
 		task = d + "\n\n" + task
 	}
 
+	if req.Writing == nil {
+		ctx = llm.WithUsageScope(ctx, llm.ScopeAnswer, "")
+	} else if scope, _ := llm.UsageScopeFrom(ctx); scope == llm.ScopeOther {
+		ctx = llm.WithUsageScope(ctx, llm.ScopeAnswer, "")
+	}
+
 	resp, err := s.chat.Stream(ctx, llm.Request{
 		System:      system,
 		Messages:    []llm.Message{{Role: llm.RoleUser, Content: prompt(res.Sources, res.read(), res.Weak, noted(req.Note, task))}},
