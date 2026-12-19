@@ -36,7 +36,8 @@ Use evidence_graph to inspect a lab's contradictions, copy clusters, echo chambe
 Use build_matrix and read_matrix to build and export quote-anchored evidence tables across a lab's sources in Markdown, CSV, or LaTeX.
 Use usage_stats to inspect server LLM call/token usage and budget limits (globally or per lab), or to pause/resume background LLM loops live.
 Use lab_protocol to read or update a lab's inclusion/exclusion protocol and inspect its PRISMA screening funnel, lab_health for corpus entropy and load-bearing source fragility, claim_provenance to trace a claim's epistemic chain, compare_answer to run Raw RAG vs Arachne Harness side-by-side, and decompose_question to split and verify multi-hop questions.
-You steer, you never write what a lab knows: add sources by URL, ask, research, request reports. Long work (crawling sources, research, reports, matrices) runs in the background: check on it with get_lab, read_map, read_report or read_matrix.`
+Use brain_scope_preview and brain_ask to query across the unified knowledge brain with tri-state topic include/exclude algebra (exclude always wins on overlap), topic_entry to read or refresh a topic's Living Encyclopedia (with frontier shelf, conflicts, and [[wikilinks]]), topic_agent_dispatch to launch parallel topic agent missions or list recent missions, list_briefings to review or scan proactive agent briefings, and atlas_graph to inspect the whole-brain Atlas (topic hubs, bridge sources, cross-topic contradictions, timeline frontier).
+You steer, you never write what a lab knows: add sources by URL, ask, research, request reports. Long work (crawling sources, research, reports, matrices, topic agent missions) runs in the background: check on it with get_lab, read_map, read_report, read_matrix or topic_agent_dispatch.`
 
 // mcpTools are the same services as the pages, as tools for agents that sign
 // in with an API token. The token's user is the one acting: the labs, the
@@ -55,6 +56,9 @@ type mcpTools struct {
 	protocol    *protocolHandler
 	diagnostics *diagnosticsHandler
 	harness     *harnessAnswerHandler
+	brain       *brainHandler
+	topicAgent  *topicAgentHandler
+	atlas       *atlasInteropHandler
 	history     HistoryService
 	facts       FactService
 	usage       UsageService
@@ -240,6 +244,24 @@ func (t *mcpTools) register(s *mcp.Server) {
 	addTextTool(s, &mcp.Tool{Name: "decompose_question", Annotations: readOnly("Decompose and verify a multi-hop question"),
 		Description: "Decompose a complex question in a lab into atomic sub-questions, verify each hop against the Fact Ledger (supported, contested, or insufficient), and return the grounded synthesis and per-hop trace."},
 		t.decomposeQuestion)
+	addTextTool(s, &mcp.Tool{Name: "brain_ask", Annotations: readOnly("Ask the unified knowledge brain"),
+		Description: "Ask a question across the user's unified knowledge brain with optional tri-state topic scope algebra (include/exclude/match: any|all, where exclude always overrides include on overlapping sources) and mode (answer, compare, or decompose)."},
+		t.brainAsk)
+	addTool(s, &mcp.Tool{Name: "brain_scope_preview", Annotations: readOnly("Preview tri-state brain scope"),
+		Description: "Preview how a tri-state topic scope (include, exclude, match: any|all) resolves across owned topics, returning matching sources, matching claims, and excluded_overlap_pages."},
+		t.brainScopePreview)
+	addTextTool(s, &mcp.Tool{Name: "topic_entry", Annotations: changes("Read or refresh a topic's Living Encyclopedia", false),
+		Description: "Read a topic's Living Encyclopedia entry with its frontier shelf, active conflicts, and [[wikilinks]]. Set refresh: true to recompile and persist it (deterministic by default; set use_llm: true for optional LLM polish)."},
+		t.topicEntry)
+	addTool(s, &mcp.Tool{Name: "topic_agent_dispatch", Annotations: changes("Dispatch or list topic agent missions", true),
+		Description: "Dispatch a parallel Topic Agent mission on a topic with an instruction, optional action (auto, curate, research, counter_evidence, scan_briefings), and optional intent_preset/custom_intent, or set list_missions: true to inspect recent missions."},
+		t.topicAgentDispatch)
+	addTool(s, &mcp.Tool{Name: "list_briefings", Annotations: changes("List or scan proactive agent briefings", false),
+		Description: "List proactive Agent Briefings (unread first) with optional status (unread|read|dismissed) and topic filters, or set scan: true to run a fresh zero-LLM scan across all owned topics first."},
+		t.listBriefings)
+	addTextTool(s, &mcp.Tool{Name: "atlas_graph", Annotations: readOnly("Inspect the global knowledge atlas"),
+		Description: "Inspect the whole-brain Atlas summary — topic hubs, topic bridges, bridge sources, cross-topic contradictions, and timeline frontier — with optional tri-state include/exclude/match filters."},
+		t.atlasGraph)
 }
 
 // progressOf reports how a long call is going when the agent asked to hear.
