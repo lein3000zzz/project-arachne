@@ -1,0 +1,11 @@
+# Low-CPU local embeddings via llama.cpp (llama-embed profile) with reranking
+# disabled. Combine with a chat overlay or external CHAT_BASE_URL.
+embedding:
+  model: qwen3-embedding-0.6b
+  batch_size: 8
+
+indexer:
+  workers: 1
+
+rerank:
+  enabled: false

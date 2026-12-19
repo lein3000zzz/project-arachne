@@ -217,6 +217,37 @@ func TestErrorsAreReported(t *testing.T) {
 	}
 }
 
+func TestStatusErrorsClassifyQuotaRateLimitAndAuth(t *testing.T) {
+	cases := []struct {
+		status int
+		want   error
+	}{
+		{http.StatusPaymentRequired, ErrQuota},
+		{http.StatusTooManyRequests, ErrRateLimit},
+		{http.StatusUnauthorized, ErrAuth},
+		{http.StatusForbidden, ErrAuth},
+	}
+
+	for _, tc := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, `{"error":{"message":"rejected"}}`)
+		}))
+		client, err := New(Config{Provider: ProviderOpenAICompatible, BaseURL: srv.URL, Model: "m", MaxRetries: 0})
+		if err != nil {
+			srv.Close()
+			t.Fatal(err)
+		}
+
+		_, err = client.Stream(context.Background(), Request{}, nil)
+		srv.Close()
+
+		if !errors.Is(err, ErrRequest) || !errors.Is(err, tc.want) {
+			t.Errorf("status %d: got %v, want %v wrapped in ErrRequest", tc.status, err, tc.want)
+		}
+	}
+}
+
 func TestNewValidates(t *testing.T) {
 	for _, cfg := range []Config{
 		{Provider: "gemini", BaseURL: "http://x", Model: "m"},

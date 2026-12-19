@@ -592,6 +592,12 @@ func (h *answerHandler) failure(req answer.Request, err error) (int, string) {
 		return http.StatusNotFound, err.Error()
 	case errors.Is(err, llm.ErrNoModel):
 		return http.StatusServiceUnavailable, llm.ErrNoModel.Error()
+	case errors.Is(err, llm.ErrQuota):
+		return http.StatusPaymentRequired, "the chat provider rejected the request: out of credits or quota"
+	case errors.Is(err, llm.ErrRateLimit):
+		return http.StatusTooManyRequests, "the chat provider rate-limited the request: try again shortly"
+	case errors.Is(err, llm.ErrAuth):
+		return http.StatusBadGateway, "the chat provider rejected the API key"
 	case errors.Is(err, retrieval.ErrEmptyQuery), errors.Is(err, retrieval.ErrInvalidRequest), errors.Is(err, retrieval.ErrUnknownMode),
 		errors.Is(err, retrieval.ErrNoReranker):
 		return http.StatusBadRequest, err.Error()

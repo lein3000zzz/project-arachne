@@ -39,6 +39,9 @@ services:
       vllm:
         condition: service_healthy
         required: false
+      llama-embed:
+        condition: service_healthy
+        required: false
       tika:
         condition: service_healthy
         required: false
@@ -66,6 +69,9 @@ services:
         condition: service_healthy
         required: false
       vllm:
+        condition: service_healthy
+        required: false
+      llama-embed:
         condition: service_healthy
         required: false
       reranker:
@@ -289,6 +295,32 @@ services:
       timeout: 5s
       retries: 12
       start_period: 20s
+
+  # Lightweight local CPU embedder via llama.cpp (/v1/embeddings). CPU and
+  # memory are capped so neighbouring host workloads stay unaffected.
+  llama-embed:
+    image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-b11277}
+    profiles: [llama-embed]
+    command: ["-hf", "${EMBED_HF_MODEL:-Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0}", "--embedding",
+              "--pooling", "last", "--host", "0.0.0.0", "--port", "8080",
+              "-t", "${EMBED_THREADS:-2}", "-c", "8192", "-b", "2048", "-ub", "2048"]
+    cpus: ${EMBED_CPUS:-1.5}
+    cpuset: ${EMBED_CPUSET:-0-1}
+    cpu_shares: 256
+    mem_limit: 1536m
+    environment:
+      LLAMA_CACHE: /models
+    volumes:
+      - ./deployments/opt/llamacpp:/models
+    ports:
+      - "127.0.0.1:${LLAMA_EMBED_PORT:-8003}:8080"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5m
 
   reranker:
     # llama.cpp's server: /v1/rerank in the shape vLLM, Jina and Cohere share.
