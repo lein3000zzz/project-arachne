@@ -15,9 +15,10 @@ Arachne is a self-hosted research system built in Go. It is designed to make sma
 - **Grounded answers and claim verification**: Combine dense vector search and BM25 in Milvus with Reciprocal Rank Fusion and a cross-encoder reranker. Answers stream with inline citations, followed by per-claim verification against cited excerpts, source conflict detection, code-gated abstention signals (verified share, term coverage, weak relevance, unresolved conflicts), and a slide-over Evidence Inspector.
 - **Counter-evidence search**: Generate disconfirming queries in English and Russian from a claim, deduplicate external web results, classify each result as `challenges`, `nuances`, `supports`, or `unclear`, and optionally ingest challenging sources into a lab.
 - **Living research reviews and academic exports**: Build versioned, multi-section reports grounded in lab sources with per-section claim verification. Arachne monitors cited pages for drift, proposes updates for drifted claims, supports opt-in per-lab scheduled watches, and provides quote-anchored academic exports (`#:~:text=` Markdown, BibTeX, and LaTeX across reports/artifacts, matrices, and hypotheses).
+- **Research Harness (Protocol, PRISMA, Audit Bundle, Corpus Health, Compare, Multi-Hop, and Claim Provenance)**: Define structured per-lab inclusion/exclusion protocols (`GET`/`PUT /api/labs/{id}/protocol`), track live PRISMA screening funnels (`GET /api/labs/{id}/prisma`), and export self-contained `.zip` reproducibility audit bundles (`GET /api/labs/{id}/audit-bundle`). Inspect Corpus Health & Information-Theoretic Entropy (domain/language Shannon entropy, Pielou evenness, effective domains $2^H$, Gini concentration, copy-inflation ratio, temporal recency, review audit) alongside load-bearing source fragility (`GET /api/labs/{id}/health`), trace any claim's full epistemic provenance chain and downstream impact (`GET /api/labs/{id}/provenance`), benchmark Raw RAG vs Arachne Harness side-by-side (`POST /api/labs/{id}/compare`), and decompose multi-hop questions into verified sub-hops (`POST /api/labs/{id}/decompose`).
 - **LLM usage tracking, prompt-prefix caching, and budget guardrails**: Prompts place static instructions and source blocks before variable tails to maximize prefix cache hits. Track global and per-lab call counts and prompt/completion/cached tokens via `/api/usage` and `/api/labs/{id}/usage`, set optional rolling limits in the `usage:` config block (`max_calls_per_hour`, `max_tokens_per_day`, `pause_background`), and pause or resume background LLM loops (`digest`, `relate`) live via `POST /api/usage/background` or MCP `usage_stats`.
 - **Persistent search and answer history**: Keep per-user search and answer history with saved snapshots and one-click re-runs.
-- **MCP server**: Expose 27 tools over a streamable HTTP endpoint at `/mcp` (authenticated with per-user API tokens) and a local stdio bridge (`cmd/arachne-mcp`).
+- **MCP server**: Expose 32 tools over a streamable HTTP endpoint at `/mcp` (authenticated with per-user API tokens) and a local stdio bridge (`cmd/arachne-mcp`).
 
 ## Architecture
 
@@ -104,12 +105,13 @@ JAEGER_UI_PORT=16686
 
 ### MCP server and stdio bridge
 
-The server exposes 27 tools over streamable HTTP at `/mcp`, authenticated with a per-user bearer token from Settings (or `make token`):
+The server exposes 32 tools over streamable HTTP at `/mcp`, authenticated with a per-user bearer token from Settings (or `make token`):
 
 | Area | Tools |
 | --- | --- |
 | Search, answers, and history | `search`, `ask`, `save_answer`, `find_counter_evidence`, `list_history`, `read_history` |
 | Labs and topic research | `list_labs`, `get_lab`, `create_lab`, `add_sources`, `set_lab_watch`, `research`, `set_work`, `read_map` |
+| Research Harness | `lab_protocol`, `lab_health`, `claim_provenance`, `compare_answer`, `decompose_question` |
 | Fact Ledger and evidence graph | `find_facts`, `evidence_graph` |
 | Hypotheses | `list_hypotheses`, `create_hypothesis`, `evaluate_hypothesis` |
 | Evidence matrices | `list_matrices`, `build_matrix`, `read_matrix` |

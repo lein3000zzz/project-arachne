@@ -17,6 +17,7 @@ import (
 	"web-crawler/internal/app"
 	"web-crawler/internal/artifacts"
 	"web-crawler/internal/copies"
+	"web-crawler/internal/diagnostics"
 	"web-crawler/internal/endpoints"
 	"web-crawler/internal/facts"
 	"web-crawler/internal/history"
@@ -127,6 +128,7 @@ func main() {
 
 	var (
 		answerer      searchapi.Answerer
+		harnessAnswer searchapi.HarnessAnswerer
 		reportAnswers artifacts.Answers
 		reportChat    llm.Client
 		chat          llm.Client
@@ -219,17 +221,19 @@ func main() {
 			logger.Infow("Answers are checked claim by claim", "maxClaims", cfg.Verify.MaxClaims)
 		}
 
-		answerer, reportAnswers, reportChat = service, service, chat
+		answerer, harnessAnswer, reportAnswers, reportChat = service, service, service, chat
 		logger.Infow("Answering enabled", "serverModel", serverModel.Model, "ownEndpoints", own != nil)
 	}
 
 	services := searchapi.Services{
-		Auth:     accounts,
-		Tokens:   accounts,
-		Searcher: retriever,
-		Answerer: answerer,
-		Base:     pages.NewStatsReader(db, time.Minute),
-		Usage:    usageTracker,
+		Auth:          accounts,
+		Tokens:        accounts,
+		Searcher:      retriever,
+		Answerer:      answerer,
+		HarnessAnswer: harnessAnswer,
+		Base:          pages.NewStatsReader(db, time.Minute),
+		Usage:         usageTracker,
+		Diagnostics:   diagnostics.NewService(diagnostics.NewPostgresStore(db)),
 	}
 	if own != nil {
 		services.Endpoints = own
@@ -260,7 +264,7 @@ func main() {
 		DefaultEngines: cfg.WebSearch.DefaultEngines,
 		Documents:      cfg.Documents.Enabled,
 	}).KeepsUploads(uploadStore)
-	services.Labs, services.Uploads = labService, uploadStore
+	services.Labs, services.LabProtocol, services.Uploads = labService, labService, uploadStore
 
 	var (
 		lookRuns       weblookup.Runs
@@ -316,6 +320,7 @@ func main() {
 
 	if cfg.Research.Enabled {
 		services.Research = researchService
+		services.ResearchPRISMA = researchService
 	}
 
 	artifactService := artifacts.NewService(logger, artifacts.NewPostgresStore(db), labService, reportAnswers, reportChat, artifacts.Config{

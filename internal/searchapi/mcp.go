@@ -35,25 +35,29 @@ Use report_proposals to review update suggestions when a report's cited sources 
 Use evidence_graph to inspect a lab's contradictions, copy clusters, echo chambers, and zombie claims, and create_hypothesis/evaluate_hypothesis to test hypotheses against the fact ledger.
 Use build_matrix and read_matrix to build and export quote-anchored evidence tables across a lab's sources in Markdown, CSV, or LaTeX.
 Use usage_stats to inspect server LLM call/token usage and budget limits (globally or per lab), or to pause/resume background LLM loops live.
+Use lab_protocol to read or update a lab's inclusion/exclusion protocol and inspect its PRISMA screening funnel, lab_health for corpus entropy and load-bearing source fragility, claim_provenance to trace a claim's epistemic chain, compare_answer to run Raw RAG vs Arachne Harness side-by-side, and decompose_question to split and verify multi-hop questions.
 You steer, you never write what a lab knows: add sources by URL, ask, research, request reports. Long work (crawling sources, research, reports, matrices) runs in the background: check on it with get_lab, read_map, read_report or read_matrix.`
 
 // mcpTools are the same services as the pages, as tools for agents that sign
 // in with an API token. The token's user is the one acting: the labs, the
 // model endpoint and the limits are theirs.
 type mcpTools struct {
-	logger     *zap.SugaredLogger
-	cfg        Config
-	searcher   Searcher
-	answers    *answerHandler
-	labs       *labsHandler
-	research   *researchHandler
-	artifacts  *artifactsHandler
-	counter    *counterHandler
-	hypotheses *hypothesesHandler
-	matrices   *matricesHandler
-	history    HistoryService
-	facts      FactService
-	usage      UsageService
+	logger      *zap.SugaredLogger
+	cfg         Config
+	searcher    Searcher
+	answers     *answerHandler
+	labs        *labsHandler
+	research    *researchHandler
+	artifacts   *artifactsHandler
+	counter     *counterHandler
+	hypotheses  *hypothesesHandler
+	matrices    *matricesHandler
+	protocol    *protocolHandler
+	diagnostics *diagnosticsHandler
+	harness     *harnessAnswerHandler
+	history     HistoryService
+	facts       FactService
+	usage       UsageService
 }
 
 // Stateless: every call stands alone, so nothing is kept between calls and
@@ -221,6 +225,21 @@ func (t *mcpTools) register(s *mcp.Server) {
 	addTextTool(s, &mcp.Tool{Name: "usage_stats", Annotations: changes("Show LLM usage and toggle background pause", false),
 		Description: "Inspect server LLM call counts, prompt/completion/cached tokens, rolling budget limits, and background pause status (globally or for one lab). Optionally set pause_background to pause or resume background LLM loops (digest, relate) live."},
 		t.usageStats)
+	addTextTool(s, &mcp.Tool{Name: "lab_protocol", Annotations: changes("Read or update a lab's protocol and PRISMA funnel", false),
+		Description: "Read a lab's research inclusion/exclusion protocol and live PRISMA screening funnel summary. When optional protocol fields (research_question, inclusion_criteria, exclusion_criteria, min_year, max_year, languages, source_types, notes) are supplied, updates those fields first."},
+		t.labProtocol)
+	addTextTool(s, &mcp.Tool{Name: "lab_health", Annotations: readOnly("Inspect a lab's corpus health and source fragility"),
+		Description: "Return a lab's Corpus Health & Information-Theoretic Entropy scorecard (domain/language Shannon entropy, evenness, effective domains 2^H, Gini concentration, copy-inflation ratio, temporal recency, review audit, health warnings) and top load-bearing fragile sources."},
+		t.labHealth)
+	addTextTool(s, &mcp.Tool{Name: "claim_provenance", Annotations: readOnly("Trace a claim's epistemic provenance chain"),
+		Description: "Return the unified epistemic provenance chain for a claim in a lab (by fact_id or url plus optional quote): independent support cluster with collapsed duplicates, opposing contradictions, zombie alerts, and downstream hypothesis/report impact."},
+		t.claimProvenance)
+	addTextTool(s, &mcp.Tool{Name: "compare_answer", Annotations: readOnly("Compare Raw RAG vs Arachne Harness"),
+		Description: "Run a side-by-side Raw RAG vs Arachne Harness comparison for a question in a lab, returning both arms, claim verification, conflicts, abstention signals, and a deterministic diff."},
+		t.compareAnswer)
+	addTextTool(s, &mcp.Tool{Name: "decompose_question", Annotations: readOnly("Decompose and verify a multi-hop question"),
+		Description: "Decompose a complex question in a lab into atomic sub-questions, verify each hop against the Fact Ledger (supported, contested, or insufficient), and return the grounded synthesis and per-hop trace."},
+		t.decomposeQuestion)
 }
 
 // progressOf reports how a long call is going when the agent asked to hear.
