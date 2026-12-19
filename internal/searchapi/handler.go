@@ -74,6 +74,7 @@ type Services struct {
 	Base      BaseStats
 	Facts     FactService
 	Questions QuestionLog
+	History   HistoryService
 	Turns     Turns
 }
 
@@ -93,10 +94,16 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 
 	answers := &answerHandler{logger: logger, answerer: services.Answerer, labs: services.Labs, research: services.Research, timeout: cfg.AnswerTimeout, maxResults: cfg.MaxLimit,
 		recent: recent, web: services.WebLookup, webTimeout: cfg.WebLookupTimeout, questions: services.Questions,
-		turns: services.Turns}
+		history: services.History, turns: services.Turns}
 	mux.Handle("GET /answer", signIn.api(answers.serveJSON))
 	mux.Handle("GET /answer/stream", signIn.api(answers.serveStream))
 	mux.Handle("GET /answer/web/stream", signIn.api(answers.serveWebStream))
+
+	historyAPI := &historyHandler{logger: logger, service: services.History}
+	mux.Handle("GET /api/history", signIn.api(historyAPI.list))
+	mux.Handle("GET /api/history/{id}", signIn.api(historyAPI.get))
+	mux.Handle("DELETE /api/history/{id}", signIn.api(historyAPI.delete))
+	mux.Handle("DELETE /api/history", signIn.api(historyAPI.clear))
 
 	runsAPI := &runsHandler{logger: logger, service: services.Runs}
 	mux.Handle("POST /api/runs", signIn.api(runsAPI.submit))
@@ -205,13 +212,16 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 			return
 		}
 
-		writeJSON(w, http.StatusOK, Response{
+		resp := Response{
 			Query:   req.Query,
 			Mode:    req.Mode,
 			Host:    req.Host,
 			TookMS:  time.Since(started).Milliseconds(),
 			Results: results,
-		})
+		}
+		recordSearchHistory(ctx, logger, services.History, r, req, resp)
+
+		writeJSON(w, http.StatusOK, resp)
 	}))
 
 	mux.Handle("GET /{$}", signIn.page(serveIndex))

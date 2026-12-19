@@ -13,6 +13,7 @@ import (
 	"time"
 	"web-crawler/internal/answer"
 	"web-crawler/internal/auth"
+	"web-crawler/internal/history"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/markdown"
 	"web-crawler/internal/questions"
@@ -34,6 +35,7 @@ type answerHandler struct {
 	web        WebLookup
 	webTimeout time.Duration
 	questions  QuestionLog
+	history    HistoryService
 	turns      Turns
 }
 
@@ -197,6 +199,7 @@ func (h *answerHandler) serveJSON(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out.HTML = answerHTML(res.Answer, len(res.Sources), claims)
+	h.recordAnswer(ctx, r, req, out)
 
 	writeJSON(w, http.StatusOK, out)
 }
@@ -210,6 +213,8 @@ type verifiedAnswer struct {
 	Verification *answer.Verification `json:"verification,omitempty"`
 	// How well the labs asked cover the question, when they were researched.
 	Coverage []research.Fit `json:"coverage,omitempty"`
+	Web      bool           `json:"web,omitempty"`
+	WebPages []string       `json:"web_pages,omitempty"`
 }
 
 // answerHTML renders an answer for the page, its citations linking to the
@@ -268,7 +273,7 @@ func (h *answerHandler) verifies(r *http.Request) bool {
 // goes on: claims, how it splits into claims, with the rendering carrying a
 // pending mark for each; a claim event for each verdict; then verified.
 func (h *answerHandler) serveStream(w http.ResponseWriter, r *http.Request) {
-	h.stream(w, r, h.timeout, nil)
+	h.stream(w, r, h.timeout, nil, nil)
 }
 
 // serveWebStream looks on the web for the question first - searched, then
@@ -282,7 +287,9 @@ func (h *answerHandler) serveWebStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.stream(w, r, h.timeout+h.webTimeout, func(ctx context.Context, req *answer.Request, send func(string, any) error) error {
+	var webPages []string
+
+	h.stream(w, r, h.timeout+h.webTimeout, &webPages, func(ctx context.Context, req *answer.Request, send func(string, any) error) error {
 		user, _ := auth.UserFrom(ctx)
 
 		pages, err := h.web.Look(ctx, user.ID, req.Query, weblookup.Events{
@@ -298,6 +305,8 @@ func (h *answerHandler) serveWebStream(w http.ResponseWriter, r *http.Request) {
 
 			return send("looked", map[string]any{"pages": []string{}, "error": h.webFailure(err)})
 		}
+
+		webPages = pages
 
 		for _, p := range pages {
 			if !slices.Contains(req.LabURLs, p) {
@@ -330,7 +339,7 @@ func (h *answerHandler) webFailure(err error) string {
 // stream answers over server-sent events; before, when given, runs once the
 // stream is open - looking on the web - and may change the request. Its error
 // ends the stream: the reader is gone.
-func (h *answerHandler) stream(w http.ResponseWriter, r *http.Request, timeout time.Duration,
+func (h *answerHandler) stream(w http.ResponseWriter, r *http.Request, timeout time.Duration, webPages *[]string,
 	before func(ctx context.Context, req *answer.Request, send func(string, any) error) error) {
 	if h.answerer == nil {
 		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "answering is not configured"})
@@ -381,7 +390,8 @@ func (h *answerHandler) stream(w http.ResponseWriter, r *http.Request, timeout t
 
 	// How well the labs' research covers the question, said before the
 	// answer and, where it is thin, to the model.
-	if fits := h.coverage(ctx, r, req.Query); fits != nil {
+	fits := h.coverage(ctx, r, req.Query)
+	if fits != nil {
 		if err := send("coverage", fits); err != nil {
 			return
 		}
@@ -442,13 +452,32 @@ func (h *answerHandler) stream(w http.ResponseWriter, r *http.Request, timeout t
 
 	verify := h.verifies(r)
 	id := h.keep(r, req, res, !verify)
+	html := answerHTML(res.Answer, len(res.Sources), nil)
 
-	if err := send("html", map[string]string{"html": answerHTML(res.Answer, len(res.Sources), nil)}); err != nil {
+	snap := verifiedAnswer{
+		Result:   res,
+		HTML:     html,
+		ID:       id,
+		Coverage: fits,
+		Web:      before != nil,
+	}
+	if webPages != nil && len(*webPages) > 0 {
+		snap.WebPages = *webPages
+	}
+
+	histID := h.recordAnswer(ctx, r, req, snap)
+
+	if err := send("html", map[string]string{"html": html}); err != nil {
 		return
 	}
 
-	if err := send("done", map[string]any{"cited": res.Cited, "scope": res.Scope, "weak": res.Weak, "model": res.Model, "usage": res.Usage,
-		"verifying": verify, "id": id, "web": before != nil, "read": res.Read}); err != nil || !verify {
+	donePayload := map[string]any{"cited": res.Cited, "scope": res.Scope, "weak": res.Weak, "model": res.Model, "usage": res.Usage,
+		"verifying": verify, "id": id, "web": before != nil, "read": res.Read}
+	if histID != "" {
+		donePayload["history_id"] = histID
+	}
+
+	if err := send("done", donePayload); err != nil || !verify {
 		return
 	}
 
@@ -467,12 +496,94 @@ func (h *answerHandler) stream(w http.ResponseWriter, r *http.Request, timeout t
 	}
 
 	h.recent.check(id, v)
+	snap.Verification = &v
+	snap.HTML = answerHTML(res.Answer, len(res.Sources), v.Claims)
+	h.updateAnswerHistory(ctx, r, histID, snap)
+
 	verified := map[string]any{"model": v.Model, "seconds": v.Seconds}
 	if v.Abstain != nil {
 		verified["abstain"] = v.Abstain
 	}
 
 	_ = send("verified", verified)
+}
+
+func (h *answerHandler) recordAnswer(ctx context.Context, r *http.Request, req answer.Request, snap verifiedAnswer) string {
+	if h.history == nil {
+		return ""
+	}
+
+	user, ok := auth.UserFrom(r.Context())
+	if !ok || user.ID == "" {
+		return ""
+	}
+
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		h.logger.Warnw("Failed to encode answer history snapshot", "error", err)
+		return ""
+	}
+
+	kind := history.KindAnswer
+	if snap.Web {
+		kind = history.KindWeb
+	}
+
+	abstain := snap.Verification != nil && snap.Verification.Abstain != nil && snap.Verification.Abstain.Recommend
+	labIDs, _ := labIDsOf(r)
+
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyTimeout)
+	defer cancel()
+
+	entry, err := h.history.Add(writeCtx, history.Detail{
+		Entry: history.Entry{
+			OwnerID:       user.ID,
+			Kind:          kind,
+			Query:         req.Query,
+			LabIDs:        labIDs,
+			Mode:          string(req.Mode),
+			Host:          req.Host,
+			Scope:         string(snap.Scope),
+			AnswerPreview: snap.Answer,
+			SourcesCount:  len(snap.Sources),
+			CitedCount:    len(snap.Cited),
+			Weak:          snap.Weak,
+			Abstain:       abstain,
+		},
+		Result: raw,
+	})
+	if err != nil {
+		h.logger.Warnw("Failed to save answer history", "error", err)
+		return ""
+	}
+
+	return entry.ID
+}
+
+func (h *answerHandler) updateAnswerHistory(ctx context.Context, r *http.Request, histID string, snap verifiedAnswer) {
+	if h.history == nil || histID == "" {
+		return
+	}
+
+	user, ok := auth.UserFrom(r.Context())
+	if !ok || user.ID == "" {
+		return
+	}
+
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		h.logger.Warnw("Failed to encode verified answer history snapshot", "error", err)
+		return
+	}
+
+	abstain := snap.Verification != nil && snap.Verification.Abstain != nil && snap.Verification.Abstain.Recommend
+
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyTimeout)
+	defer cancel()
+
+	if err := h.history.UpdateResult(writeCtx, user.ID, histID, raw, abstain); err != nil {
+		h.logger.Warnw("Failed to update verified answer history", "error", err)
+	}
 }
 
 func (h *answerHandler) failure(req answer.Request, err error) (int, string) {

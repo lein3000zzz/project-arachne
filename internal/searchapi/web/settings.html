@@ -26,6 +26,7 @@
 
     <nav class="sidebar-nav" aria-label="Primary">
       <a class="sb-link" href="/"><span class="sb-ico" aria-hidden="true">⌕</span>Look up</a>
+      <a class="sb-link" href="/?view=history"><span class="sb-ico" aria-hidden="true">◷</span>History</a>
       <a class="sb-link" href="/?tab=labs"><span class="sb-ico" aria-hidden="true">◫</span>Labs</a>
       <a class="sb-link" href="/settings" aria-current="page"><span class="sb-ico" aria-hidden="true">◇</span>Settings</a>
     </nav>
@@ -36,6 +37,14 @@
         <a class="sidebar-new" href="/?tab=labs">+ new</a>
       </div>
       <ul class="sidebar-labs" id="sidebarLabs"></ul>
+    </div>
+
+    <div class="sidebar-section sidebar-recent">
+      <div class="sidebar-section-head">
+        <span class="sidebar-section-title">Recent</span>
+        <a class="sidebar-new" href="/?view=history">all</a>
+      </div>
+      <ul class="sidebar-recent-list" id="sidebarRecent"></ul>
     </div>
 
     <div class="sidebar-foot">

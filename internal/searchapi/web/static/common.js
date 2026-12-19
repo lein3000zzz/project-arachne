@@ -79,6 +79,17 @@ function ago(iso) {
   return Math.round(s / 86400) + " d ago";
 }
 
+function agoShort(iso) {
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (s < 60) return Math.max(1, Math.round(s)) + "s";
+  if (s < 3600) return Math.round(s / 60) + "m";
+  if (s < 86400) return Math.round(s / 3600) + "h";
+  return Math.round(s / 86400) + "d";
+}
+
+const historyKindGlyph = { answer: "✦", web: "◎", search: "⌕" };
+const historyKindLabel = { answer: "answer", web: "web", search: "search" };
+
 function hostOf(url) {
   try { return new URL(url).hostname.replace(/^www\./, ""); } catch (_) { return ""; }
 }
@@ -173,6 +184,7 @@ const isID = (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 // ---- Persistent Left Sidebar Hydration ----
 let sidebarActiveLab = "";
+let sidebarActiveHistory = "";
 
 function renderSidebarLabs(list) {
   const ul = $("sidebarLabs");
@@ -192,8 +204,50 @@ function renderSidebarLabs(list) {
       el("span", { class: "sidebar-lab-count" }, String(l.pages || 0))))));
 }
 
+function renderSidebarHistory(list) {
+  const ul = $("sidebarRecent");
+  if (!ul) return;
+  if (!list || !list.length) {
+    ul.replaceChildren(el("li", { class: "sidebar-empty" }, "No history yet."));
+    return;
+  }
+  ul.replaceChildren(...list.map((item) => el("li", {},
+    el("a", {
+      class: "sidebar-recent-link",
+      href: "/?history=" + item.id,
+      "data-history-id": item.id,
+      "aria-current": sidebarActiveHistory && item.id.toLowerCase() === sidebarActiveHistory.toLowerCase() ? "page" : null,
+      title: item.query,
+    },
+      el("span", { class: "sidebar-recent-ico", "aria-hidden": "true" }, historyKindGlyph[item.kind] || "·"),
+      el("span", { class: "sidebar-recent-query" }, item.query),
+      el("span", { class: "sidebar-recent-time" }, agoShort(item.created_at))))));
+}
+
+function setSidebarActiveHistory(id) {
+  sidebarActiveHistory = id || "";
+  document.querySelectorAll(".sidebar-recent-link[data-history-id]").forEach((a) => {
+    if (sidebarActiveHistory && a.dataset.historyId.toLowerCase() === sidebarActiveHistory.toLowerCase()) {
+      a.setAttribute("aria-current", "page");
+    } else {
+      a.removeAttribute("aria-current");
+    }
+  });
+}
+
+async function refreshSidebarHistory() {
+  if (!$("sidebarRecent")) return;
+  try {
+    const body = await api("/api/history?limit=6");
+    renderSidebarHistory(body.entries || []);
+  } catch (_) {}
+}
+
+window.refreshSidebarHistory = refreshSidebarHistory;
+
 function initSidebar(opts = {}) {
   sidebarActiveLab = opts.labID || "";
+  sidebarActiveHistory = opts.historyID || "";
   const closeNav = () => document.body.classList.remove("nav-open");
   if ($("menuBtn")) $("menuBtn").addEventListener("click", () => document.body.classList.toggle("nav-open"));
   if ($("sidebarClose")) $("sidebarClose").addEventListener("click", closeNav);
@@ -211,6 +265,10 @@ function initSidebar(opts = {}) {
 
   if (!opts.skipLabsFetch && $("sidebarLabs")) {
     api("/api/labs").then((body) => renderSidebarLabs(body.labs || [])).catch(() => {});
+  }
+
+  if (!opts.skipHistoryFetch && $("sidebarRecent")) {
+    refreshSidebarHistory();
   }
 }
 
@@ -355,6 +413,7 @@ function createAnswerView(hostEl, opts = {}) {
   let jumped = {};
   const measures = new Map();
 
+  const savedBar = el("div", { class: "saved-bar", hidden: true });
   const stepsBox = el("div", { class: "steps-box", hidden: true });
   const stepsSummary = el("span", { class: "steps-summary" });
   const stepsToggle = el("button", { type: "button", class: "link", onclick: () => {
@@ -377,6 +436,7 @@ function createAnswerView(hostEl, opts = {}) {
   sourceStripWrap.append(sourceStripHead, sourceStrip);
 
   const answerCard = el("div", { class: "answer-card", hidden: true });
+  const abstainBox = el("div", { class: "abstain-note", hidden: true });
   const answerText = el("div", { class: "answer md" });
   const conflictsBox = el("div", { class: "conflicts", hidden: true });
   const answerMeta = el("span", {});
@@ -390,11 +450,11 @@ function createAnswerView(hostEl, opts = {}) {
   const measureText = el("p", { class: "note" });
   const measureDetails = el("details", { class: "measure", hidden: true }, el("summary", {}, "timings & model details"), measureText);
 
-  answerCard.append(sourceStripWrap, answerText, conflictsBox, verifyBar, actionsRow, measureDetails);
+  answerCard.append(sourceStripWrap, abstainBox, answerText, conflictsBox, verifyBar, actionsRow, measureDetails);
 
   const earlyWebOffer = el("div", { class: "web-offer", hidden: true });
 
-  hostEl.replaceChildren(stepsBox, coverageBox, earlyWebOffer, webBox, answerCard);
+  hostEl.replaceChildren(savedBar, stepsBox, coverageBox, earlyWebOffer, webBox, answerCard);
 
   const stepsState = [];
   function resetSteps() {
@@ -533,6 +593,33 @@ function createAnswerView(hostEl, opts = {}) {
     }
     coverageBox.replaceChildren(el("span", { class: "control-label" }, "Lab coverage"), el("ul", {}, lines));
     coverageBox.hidden = lines.length === 0;
+  }
+
+  const abstainReasonText = {
+    weak_retrieval: "weak retrieval match",
+    low_term_coverage: "low question-term coverage",
+    low_verification: "fewer than half of claims verified",
+    no_citations: "no sources cited",
+    unresolved_conflict: "unresolved source contradiction",
+  };
+
+  function renderAbstain(abstain) {
+    if (!abstain || !abstain.recommend) {
+      abstainBox.hidden = true;
+      abstainBox.replaceChildren();
+      return;
+    }
+    const reasons = (abstain.reasons || []).map((r) => abstainReasonText[r] || r.replaceAll("_", " "));
+    const metrics = [];
+    if (typeof abstain.verified_share === "number") metrics.push(`${Math.round(abstain.verified_share * 100)}% claims verified`);
+    if (typeof abstain.term_coverage === "number") metrics.push(`${Math.round(abstain.term_coverage * 100)}% query terms covered`);
+    abstainBox.replaceChildren(...[
+      el("div", { class: "abstain-head" },
+        el("span", { class: "abstain-badge" }, "▲ Low evidence confidence"),
+        metrics.length ? el("span", { class: "abstain-metrics" }, metrics.join(" · ")) : null),
+      reasons.length ? el("p", { class: "abstain-reasons" }, "Signals: " + reasons.join(" · ") + ".") : null,
+    ].filter(Boolean));
+    abstainBox.hidden = false;
   }
 
   function renderConflicts(list) {
@@ -688,6 +775,8 @@ function createAnswerView(hostEl, opts = {}) {
     measures.clear();
     setMeasure("reset", null);
 
+    savedBar.hidden = true;
+    savedBar.replaceChildren();
     stepsBox.hidden = false;
     resetSteps();
     coverageBox.hidden = true;
@@ -696,6 +785,8 @@ function createAnswerView(hostEl, opts = {}) {
     webFound.replaceChildren();
     webMeta.textContent = "";
     answerCard.hidden = true;
+    abstainBox.hidden = true;
+    abstainBox.replaceChildren();
     sourceStripWrap.hidden = true;
     sourceStrip.replaceChildren();
     answerText.replaceChildren();
@@ -798,13 +889,15 @@ function createAnswerView(hostEl, opts = {}) {
       checking = done.verifying;
       answerID = done.id;
       weak = done.weak;
+      if (done.history_id) setSidebarActiveHistory(done.history_id);
+      if (window.refreshSidebarHistory) window.refreshSidebarHistory();
       if (!checking) {
         stream.close();
         stepList.hidden = true;
         stepsToggle.textContent = "show steps";
         renderSteps(`Answered · ${plural(count, "source")} · ${total}s`, "done");
         offerActions(answerID, q, weak, web);
-        if (opts.onDone) opts.onDone();
+        if (opts.onDone) opts.onDone(done);
         return;
       }
       setStep("verify", "Verifying claims against source quotes…", "active");
@@ -844,6 +937,7 @@ function createAnswerView(hostEl, opts = {}) {
       const v = JSON.parse(e.data);
       stream.close();
       checking = false;
+      renderAbstain(v.abstain);
       renderVerifySummary();
       const total = ((performance.now() - started) / 1000).toFixed(1);
       setMeasure("check", `verified by ${v.model} in ${v.seconds.toFixed(1)}s`);
@@ -853,6 +947,7 @@ function createAnswerView(hostEl, opts = {}) {
       stepsToggle.textContent = "show steps";
       renderSteps(`Answered & verified · ${plural(count, "source")} · ${total}s`, "done");
       offerActions(answerID, q, weak, web);
+      if (window.refreshSidebarHistory) window.refreshSidebarHistory();
       if (opts.onDone) opts.onDone();
     });
 
@@ -875,16 +970,139 @@ function createAnswerView(hostEl, opts = {}) {
     });
   }
 
-  function clear() {
+  function renderSnapshot(detail, snapOpts = {}) {
     if (stream) stream.close();
+    inspector.close();
+
+    checked = [];
+    cited = [];
+    jumped = {};
+    measures.clear();
+    setMeasure("reset", null);
+
     stepsBox.hidden = true;
     coverageBox.hidden = true;
     earlyWebOffer.hidden = true;
     webBox.hidden = true;
+    saveAnswer.hidden = true;
+    webOffer.hidden = true;
+    actionsRow.hidden = true;
+    conflictsBox.hidden = true;
+    abstainBox.hidden = true;
+    abstainBox.replaceChildren();
+
+    const kindTitle = detail.kind === "web" ? "Saved web answer" : "Saved answer";
+    const delBtn = el("button", { type: "button", class: "action small danger" }, "Delete");
+    delBtn.addEventListener("click", async () => {
+      if (!(await confirmInline(delBtn, "Delete this saved entry?", "delete"))) return;
+      delBtn.disabled = true;
+      try {
+        await send("DELETE", "/api/history/" + detail.id);
+        if (window.refreshSidebarHistory) window.refreshSidebarHistory();
+        if (snapOpts.onDeleted) snapOpts.onDeleted(detail);
+      } catch (err) {
+        delBtn.disabled = false;
+        showError(delBtn, err.message);
+      }
+    });
+
+    const rerunBtn = el("button", { type: "button", class: "action small primary", onclick: () => {
+      if (snapOpts.onRerun) snapOpts.onRerun(detail);
+    } }, "Re-run fresh");
+
+    savedBar.replaceChildren(
+      el("div", { class: "saved-bar-meta" },
+        el("span", { class: "saved-bar-kind" },
+          el("span", { class: "sb-ico", "aria-hidden": "true" }, historyKindGlyph[detail.kind] || "✦"),
+          kindTitle),
+        el("span", { class: "note", title: new Date(detail.created_at).toLocaleString() }, "· " + ago(detail.created_at))),
+      el("div", { class: "buttons" }, rerunBtn, delBtn));
+    savedBar.hidden = false;
+
+    const res = detail.result || {};
+    cited = res.sources || [];
+    checked = (res.verification && res.verification.claims) ? res.verification.claims : [];
+    const fromWeb = new Set(res.web_pages || []);
+    const tagged = (detail.lab_ids && detail.lab_ids.length > 0) || fromWeb.size > 0 || Boolean(res.web);
+
+    if (res.coverage && res.coverage.length) renderCoverage(res.coverage);
+    renderSources(cited, tagged, fromWeb);
+
+    if (res.html) {
+      answerText.innerHTML = res.html;
+    } else if (res.answer) {
+      answerText.textContent = res.answer;
+    } else {
+      answerText.replaceChildren(el("p", { class: "note" }, "No saved answer content."));
+    }
+
+    checked.forEach((c, i) => {
+      const mark = answerText.querySelector(`.mark[data-claim="0-${i}"]`);
+      if (!mark || !c.verdict) return;
+      mark.className = "mark " + c.verdict;
+      mark.textContent = verdictMarks[c.verdict] || "?";
+      mark.setAttribute("aria-label", verdictNames[c.verdict] || c.verdict);
+      mark.title = verdictNames[c.verdict] || c.verdict;
+      agreeMark(mark, c);
+    });
+
+    if (res.verification && res.verification.abstain) {
+      renderAbstain(res.verification.abstain);
+    } else if (detail.abstain) {
+      renderAbstain({ recommend: true, reasons: [] });
+    } else {
+      renderAbstain(null);
+    }
+
+    renderConflicts((res.verification && res.verification.conflicts) || []);
+
+    if (res.verification) {
+      renderVerifySummary();
+    } else {
+      verifyPills.replaceChildren(el("span", { class: "note" }, "not verified"));
+    }
+
+    const citedLen = Array.isArray(res.cited) ? res.cited.length : (detail.cited_count || 0);
+    const scopeText = scopeNames[res.scope || detail.scope] || "";
+    answerMeta.textContent = [
+      (res.weak || detail.weak) ? "weak context" : null,
+      scopeText || null,
+      `${citedLen}/${cited.length} cited`,
+    ].filter(Boolean).join(" · ");
+
+    if (res.model) {
+      const tok = res.usage && res.usage.output_tokens ? ` · ${res.usage.output_tokens} tok` : "";
+      setMeasure("answer", res.model + tok);
+    }
+    if (res.read) {
+      const readDesc = `read ${plural(res.read.facts, "fact")}` +
+        (res.read.selected ? `, ${plural(res.read.selected, "sentence")}` : "") +
+        (res.read.excerpts ? ` & ${plural(res.read.excerpts, "excerpt")}` : "");
+      setMeasure("read", readDesc);
+    }
+    if (res.verification && res.verification.model) {
+      const sec = typeof res.verification.seconds === "number" ? ` in ${res.verification.seconds.toFixed(1)}s` : "";
+      setMeasure("check", `verified by ${res.verification.model}${sec}`);
+    }
+
+    answerCard.hidden = false;
+    if (res.results && res.results.length && opts.onResults) opts.onResults(res.results);
+  }
+
+  function clear() {
+    if (stream) stream.close();
+    savedBar.hidden = true;
+    savedBar.replaceChildren();
+    stepsBox.hidden = true;
+    coverageBox.hidden = true;
+    earlyWebOffer.hidden = true;
+    webBox.hidden = true;
+    abstainBox.hidden = true;
+    abstainBox.replaceChildren();
     answerCard.hidden = true;
   }
 
-  return { ask, clear };
+  return { ask, clear, renderSnapshot };
 }
 
 // ---- Pagination + Filter ListView ----

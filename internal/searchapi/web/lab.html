@@ -26,6 +26,7 @@
 
     <nav class="sidebar-nav" aria-label="Primary">
       <a class="sb-link" href="/"><span class="sb-ico" aria-hidden="true">⌕</span>Look up</a>
+      <a class="sb-link" href="/?view=history"><span class="sb-ico" aria-hidden="true">◷</span>History</a>
       <a class="sb-link" href="/?tab=labs"><span class="sb-ico" aria-hidden="true">◫</span>Labs</a>
       <a class="sb-link" href="/settings"><span class="sb-ico" aria-hidden="true">◇</span>Settings</a>
     </nav>
@@ -36,6 +37,14 @@
         <a class="sidebar-new" href="/?tab=labs">+ new</a>
       </div>
       <ul class="sidebar-labs" id="sidebarLabs"></ul>
+    </div>
+
+    <div class="sidebar-section sidebar-recent">
+      <div class="sidebar-section-head">
+        <span class="sidebar-section-title">Recent</span>
+        <a class="sidebar-new" href="/?view=history">all</a>
+      </div>
+      <ul class="sidebar-recent-list" id="sidebarRecent"></ul>
     </div>
 
     <div class="sidebar-foot">
@@ -97,6 +106,13 @@
         </div>
       </form>
       <div id="labAnswerHost"></div>
+      <div class="lab-recent" id="labRecent" hidden>
+        <div class="lab-recent-head">
+          <span class="sidebar-section-title">Recent questions</span>
+          <a class="link" href="/?view=history">all history →</a>
+        </div>
+        <ul class="lab-recent-list" id="labRecentList"></ul>
+      </div>
     </div>
 
     <div class="next-step" id="nextStep" aria-live="polite"></div>
@@ -310,7 +326,7 @@ const labAnswerView = createAnswerView($("labAnswerHost"), {
   fixedLabID: labID,
   canWebLookup: () => Boolean(engines.look_up),
   onStart: () => { $("labAskGo").disabled = true; },
-  onDone: () => { $("labAskGo").disabled = false; },
+  onDone: () => { $("labAskGo").disabled = false; loadLabHistory(); },
   onMakeReport: (q) => {
     outlineRequest = q.trim().slice(0, 1000);
     $("reportText").value = outlineRequest;
@@ -318,6 +334,27 @@ const labAnswerView = createAnswerView($("labAnswerHost"), {
     draftOutline();
   },
 });
+
+async function loadLabHistory() {
+  try {
+    const body = await api(`/api/history?lab=${encodeURIComponent(labID)}&limit=6`);
+    const items = body.entries || [];
+    $("labRecent").hidden = items.length === 0;
+    if (!items.length) {
+      $("labRecentList").replaceChildren();
+      return;
+    }
+    $("labRecentList").replaceChildren(...items.map((item) => el("li", {},
+      el("a", { class: "lab-recent-link", href: "/?history=" + item.id, title: item.query },
+        el("span", { class: "lab-recent-ico", "aria-hidden": "true" }, historyKindGlyph[item.kind] || "·"),
+        el("span", { class: "lab-recent-q" }, item.query),
+        el("span", { class: "lab-recent-meta" },
+          [item.kind === "search" ? plural(item.sources_count || 0, "result") : `${item.cited_count || 0}/${item.sources_count || 0} cited`,
+            agoShort(item.created_at)].join(" · "))))));
+  } catch (_) {}
+}
+
+loadLabHistory();
 
 $("labAskForm").addEventListener("submit", (e) => {
   e.preventDefault();
