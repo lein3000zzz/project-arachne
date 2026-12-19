@@ -8,20 +8,22 @@ Arachne is a self-hosted research system built in Go. It is designed to make sma
 
 ## Capabilities
 
-- **Research labs over a shared index**: Organize private per-user research labs on top of a shared crawled and indexed base. Add individual web pages, site crawls, uploaded documents (PDF, Office files, EPUB, and scanned files via Apache Tika with English and Russian OCR), or run multi-round topic discovery across SearXNG and OpenAlex with reference and citation expansion.
-- **Fact Ledger**: Extract short claims in the background, each anchored to verbatim sentences from its source page. MinHash page sketches and quote overlap group copies and reprints so mirrors do not inflate independent-source counts. Related facts are compared across pages to catch contradictions (including numeric discrepancies) and link corroborating claims across English and Russian.
+- **Research labs and lineage map**: Organize private per-user research labs on top of a shared crawled and indexed base. Add individual web pages, site crawls, uploaded documents (PDF, Office files, EPUB, and scanned files via Apache Tika with English and Russian OCR), or run multi-round topic discovery across SearXNG and OpenAlex with reference and citation expansion. The Research Map Lineage Timeline plots discovered works by publication year, subtopic, and citation links so you can trace how ideas developed and steer keep/drop verdicts.
+- **Fact Ledger and Evidence & Contradiction Graph**: Extract short claims in the background, each anchored to verbatim sentences from its source page. MinHash page sketches and quote overlap group copies and reprints so mirrors do not inflate independent-source counts. Related facts are compared across pages to catch contradictions (including numeric discrepancies) and link corroborating claims across English and Russian. The Evidence & Contradiction Graph exposes copy clusters, echo chambers, single-source claims, cross-language corroboration, and zombie claims (older claims still echoed after newer contradicting sources).
+- **Hypothesis Workspace**: Track per-lab hypotheses and evaluate each one against the lab's Fact Ledger. Evaluation classifies relevant facts as supporting, challenging, or nuancing, counts independent texts and cross-language coverage, lists evidence gaps, updates the hypothesis status, and exports a Markdown dossier with verbatim source quotes.
+- **Quote-Anchored Evidence Matrices**: Build Source x Column comparison tables across a lab's indexed pages using suggested or custom columns (up to 6). Every populated cell anchors to a verbatim quote verified against the page text, flags conflicting values across sources, and exports to quote-anchored Markdown (`#:~:text=`), CSV, or LaTeX.
 - **Grounded answers and claim verification**: Combine dense vector search and BM25 in Milvus with Reciprocal Rank Fusion and a cross-encoder reranker. Answers stream with inline citations, followed by per-claim verification against cited excerpts, source conflict detection, code-gated abstention signals (verified share, term coverage, weak relevance, unresolved conflicts), and a slide-over Evidence Inspector.
 - **Counter-evidence search**: Generate disconfirming queries in English and Russian from a claim, deduplicate external web results, classify each result as `challenges`, `nuances`, `supports`, or `unclear`, and optionally ingest challenging sources into a lab.
 - **Living research reviews and exports**: Build versioned, multi-section reports grounded in lab sources with per-section claim verification. Arachne monitors cited pages for drift, proposes updates for drifted claims, supports opt-in per-lab scheduled watches, and exports reports as quote-anchored Markdown (`#:~:text=`) and BibTeX.
 - **Persistent search and answer history**: Keep per-user search and answer history with saved snapshots and one-click re-runs.
-- **MCP server**: Expose a streamable HTTP MCP endpoint at `/mcp` (authenticated with per-user API tokens) and a local stdio bridge (`cmd/arachne-mcp`) so external agents can search, ask, read the Fact Ledger, manage labs and sources, run topic research, save answers, and draft or read reports.
+- **MCP server**: Expose 26 tools over a streamable HTTP endpoint at `/mcp` (authenticated with per-user API tokens) and a local stdio bridge (`cmd/arachne-mcp`).
 
 ## Architecture
 
 | Component | Role |
 | --- | --- |
-| Go 1.26 services (`cmd/`) | `web-crawler` (crawl, parse, index, fact digestion), `search` (web UI, HTTP API, `/mcp`, answering, verification, labs, reports, watches), `rank` (PageRank and SiteRank), `reembed` (Milvus re-indexing), `user` (account and token CLI), `eval` (retrieval metrics), `arachne-mcp` (stdio MCP bridge) |
-| PostgreSQL 18 | Pages, link graph, PageRank/SiteRank, index queue, accounts, labs, Fact Ledger, reports, history, watches |
+| Go 1.26 services (`cmd/`) | `web-crawler` (crawl, parse, index, fact digestion), `search` (web UI, HTTP API, `/mcp`, answering, verification, labs, hypotheses, matrices, reports, watches), `rank` (PageRank and SiteRank), `reembed` (Milvus re-indexing), `user` (account and token CLI), `eval` (retrieval metrics), `arachne-mcp` (stdio MCP bridge) |
+| PostgreSQL 18 | Pages, link graph, PageRank/SiteRank, index queue, accounts, labs, Fact Ledger, hypotheses, evidence matrices, reports, history, watches |
 | Milvus 2.6.24 | Standalone vector store (embedded etcd) for dense + BM25 hybrid chunk retrieval |
 | Redis | Page cache, `robots.txt` cache, document hashes, crawl run state |
 | Apache Kafka | Crawl run and task queues (`arachne.runs`, `arachne.tasks`) |
@@ -87,9 +89,20 @@ KAFKA_UI_PORT=8080
 JAEGER_UI_PORT=16686
 ```
 
-### MCP stdio bridge
+### MCP server and stdio bridge
 
-For agents that connect over stdio rather than streamable HTTP (`/mcp`), install the local bridge and point it at your running server with an API token from Settings (or `make token`):
+The server exposes 26 tools over streamable HTTP at `/mcp`, authenticated with a per-user bearer token from Settings (or `make token`):
+
+| Area | Tools |
+| --- | --- |
+| Search, answers, and history | `search`, `ask`, `save_answer`, `find_counter_evidence`, `list_history`, `read_history` |
+| Labs and topic research | `list_labs`, `get_lab`, `create_lab`, `add_sources`, `set_lab_watch`, `research`, `set_work`, `read_map` |
+| Fact Ledger and evidence graph | `find_facts`, `evidence_graph` |
+| Hypotheses | `list_hypotheses`, `create_hypothesis`, `evaluate_hypothesis` |
+| Evidence matrices | `list_matrices`, `build_matrix`, `read_matrix` |
+| Reports | `draft_report`, `write_report`, `read_report`, `report_proposals` |
+
+For agents that connect over stdio rather than streamable HTTP, install the local bridge and point it at your running server:
 
 ```bash
 make mcp

@@ -177,13 +177,14 @@ func TestMCPToolsAreListedWithHints(t *testing.T) {
 		}
 
 		if tool.Annotations != nil && tool.Annotations.ReadOnlyHint && !slices.Contains([]string{"search", "list_labs", "get_lab", "draft_report", "read_report", "read_map", "find_facts",
-			"list_history", "read_history", "report_proposals"}, tool.Name) {
+			"list_history", "read_history", "report_proposals", "evidence_graph", "list_hypotheses", "list_matrices", "read_matrix"}, tool.Name) {
 			t.Errorf("%s claims to change nothing", tool.Name)
 		}
 	}
 
-	want := []string{"add_sources", "ask", "create_lab", "draft_report", "find_counter_evidence", "find_facts", "get_lab", "list_history", "list_labs",
-		"read_history", "read_map", "read_report", "report_proposals", "research", "save_answer", "search", "set_lab_watch", "set_work", "write_report"}
+	want := []string{"add_sources", "ask", "build_matrix", "create_hypothesis", "create_lab", "draft_report", "evaluate_hypothesis", "evidence_graph",
+		"find_counter_evidence", "find_facts", "get_lab", "list_history", "list_hypotheses", "list_labs", "list_matrices",
+		"read_history", "read_map", "read_matrix", "read_report", "report_proposals", "research", "save_answer", "search", "set_lab_watch", "set_work", "write_report"}
 	if slices.Sort(names); !slices.Equal(names, want) {
 		t.Errorf("tools %v", names)
 	}
