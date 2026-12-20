@@ -93,6 +93,7 @@
 <!-- Full-Viewport Stage -->
 <main id="atlasStage" class="v2-atlas-stage">
   <div id="atlasCanvas" class="v2-atlas-canvas" role="img" aria-label="Global knowledge graph"></div>
+  <div id="atlasTree" class="v2-atlas-tree" hidden aria-label="Knowledge taxonomy tree"></div>
   <div id="atlasTimeline" class="v2-atlas-timeline" hidden></div>
 
   <div id="atlasEmpty" class="v2-atlas-empty" hidden>
@@ -140,6 +141,9 @@
   let onlyContradictions = false;
   let selectedNodeID = "";
   let usagePaused = false;
+  const treeExpanded = new Set();
+  const treeShowAll = new Set();
+  let treeInitialized = false;
 
   function bmBtn(item, opts) {
     return window.ArachneBookmarks ? window.ArachneBookmarks.makeButton(item, opts) : null;
@@ -357,7 +361,7 @@
       onlyContradictions = false;
       $("filterContradictions").setAttribute("aria-pressed", "false");
     }
-    if (showClaims && vizMode !== "constellation") {
+    if (showClaims && vizMode === "timeline") {
       vizMode = "constellation";
       document.querySelectorAll("#atlasModeSwitch .v2-mode-pill").forEach((b) => {
         b.setAttribute("aria-pressed", String(b.dataset.atlasMode === "constellation"));
@@ -424,6 +428,10 @@
   $("atlasSearch").addEventListener("input", () => {
     if (vizMode === "timeline") {
       renderTimeline();
+      return;
+    }
+    if (vizMode === "tree") {
+      renderTree();
       return;
     }
     selectedNodeID = "";
@@ -732,13 +740,19 @@
   }
 
   function renderCurrentView() {
+    const isTree = vizMode === "tree";
     const isTimeline = vizMode === "timeline";
-    $("atlasCanvas").hidden = isTimeline;
+    $("atlasCanvas").hidden = isTree || isTimeline;
+    $("atlasTree").hidden = !isTree;
     $("atlasTimeline").hidden = !isTimeline;
-    $("atlasFit").hidden = isTimeline;
+    $("atlasFit").hidden = isTree || isTimeline;
 
     if (isTimeline) {
       renderTimeline();
+      return;
+    }
+    if (isTree) {
+      renderTree();
       return;
     }
 
@@ -755,119 +769,50 @@
     const elements = [];
     const keptNodeIDs = new Set();
 
-    if (vizMode === "constellation") {
-      const contraIDs = new Set();
-      if (showClaims && onlyContradictions) {
-        for (const e of allEdges) {
-          if (e.kind === "contradicts") {
-            contraIDs.add(e.from);
-            contraIDs.add(e.to);
-          }
+    const contraIDs = new Set();
+    if (showClaims && onlyContradictions) {
+      for (const e of allEdges) {
+        if (e.kind === "contradicts") {
+          contraIDs.add(e.from);
+          contraIDs.add(e.to);
         }
       }
+    }
 
-      for (const n of allNodes) {
-        if (n.kind === "subtopic") continue;
-        if (n.kind === "claim" && !showClaims) continue;
-        if (showClaims && onlyContradictions && !contraIDs.has(n.id) && !(n.kind === "claim" && n.contested)) continue;
+    for (const n of allNodes) {
+      if (n.kind === "subtopic") continue;
+      if (n.kind === "claim" && !showClaims) continue;
+      if (showClaims && onlyContradictions && !contraIDs.has(n.id) && !(n.kind === "claim" && n.contested)) continue;
 
-        keptNodeIDs.add(n.id);
-        elements.push({
-          data: {
-            id: n.id,
-            kind: n.kind,
-            label: n.label || n.title || n.text || n.id,
-            shortLabel: truncate(n.label || n.title || n.text || n.id, n.kind === "topic" ? 28 : 22),
-            domain: n.domain || "",
-            subject: n.subject || "",
-            tagsText: (Array.isArray(n.tags) ? n.tags : []).map((t) => "#" + t).join(" "),
-            isBridge: n.is_bridge ? 1 : 0,
-            contested: n.contested ? 1 : 0,
-            contestedCount: n.contested_count || 0,
-          },
-        });
-      }
-
-      for (const e of allEdges) {
-        if (showClaims && onlyContradictions && e.kind !== "contradicts") continue;
-        if (!keptNodeIDs.has(e.from) || !keptNodeIDs.has(e.to)) continue;
-        elements.push({
-          data: {
-            id: e.id,
-            source: e.from,
-            target: e.to,
-            kind: e.kind,
-            crossTopic: e.cross_topic ? 1 : 0,
-          },
-        });
-      }
-    } else {
-      // Hierarchical Topic & Citation Tree
+      keptNodeIDs.add(n.id);
       elements.push({
-        data: { id: "brain:root", kind: "brain", label: "Research Brain", shortLabel: "Brain" },
+        data: {
+          id: n.id,
+          kind: n.kind,
+          label: n.label || n.title || n.text || n.id,
+          shortLabel: truncate(n.label || n.title || n.text || n.id, n.kind === "topic" ? 28 : 22),
+          domain: n.domain || "",
+          subject: n.subject || "",
+          tagsText: (Array.isArray(n.tags) ? n.tags : []).map((t) => "#" + t).join(" "),
+          isBridge: n.is_bridge ? 1 : 0,
+          contested: n.contested ? 1 : 0,
+          contestedCount: n.contested_count || 0,
+        },
       });
-      keptNodeIDs.add("brain:root");
+    }
 
-      for (const n of allNodes) {
-        if (n.kind === "claim") continue;
-        keptNodeIDs.add(n.id);
-        elements.push({
-          data: {
-            id: n.id,
-            kind: n.kind,
-            label: n.label || n.title || n.id,
-            shortLabel: truncate(n.label || n.title || n.id, 26),
-            domain: n.domain || "",
-            tagsText: (Array.isArray(n.tags) ? n.tags : []).map((t) => "#" + t).join(" "),
-            isBridge: n.is_bridge ? 1 : 0,
-            contestedCount: n.contested_count || 0,
-          },
-        });
-        if (n.kind === "topic") {
-          elements.push({
-            data: { id: "root:" + n.id, source: "brain:root", target: n.id, kind: "belongs_to" },
-          });
-        }
-      }
-
-      const addedEdges = new Set();
-      for (const n of allNodes) {
-        if (n.kind === "subtopic" && n.parent_id && keptNodeIDs.has(n.id) && keptNodeIDs.has(n.parent_id)) {
-          const eid = "tree:" + n.parent_id + ":" + n.id;
-          if (!addedEdges.has(eid)) {
-            addedEdges.add(eid);
-            elements.push({ data: { id: eid, source: n.parent_id, target: n.id, kind: "belongs_to" } });
-          }
-        }
-        if (n.kind === "source" && keptNodeIDs.has(n.id)) {
-          const subs = (n.subtopic_ids || []).map((sid) => "subtopic:" + sid).filter((sid) => keptNodeIDs.has(sid));
-          if (subs.length) {
-            for (const sid of subs) {
-              const eid = "tree:" + sid + ":" + n.id;
-              if (!addedEdges.has(eid)) {
-                addedEdges.add(eid);
-                elements.push({ data: { id: eid, source: sid, target: n.id, kind: "belongs_to" } });
-              }
-            }
-          } else {
-            for (const tid of (n.topic_ids || [])) {
-              const tNode = "topic:" + tid;
-              if (!keptNodeIDs.has(tNode)) continue;
-              const eid = "tree:" + tNode + ":" + n.id;
-              if (!addedEdges.has(eid)) {
-                addedEdges.add(eid);
-                elements.push({ data: { id: eid, source: tNode, target: n.id, kind: "belongs_to" } });
-              }
-            }
-          }
-        }
-      }
-
-      for (const e of allEdges) {
-        if (e.kind !== "cites") continue;
-        if (!keptNodeIDs.has(e.from) || !keptNodeIDs.has(e.to)) continue;
-        elements.push({ data: { id: e.id, source: e.from, target: e.to, kind: "cites" } });
-      }
+    for (const e of allEdges) {
+      if (showClaims && onlyContradictions && e.kind !== "contradicts") continue;
+      if (!keptNodeIDs.has(e.from) || !keptNodeIDs.has(e.to)) continue;
+      elements.push({
+        data: {
+          id: e.id,
+          source: e.from,
+          target: e.to,
+          kind: e.kind,
+          crossTopic: e.cross_topic ? 1 : 0,
+        },
+      });
     }
 
     if (elements.length === 0) {
@@ -896,17 +841,7 @@
     }
 
     let layout;
-    if (vizMode === "tree") {
-      layout = {
-        name: "breadthfirst",
-        directed: true,
-        roots: "#brain\\:root",
-        nodeDimensionsIncludeLabels: true,
-        spacingFactor: 1.45,
-        padding: 48,
-        animate: false,
-      };
-    } else if (!showClaims && topicCount === 1 && nodeCount <= 45) {
+    if (!showClaims && topicCount === 1 && nodeCount <= 45) {
       layout = {
         name: "concentric",
         nodeDimensionsIncludeLabels: true,
@@ -977,6 +912,407 @@
     });
 
     restoreAtlasHighlight();
+  }
+
+  // ---- Interactive Taxonomy Tree View ----
+  function renderTree() {
+    const allNodes = graph.nodes || [];
+    const allEdges = graph.edges || [];
+    const q = ($("atlasSearch").value || "").trim().toLowerCase();
+    const TREE_PAGE_SIZE = 15;
+
+    if (!allNodes.length) {
+      $("atlasEmpty").hidden = false;
+      $("atlasEmptyMsg").textContent = "No nodes match this filter.";
+      $("atlasTree").replaceChildren();
+      return;
+    }
+
+    const topics = [];
+    const topicByID = new Map();
+    const subtopicsByTopic = new Map();
+    const sources = [];
+    const claimsByID = new Map();
+
+    for (const n of allNodes) {
+      if (n.kind === "topic") {
+        topics.push(n);
+        topicByID.set(n.id, n);
+      } else if (n.kind === "subtopic") {
+        const pid = n.parent_id || "";
+        if (!subtopicsByTopic.has(pid)) subtopicsByTopic.set(pid, []);
+        subtopicsByTopic.get(pid).push(n);
+      } else if (n.kind === "source") {
+        sources.push(n);
+      } else if (n.kind === "claim") {
+        claimsByID.set(n.id, n);
+      }
+    }
+
+    // Link claims -> sources via supports edges and detect contested sources.
+    const claimsBySource = new Map();
+    const contestedSources = new Set();
+    for (const e of allEdges) {
+      if (e.kind === "supports" && claimsByID.has(e.to)) {
+        const c = claimsByID.get(e.to);
+        if (!claimsBySource.has(e.from)) claimsBySource.set(e.from, []);
+        claimsBySource.get(e.from).push(c);
+        if (c.contested) contestedSources.add(e.from);
+      }
+    }
+
+    const matchesText = (n) => {
+      if (!q) return true;
+      const hay = [
+        n.label, n.title, n.domain, n.subject, n.text, n.url,
+        ...(Array.isArray(n.tags) ? n.tags.map((t) => "#" + t) : []),
+      ].filter(Boolean).join(" ").toLowerCase();
+      return hay.includes(q);
+    };
+
+    const sortSources = (list) => list.slice().sort((a, b) => {
+      const aFlag = (contestedSources.has(a.id) ? 2 : 0) + (a.is_bridge ? 1 : 0);
+      const bFlag = (contestedSources.has(b.id) ? 2 : 0) + (b.is_bridge ? 1 : 0);
+      if (aFlag !== bFlag) return bFlag - aFlag;
+      const yrCmp = sortYearsDesc(a.year || 0, b.year || 0);
+      if (yrCmp !== 0) return yrCmp;
+      if ((a.citation_count || 0) !== (b.citation_count || 0)) return (b.citation_count || 0) - (a.citation_count || 0);
+      return String(a.title || a.label || "").localeCompare(String(b.title || b.label || ""));
+    });
+
+    // Group sources by topic -> subtopic (or direct under topic).
+    const sourcesBySubtopic = new Map();
+    const directSourcesByTopic = new Map();
+    const orphanSources = [];
+    const subtopicByID = new Map();
+    for (const list of subtopicsByTopic.values()) {
+      for (const st of list) subtopicByID.set(st.id, st);
+    }
+
+    for (const s of sources) {
+      const subs = (s.subtopic_ids || []).map((sid) => "subtopic:" + sid).filter((sid) => subtopicByID.has(sid));
+      let placed = false;
+      if (subs.length) {
+        for (const sid of subs) {
+          if (!sourcesBySubtopic.has(sid)) sourcesBySubtopic.set(sid, []);
+          sourcesBySubtopic.get(sid).push(s);
+          placed = true;
+        }
+      }
+      if (!placed) {
+        const tids = (s.topic_ids || []).map((tid) => "topic:" + tid).filter((tid) => topicByID.has(tid));
+        if (tids.length) {
+          for (const tid of tids) {
+            if (!directSourcesByTopic.has(tid)) directSourcesByTopic.set(tid, []);
+            directSourcesByTopic.get(tid).push(s);
+            placed = true;
+          }
+        }
+      }
+      if (!placed) orphanSources.push(s);
+    }
+
+    const filterSourceList = (rawList, parentMatched) => {
+      const out = [];
+      for (const s of sortSources(rawList || [])) {
+        const allSrcClaims = claimsBySource.get(s.id) || [];
+        const visClaims = showClaims
+          ? (onlyContradictions ? allSrcClaims.filter((c) => c.contested) : allSrcClaims)
+          : [];
+        if (showClaims && onlyContradictions && !visClaims.length && !contestedSources.has(s.id)) continue;
+
+        if (q && !parentMatched) {
+          const srcHit = matchesText(s);
+          const matchedClaims = visClaims.filter(matchesText);
+          if (!srcHit && !matchedClaims.length) continue;
+          out.push({ node: s, claims: srcHit ? visClaims : matchedClaims });
+        } else {
+          out.push({ node: s, claims: visClaims });
+        }
+      }
+      return out;
+    };
+
+    // Build filtered view-models per topic.
+    const topicModels = [];
+    for (const t of topics) {
+      const topicHit = matchesText(t);
+      const rawSubs = (subtopicsByTopic.get(t.id) || []).slice().sort((a, b) =>
+        ((a.position || 0) - (b.position || 0)) || String(a.label || "").localeCompare(String(b.label || "")));
+
+      const branches = [];
+      let totalSources = 0;
+      let totalBridges = 0;
+
+      for (const st of rawSubs) {
+        const subHit = topicHit || matchesText(st);
+        const items = filterSourceList(sourcesBySubtopic.get(st.id), subHit);
+        if (q && !subHit && !items.length) continue;
+        if (showClaims && onlyContradictions && !items.length) continue;
+        totalSources += items.length;
+        for (const it of items) if (it.node.is_bridge) totalBridges++;
+        branches.push({ id: st.id, node: st, label: st.label || "Subtopic", items });
+      }
+
+      const directItems = filterSourceList(directSourcesByTopic.get(t.id), topicHit);
+      totalSources += directItems.length;
+      for (const it of directItems) if (it.node.is_bridge) totalBridges++;
+
+      if (q && !topicHit && !branches.length && !directItems.length) continue;
+      if (showClaims && onlyContradictions && !branches.length && !directItems.length && !(t.contested_count > 0)) continue;
+
+      topicModels.push({
+        node: t,
+        branches,
+        directItems,
+        totalSources,
+        totalBridges,
+      });
+    }
+
+    topicModels.sort((a, b) => (b.totalSources - a.totalSources) || String(a.node.label || "").localeCompare(String(b.node.label || "")));
+
+    const orphanItems = filterSourceList(orphanSources, false);
+    if (orphanItems.length) {
+      topicModels.push({
+        node: { id: "topic:uncategorized", kind: "topic", label: "Uncategorized sources", tags: [], contested_count: 0 },
+        branches: [],
+        directItems: orphanItems,
+        totalSources: orphanItems.length,
+        totalBridges: 0,
+      });
+    }
+
+    if (!topicModels.length) {
+      $("atlasEmpty").hidden = false;
+      $("atlasEmptyMsg").textContent = q ? `No tree items match “${q}”.` : "No nodes match the active filters.";
+      $("atlasTree").replaceChildren();
+      return;
+    }
+    $("atlasEmpty").hidden = true;
+
+    // Default initial state: expand topics (showing subtopics / compact top sources) when <= 6 topics.
+    if (!treeInitialized && topicModels.length) {
+      treeInitialized = true;
+      if (topicModels.length <= 6) {
+        for (const tm of topicModels) treeExpanded.add(tm.node.id);
+      } else {
+        treeExpanded.add(topicModels[0].node.id);
+      }
+    }
+
+    const allBranchIDs = [];
+    for (const tm of topicModels) {
+      allBranchIDs.push(tm.node.id);
+      for (const b of tm.branches) allBranchIDs.push(b.id);
+      if (tm.branches.length && tm.directItems.length) allBranchIDs.push(tm.node.id + ":direct");
+    }
+
+    const selectTreeNode = (n) => {
+      selectedNodeID = n.id;
+      inspectNode(n);
+      renderTree();
+    };
+
+    const renderSourceItems = (items, bucketKey) => {
+      const showAll = Boolean(q) || treeShowAll.has(bucketKey) || items.length <= TREE_PAGE_SIZE;
+      const visible = showAll ? items : items.slice(0, TREE_PAGE_SIZE);
+      const rows = visible.map(({ node: s, claims }) => {
+        const isContested = contestedSources.has(s.id);
+        const metaParts = [
+          s.domain || null,
+          s.year ? String(s.year) : null,
+          s.citation_count ? `${s.citation_count} cites` : null,
+        ].filter(Boolean);
+
+        const badges = [];
+        if (s.is_bridge) badges.push(el("span", { class: "v2-tree-badge is-bridge" }, "bridge"));
+        if (isContested) badges.push(el("span", { class: "v2-tree-badge is-contested" }, "contested"));
+
+        const leafBtn = el("button", {
+          type: "button",
+          class: "v2-tree-leaf" + (selectedNodeID === s.id ? " is-selected" : "") + (s.is_bridge ? " is-bridge" : "") + (isContested ? " is-contested" : ""),
+          onclick: () => selectTreeNode(s),
+        },
+        el("span", { class: "v2-tree-leaf-dot", "aria-hidden": "true" }),
+        el("span", { class: "v2-tree-leaf-body" },
+          el("span", { class: "v2-tree-leaf-title" }, s.title || s.label || s.url || s.id),
+          (metaParts.length || badges.length)
+            ? el("span", { class: "v2-tree-leaf-meta" },
+                metaParts.length ? el("span", {}, metaParts.join(" · ")) : null,
+                ...badges)
+            : null));
+
+        if (!showClaims || !claims.length) {
+          return el("div", { class: "v2-tree-leaf-wrap" }, leafBtn);
+        }
+
+        const claimRows = claims.map((c) => el("button", {
+          type: "button",
+          class: "v2-tree-claim" + (c.contested ? " is-contested" : "") + (selectedNodeID === c.id ? " is-selected" : ""),
+          onclick: () => selectTreeNode(c),
+        },
+        el("span", { class: "v2-tree-claim-dot", "aria-hidden": "true" }),
+        el("span", { class: "v2-tree-claim-text" }, c.text || c.label || c.id),
+        c.contested ? el("span", { class: "v2-tree-badge is-contested" }, "conflict") : null));
+
+        return el("div", { class: "v2-tree-leaf-wrap" },
+          leafBtn,
+          el("div", { class: "v2-tree-claims" }, ...claimRows));
+      });
+
+      if (!showAll) {
+        const rem = items.length - visible.length;
+        rows.push(el("div", { class: "v2-tree-more-wrap" },
+          el("button", {
+            type: "button",
+            class: "v2-btn subtle xs v2-tree-more",
+            onclick: () => {
+              treeShowAll.add(bucketKey);
+              renderTree();
+            },
+          }, `Show ${rem} more ${rem === 1 ? "source" : "sources"}`)));
+      }
+      return rows;
+    };
+
+    const totalShownSources = topicModels.reduce((acc, tm) => acc + tm.totalSources, 0);
+    const totalBridges = sources.filter((s) => s.is_bridge).length;
+    const anyCollapsed = allBranchIDs.some((id) => !treeExpanded.has(id));
+
+    const header = el("div", { class: "v2-tree-head" },
+      el("div", { class: "v2-tree-head-left" },
+        el("span", { class: "v2-tree-root-dot", "aria-hidden": "true" }),
+        el("strong", { class: "v2-tree-root-title" }, "Research Brain"),
+        el("span", { class: "v2-tree-head-meta" },
+          [
+            `${topicModels.length} ${topicModels.length === 1 ? "topic" : "topics"}`,
+            `${totalShownSources} ${totalShownSources === 1 ? "source" : "sources"}`,
+            totalBridges ? `${totalBridges} ${totalBridges === 1 ? "bridge" : "bridges"}` : null,
+            q ? `filtered by “${q}”` : null,
+          ].filter(Boolean).join(" · "))),
+      el("div", { class: "v2-tree-head-actions" },
+        el("button", {
+          type: "button",
+          class: "v2-btn subtle xs",
+          onclick: () => {
+            if (anyCollapsed) {
+              for (const id of allBranchIDs) treeExpanded.add(id);
+            } else {
+              treeExpanded.clear();
+              treeShowAll.clear();
+            }
+            renderTree();
+          },
+        }, anyCollapsed ? "Expand all" : "Collapse all")));
+
+    const topicNodes = topicModels.map((tm) => {
+      const t = tm.node;
+      const isOpen = Boolean(q) || treeExpanded.has(t.id);
+      const hasChildren = tm.branches.length > 0 || tm.directItems.length > 0;
+      const tags = (Array.isArray(t.tags) ? t.tags : []).slice(0, 4);
+
+      const childNodes = [];
+      if (isOpen && hasChildren) {
+        for (const b of tm.branches) {
+          const bOpen = Boolean(q) || treeExpanded.has(b.id);
+          const bContested = b.items.some((it) => contestedSources.has(it.node.id));
+          childNodes.push(el("div", { class: "v2-tree-branch" },
+            el("div", { class: "v2-tree-branch-row" + (selectedNodeID === b.id ? " is-selected" : "") },
+              el("button", {
+                type: "button",
+                class: "v2-tree-toggle",
+                "aria-expanded": String(bOpen),
+                "aria-label": (bOpen ? "Collapse " : "Expand ") + b.label,
+                onclick: () => {
+                  if (treeExpanded.has(b.id)) treeExpanded.delete(b.id);
+                  else treeExpanded.add(b.id);
+                  renderTree();
+                },
+              }, bOpen ? "▾" : "▸"),
+              el("button", {
+                type: "button",
+                class: "v2-tree-branch-btn",
+                onclick: () => selectTreeNode(b.node),
+              },
+              el("span", { class: "v2-tree-sub-dot" + (bContested ? " is-contested" : ""), "aria-hidden": "true" }),
+              el("span", { class: "v2-tree-branch-title" }, b.label),
+              el("span", { class: "v2-tree-count" }, String(b.items.length)))),
+            bOpen
+              ? el("div", { class: "v2-tree-children" }, ...renderSourceItems(b.items, b.id))
+              : null));
+        }
+
+        if (tm.directItems.length) {
+          if (tm.branches.length) {
+            const dKey = t.id + ":direct";
+            const dOpen = Boolean(q) || treeExpanded.has(dKey);
+            childNodes.push(el("div", { class: "v2-tree-branch" },
+              el("div", { class: "v2-tree-branch-row" },
+                el("button", {
+                  type: "button",
+                  class: "v2-tree-toggle",
+                  "aria-expanded": String(dOpen),
+                  onclick: () => {
+                    if (treeExpanded.has(dKey)) treeExpanded.delete(dKey);
+                    else treeExpanded.add(dKey);
+                    renderTree();
+                  },
+                }, dOpen ? "▾" : "▸"),
+                el("button", {
+                  type: "button",
+                  class: "v2-tree-branch-btn",
+                  onclick: () => {
+                    if (treeExpanded.has(dKey)) treeExpanded.delete(dKey);
+                    else treeExpanded.add(dKey);
+                    renderTree();
+                  },
+                },
+                el("span", { class: "v2-tree-sub-dot", "aria-hidden": "true" }),
+                el("span", { class: "v2-tree-branch-title v2-muted" }, "Direct topic sources"),
+                el("span", { class: "v2-tree-count" }, String(tm.directItems.length)))),
+              dOpen
+                ? el("div", { class: "v2-tree-children" }, ...renderSourceItems(tm.directItems, dKey))
+                : null));
+          } else {
+            childNodes.push(...renderSourceItems(tm.directItems, t.id));
+          }
+        }
+      }
+
+      return el("section", { class: "v2-tree-topic" + (isOpen ? " is-open" : "") },
+        el("div", { class: "v2-tree-topic-row" + (selectedNodeID === t.id ? " is-selected" : "") },
+          el("button", {
+            type: "button",
+            class: "v2-tree-toggle",
+            disabled: !hasChildren,
+            "aria-expanded": String(isOpen),
+            "aria-label": (isOpen ? "Collapse " : "Expand ") + (t.label || "topic"),
+            onclick: () => {
+              if (treeExpanded.has(t.id)) treeExpanded.delete(t.id);
+              else treeExpanded.add(t.id);
+              renderTree();
+            },
+          }, hasChildren ? (isOpen ? "▾" : "▸") : "·"),
+          el("button", {
+            type: "button",
+            class: "v2-tree-topic-btn",
+            onclick: () => selectTreeNode(t),
+          },
+          el("span", { class: "v2-tree-topic-dot" + ((t.contested_count || 0) > 0 ? " is-contested" : ""), "aria-hidden": "true" }),
+          el("span", { class: "v2-tree-topic-title" }, t.label || t.id),
+          ...tags.map((tg) => el("span", { class: "v2-tree-tag" }, "#" + tg))),
+          el("div", { class: "v2-tree-topic-meta" },
+            el("span", { class: "v2-tree-count" }, `${tm.totalSources} ${tm.totalSources === 1 ? "source" : "sources"}`),
+            tm.branches.length ? el("span", { class: "v2-tree-count" }, `${tm.branches.length} ${tm.branches.length === 1 ? "branch" : "branches"}`) : null,
+            (t.contested_count || 0) > 0 ? el("span", { class: "v2-tree-badge is-contested" }, `${t.contested_count} conflicts`) : null,
+            t.topic_id ? el("a", { class: "v2-tree-open-link", href: `/topics/${t.topic_id}` }, "Open →") : null)),
+        isOpen && childNodes.length
+          ? el("div", { class: "v2-tree-children" }, ...childNodes)
+          : null);
+    });
+
+    $("atlasTree").replaceChildren(header, el("div", { class: "v2-tree-root" }, ...topicNodes));
   }
 
   // ---- Timeline View (Newest -> Oldest, Undated last) ----
@@ -1141,6 +1477,8 @@
       cy.elements().unselect();
       restoreAtlasHighlight();
     }
+    if (vizMode === "tree") renderTree();
+    else if (vizMode === "timeline") renderTimeline();
   }
   $("closeInspectorBtn").addEventListener("click", closeInspector);
 

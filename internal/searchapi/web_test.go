@@ -15,6 +15,7 @@ func TestWebTemplatesCSPAndHarnessUI(t *testing.T) {
 		"index.html":    indexHTML,
 		"settings.html": settingsHTML,
 		"lab.html":      labHTML,
+		"atlas.html":    atlasHTML,
 	}
 
 	for name, raw := range pages {
@@ -89,6 +90,9 @@ func TestWebTemplatesCSPAndHarnessUI(t *testing.T) {
 		".v2-second-opinion",
 		".v2-second-opinion-picker",
 		".v2-job-list",
+		".v2-atlas-tree",
+		".v2-tree-topic",
+		".v2-tree-leaf",
 	} {
 		if !strings.Contains(css, cls) {
 			t.Errorf("v2.css missing expected class %q", cls)

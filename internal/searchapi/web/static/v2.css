@@ -4562,4 +4562,410 @@ button.v2-cite:hover {
   }
 }
 
+/* ---- Atlas Taxonomy Tree View ---- */
+.v2-atlas-tree {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  padding: 1.25rem 1.5rem 2.5rem;
+  background: var(--bg);
+}
+
+.v2-tree-head {
+  max-width: 68rem;
+  margin: 0 auto 1rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.v2-tree-head-left {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.v2-tree-root-dot {
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 999px;
+  background: var(--fg);
+  flex-shrink: 0;
+}
+
+.v2-tree-root-title {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.v2-tree-head-meta {
+  font-family: var(--mono);
+  font-size: 0.73rem;
+  color: var(--muted);
+}
+
+.v2-tree-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.v2-tree-root {
+  max-width: 68rem;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.v2-tree-topic {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 0.45rem;
+}
+
+.v2-tree-topic-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.55rem 0.75rem;
+  flex-wrap: wrap;
+}
+
+.v2-tree-topic-row.is-selected,
+.v2-tree-branch-row.is-selected {
+  background: var(--surface-2);
+  box-shadow: inset 2px 0 0 var(--red);
+}
+
+.v2-tree-toggle {
+  width: 1.45rem;
+  height: 1.45rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  border-radius: 0.25rem;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.v2-tree-toggle:hover:not(:disabled) {
+  border-color: var(--line);
+  color: var(--fg);
+}
+
+.v2-tree-toggle:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.v2-tree-topic-btn,
+.v2-tree-branch-btn {
+  flex: 1 1 14rem;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0.15rem 0.2rem;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.v2-tree-topic-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 999px;
+  background: var(--fg);
+  border: 1.5px solid var(--fg);
+  flex-shrink: 0;
+}
+
+.v2-tree-topic-dot.is-contested {
+  border-color: var(--red);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--red) 28%, transparent);
+}
+
+.v2-tree-topic-title {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.v2-tree-tag {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.06rem 0.42rem;
+}
+
+.v2-tree-topic-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.v2-tree-count {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 999px;
+  padding: 0.08rem 0.46rem;
+}
+
+.v2-tree-open-link {
+  font-family: var(--mono);
+  font-size: 0.71rem;
+  color: var(--muted);
+  text-decoration: none;
+  padding: 0.12rem 0.35rem;
+}
+
+.v2-tree-open-link:hover {
+  color: var(--fg);
+}
+
+.v2-tree-children {
+  position: relative;
+  margin: 0 0.75rem 0.7rem 1.42rem;
+  padding-left: 1rem;
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.v2-tree-branch {
+  position: relative;
+}
+
+.v2-tree-branch::before,
+.v2-tree-leaf-wrap::before,
+.v2-tree-more-wrap::before {
+  content: "";
+  position: absolute;
+  left: -1rem;
+  top: 0.92rem;
+  width: 0.82rem;
+  border-top: 1px solid var(--line);
+}
+
+.v2-tree-branch-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.22rem 0.35rem;
+  border-radius: 0.3rem;
+}
+
+.v2-tree-branch-row:hover {
+  background: var(--surface-2);
+}
+
+.v2-tree-sub-dot {
+  width: 0.46rem;
+  height: 0.46rem;
+  border-radius: 0.12rem;
+  background: var(--surface-2);
+  border: 1.5px solid var(--fg);
+  flex-shrink: 0;
+}
+
+.v2-tree-sub-dot.is-contested {
+  border-color: var(--red);
+}
+
+.v2-tree-branch-title {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.v2-tree-leaf-wrap {
+  position: relative;
+}
+
+.v2-tree-leaf {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  text-align: left;
+  padding: 0.42rem 0.65rem;
+  border: 1px solid transparent;
+  border-radius: 0.32rem;
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.v2-tree-leaf:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+
+.v2-tree-leaf.is-selected {
+  border-color: var(--red);
+  background: var(--surface-2);
+}
+
+.v2-tree-leaf-dot {
+  margin-top: 0.36rem;
+  width: 0.44rem;
+  height: 0.44rem;
+  border-radius: 0.1rem;
+  border: 1.5px solid var(--muted);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+.v2-tree-leaf.is-bridge .v2-tree-leaf-dot {
+  border-color: var(--fg);
+  background: var(--fg);
+}
+
+.v2-tree-leaf.is-contested .v2-tree-leaf-dot {
+  border-color: var(--red);
+  background: var(--red);
+}
+
+.v2-tree-leaf-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+}
+
+.v2-tree-leaf-title {
+  font-size: 0.82rem;
+  line-height: 1.32;
+  color: var(--fg);
+  word-break: break-word;
+}
+
+.v2-tree-leaf-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  font-family: var(--mono);
+  font-size: 0.69rem;
+  color: var(--muted);
+}
+
+.v2-tree-badge {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  padding: 0.04rem 0.38rem;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  color: var(--fg);
+}
+
+.v2-tree-badge.is-bridge {
+  border-style: double;
+  border-width: 2px;
+}
+
+.v2-tree-badge.is-contested {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.v2-tree-claims {
+  margin: 0.25rem 0 0.2rem 1.25rem;
+  padding-left: 0.75rem;
+  border-left: 1px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.v2-tree-claim {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  text-align: left;
+  padding: 0.28rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.v2-tree-claim:hover {
+  background: var(--surface-2);
+  color: var(--fg);
+}
+
+.v2-tree-claim.is-selected {
+  border-color: var(--red);
+  color: var(--fg);
+}
+
+.v2-tree-claim-dot {
+  margin-top: 0.36rem;
+  width: 0.36rem;
+  height: 0.36rem;
+  border-radius: 999px;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+
+.v2-tree-claim.is-contested .v2-tree-claim-dot {
+  background: var(--red);
+}
+
+.v2-tree-claim-text {
+  flex: 1 1 auto;
+  line-height: 1.35;
+}
+
+.v2-tree-more-wrap {
+  position: relative;
+  padding: 0.2rem 0 0.1rem;
+}
+
+@media (max-width: 720px) {
+  .v2-atlas-tree {
+    padding: 0.85rem 0.75rem 2rem;
+  }
+  .v2-tree-children {
+    margin-left: 0.95rem;
+    padding-left: 0.75rem;
+  }
+  .v2-tree-branch::before,
+  .v2-tree-leaf-wrap::before,
+  .v2-tree-more-wrap::before {
+    left: -0.75rem;
+    width: 0.6rem;
+  }
+}
+
+
 
