@@ -874,6 +874,11 @@ body.v2-atlas-body {
   font-weight: 550;
 }
 
+.v2-prose > h2:first-child,
+.v2-prose > h3:first-child {
+  margin-top: 0.25rem;
+}
+
 .v2-prose h3 {
   font-size: 0.98rem;
   margin: 1.25rem 0 0.45rem;

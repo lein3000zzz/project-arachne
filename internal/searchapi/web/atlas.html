@@ -365,18 +365,14 @@
   });
 
   $("atlasFit").addEventListener("click", () => {
-    if (cy) cy.fit(undefined, 40);
+    if (cy) cy.fit(undefined, 48);
   });
 
-  // ---- Search-to-Focus ----
-  $("atlasSearch").addEventListener("input", () => {
-    const q = ($("atlasSearch").value || "").trim().toLowerCase();
-    if (vizMode === "timeline") {
-      renderTimeline();
-      return;
-    }
+  // ---- Search-to-Focus & Obsidian 1-Hop Highlight ----
+  function applyAtlasSearchFilter(shouldFit) {
     if (!cy) return;
-    cy.elements().removeClass("is-dim is-match");
+    const q = ($("atlasSearch").value || "").trim().toLowerCase();
+    cy.elements().removeClass("is-dim is-match is-focus");
     if (!q) return;
     const matched = cy.nodes().filter((n) => {
       const lbl = String(n.data("label") || "").toLowerCase();
@@ -387,11 +383,43 @@
     });
     if (matched.length) {
       cy.elements().addClass("is-dim");
-      matched.removeClass("is-dim").addClass("is-match");
-      matched.connectedEdges().removeClass("is-dim");
-      matched.neighborhood().removeClass("is-dim");
-      cy.animate({ fit: { eles: matched.closedNeighborhood(), padding: 70 }, duration: 240 });
+      matched.closedNeighborhood().removeClass("is-dim").addClass("is-focus");
+      matched.addClass("is-match");
+      if (shouldFit) {
+        cy.animate({ fit: { eles: matched.closedNeighborhood(), padding: 70 }, duration: 240 });
+      }
     }
+  }
+
+  function highlightAtlasNeighborhood(targetNode) {
+    if (!cy || !targetNode || !targetNode.length) return;
+    cy.elements().removeClass("is-dim is-focus");
+    cy.elements().addClass("is-dim");
+    targetNode.closedNeighborhood().removeClass("is-dim").addClass("is-focus");
+  }
+
+  function restoreAtlasHighlight() {
+    if (!cy) return;
+    cy.elements().removeClass("is-dim is-focus is-hover");
+    if (selectedNodeID) {
+      const target = cy.getElementById(selectedNodeID);
+      if (target && target.length) {
+        highlightAtlasNeighborhood(target);
+        return;
+      }
+    }
+    if (($("atlasSearch").value || "").trim()) {
+      applyAtlasSearchFilter(false);
+    }
+  }
+
+  $("atlasSearch").addEventListener("input", () => {
+    if (vizMode === "timeline") {
+      renderTimeline();
+      return;
+    }
+    selectedNodeID = "";
+    applyAtlasSearchFilter(true);
   });
 
   // ---- Load Tags & Atlas Graph ----
@@ -463,12 +491,17 @@
         selector: "node",
         style: {
           "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-          "font-size": 10,
-          "color": c.fg,
+          "font-size": 9,
+          "color": c.muted,
           "text-valign": "bottom",
-          "text-margin-y": 5,
-          "text-max-width": 135,
+          "text-halign": "center",
+          "text-margin-y": 7,
+          "text-max-width": "110px",
           "text-wrap": "ellipsis",
+          "text-background-color": c.bg,
+          "text-background-opacity": 0.88,
+          "text-background-padding": "2px",
+          "text-background-shape": "roundrectangle",
           "background-color": c.surface,
           "border-color": c.lineStrong,
           "border-width": 1.25,
@@ -478,88 +511,99 @@
       {
         selector: 'node[kind = "brain"]',
         style: {
-          "width": 34,
-          "height": 34,
+          "shape": "ellipse",
+          "width": 26,
+          "height": 26,
           "background-color": c.fg,
           "color": c.fg,
           "font-size": 11,
           "font-weight": 600,
           "border-width": 2,
           "border-color": c.fg,
+          "z-index": 12,
         },
       },
       {
         selector: 'node[kind = "topic"]',
         style: {
-          "width": 30,
-          "height": 30,
+          "shape": "ellipse",
+          "width": 22,
+          "height": 22,
           "background-color": c.fg,
           "border-color": c.fg,
           "border-width": 2,
+          "color": c.fg,
           "font-size": 11,
           "font-weight": 600,
+          "z-index": 10,
         },
       },
       {
         selector: 'node[kind = "topic"][contestedCount > 0]',
         style: {
           "border-color": c.red,
-          "border-width": 3,
+          "border-width": 2.5,
         },
       },
       {
         selector: 'node[kind = "subtopic"]',
         style: {
           "shape": "round-rectangle",
-          "width": 22,
-          "height": 16,
+          "width": 13,
+          "height": 13,
           "background-color": c.surface2,
           "border-color": c.fg,
-          "border-width": 1.2,
+          "border-width": 1.5,
+          "color": c.fg,
           "font-size": 9.5,
+          "z-index": 8,
         },
       },
       {
         selector: 'node[kind = "source"]',
         style: {
-          "shape": "rectangle",
-          "width": 15,
-          "height": 15,
+          "shape": "round-rectangle",
+          "width": 10,
+          "height": 10,
           "background-color": c.bg,
           "border-color": c.fg,
-          "border-width": 1.35,
+          "border-width": 1.5,
+          "color": c.muted,
         },
       },
       {
         selector: 'node[kind = "source"][isBridge = 1]',
         style: {
-          "width": 21,
-          "height": 21,
+          "width": 14,
+          "height": 14,
           "border-width": 2.5,
           "border-style": "double",
           "border-color": c.fg,
           "background-color": c.surface2,
+          "color": c.fg,
         },
       },
       {
         selector: 'node[kind = "claim"]',
         style: {
           "shape": "ellipse",
-          "width": 11,
-          "height": 11,
+          "width": 6,
+          "height": 6,
           "background-color": c.muted,
           "border-color": c.lineStrong,
           "border-width": 1,
           "font-size": 8.5,
+          "color": c.muted,
         },
       },
       {
         selector: 'node[kind = "claim"][contested = 1]',
         style: {
-          "width": 14,
-          "height": 14,
+          "width": 8,
+          "height": 8,
           "background-color": c.red,
           "border-color": c.red,
+          "color": c.fg,
         },
       },
       {
@@ -569,23 +613,23 @@
           "line-color": c.line,
           "target-arrow-color": c.line,
           "curve-style": "bezier",
-          "opacity": 0.72,
+          "opacity": 0.55,
         },
       },
       {
         selector: 'edge[kind = "bridge"]',
         style: {
-          "width": 2,
+          "width": 1.8,
           "line-style": "dashed",
           "line-color": c.fg,
-          "opacity": 0.65,
+          "opacity": 0.6,
         },
       },
       {
         selector: 'edge[kind = "cites"]',
         style: {
           "target-arrow-shape": "triangle",
-          "arrow-scale": 0.75,
+          "arrow-scale": 0.7,
           "line-color": c.lineStrong,
           "target-arrow-color": c.lineStrong,
         },
@@ -593,23 +637,62 @@
       {
         selector: 'edge[kind = "contradicts"]',
         style: {
-          "width": 2.2,
+          "width": 2,
           "line-color": c.red,
           "target-arrow-color": c.red,
           "opacity": 0.95,
         },
       },
       {
-        selector: "node:selected, node.is-match",
+        selector: ".is-dim",
         style: {
-          "border-color": c.red,
-          "border-width": 3,
+          "opacity": 0.2,
         },
       },
       {
-        selector: ".is-dim",
+        selector: "edge.is-focus",
         style: {
-          "opacity": 0.14,
+          "opacity": 0.92,
+          "width": 1.6,
+          "line-color": c.lineStrong,
+          "target-arrow-color": c.lineStrong,
+        },
+      },
+      {
+        selector: 'edge[kind = "contradicts"].is-focus',
+        style: {
+          "line-color": c.red,
+          "target-arrow-color": c.red,
+          "width": 2.4,
+          "opacity": 1,
+        },
+      },
+      {
+        selector: "node.is-focus",
+        style: {
+          "color": c.fg,
+          "opacity": 1,
+          "z-index": 15,
+        },
+      },
+      {
+        selector: "node.is-hover",
+        style: {
+          "color": c.fg,
+          "border-color": c.fg,
+          "border-width": 2,
+          "opacity": 1,
+          "z-index": 20,
+        },
+      },
+      {
+        selector: "node:selected, node.is-match",
+        style: {
+          "color": c.fg,
+          "border-color": c.red,
+          "border-width": 2.5,
+          "opacity": 1,
+          "z-index": 25,
         },
       },
     ];
@@ -769,9 +852,66 @@
     $("atlasEmpty").hidden = true;
     if (cy) cy.destroy();
 
-    const layout = vizMode === "tree"
-      ? { name: "breadthfirst", directed: true, roots: "#brain\\:root", spacingFactor: 1.25, padding: 36, animate: false }
-      : { name: "cose", idealEdgeLength: 90, nodeRepulsion: 5200, padding: 42, animate: false, randomize: false };
+    let nodeCount = 0;
+    let topicCount = 0;
+    let leafCount = 0;
+    for (const item of elements) {
+      if (item.data && item.data.source === undefined) {
+        nodeCount++;
+        const k = item.data.kind;
+        if (k === "topic") topicCount++;
+        else if (k !== "brain" && k !== "subtopic") {
+          item.data.ring = leafCount % 2;
+          leafCount++;
+        }
+      }
+    }
+
+    let layout;
+    if (vizMode === "tree") {
+      layout = {
+        name: "breadthfirst",
+        directed: true,
+        roots: "#brain\\:root",
+        nodeDimensionsIncludeLabels: true,
+        spacingFactor: 1.45,
+        padding: 48,
+        animate: false,
+      };
+    } else if (!showClaims && topicCount === 1 && nodeCount <= 45) {
+      layout = {
+        name: "concentric",
+        nodeDimensionsIncludeLabels: true,
+        avoidOverlap: true,
+        equidistant: false,
+        minNodeSpacing: 26,
+        spacingFactor: 1.18,
+        padding: 48,
+        animate: false,
+        concentric: (node) => {
+          const k = node.data("kind");
+          if (k === "topic") return 4;
+          if (k === "subtopic") return 3;
+          if (node.data("isBridge")) return 2;
+          return leafCount > 14 ? (node.data("ring") ? 2 : 1) : 1;
+        },
+        levelWidth: () => 1,
+      };
+    } else {
+      layout = {
+        name: "cose",
+        nodeDimensionsIncludeLabels: true,
+        nodeRepulsion: 220000,
+        idealEdgeLength: 145,
+        edgeElasticity: 80,
+        nodeOverlap: 36,
+        componentSpacing: 160,
+        gravity: 0.25,
+        numIter: 1200,
+        padding: 48,
+        animate: false,
+      };
+    }
 
     cy = cytoscape({
       container: $("atlasCanvas"),
@@ -782,11 +922,24 @@
       maxZoom: 3.2,
     });
 
+    cy.on("mouseover", "node", (evt) => {
+      evt.target.addClass("is-hover");
+      if (!selectedNodeID && !($("atlasSearch").value || "").trim()) {
+        highlightAtlasNeighborhood(evt.target);
+      }
+    });
+
+    cy.on("mouseout", "node", (evt) => {
+      evt.target.removeClass("is-hover");
+      restoreAtlasHighlight();
+    });
+
     cy.on("tap", "node", (evt) => {
       const id = evt.target.id();
+      selectedNodeID = id;
+      highlightAtlasNeighborhood(evt.target);
       const raw = nodeByID.get(id);
       if (raw) {
-        selectedNodeID = id;
         inspectNode(raw);
       }
     });
@@ -794,6 +947,8 @@
     cy.on("tap", (evt) => {
       if (evt.target === cy) closeInspector();
     });
+
+    restoreAtlasHighlight();
   }
 
   // ---- Timeline View (Newest -> Oldest, Undated last) ----
@@ -939,6 +1094,10 @@
     selectedNodeID = "";
     $("atlasInspector").hidden = true;
     $("atlasStage").classList.remove("has-inspector");
+    if (cy) {
+      cy.elements().unselect();
+      restoreAtlasHighlight();
+    }
   }
   $("closeInspectorBtn").addEventListener("click", closeInspector);
 
@@ -1045,7 +1204,10 @@
                   inspectNode(other);
                   if (cy) {
                     const target = cy.getElementById(other.id);
-                    if (target.length) cy.animate({ center: { eles: target }, duration: 220 });
+                    if (target.length) {
+                      highlightAtlasNeighborhood(target);
+                      cy.animate({ center: { eles: target }, duration: 220 });
+                    }
                   }
                 },
               }, "Focus opposing claim") : null);
