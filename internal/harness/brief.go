@@ -1,0 +1,430 @@
+// Package harness provides zero-LLM evidence briefing and deterministic
+// write-back verification gates for external research agents.
+package harness
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+	"web-crawler/internal/brain"
+	"web-crawler/internal/facts"
+	"web-crawler/internal/retrieval"
+
+	"github.com/google/uuid"
+)
+
+var (
+	ErrInvalid     = errors.New("invalid harness request")
+	ErrNotFound    = errors.New("target not found")
+	ErrUnavailable = errors.New("harness service unavailable")
+)
+
+const (
+	defaultBriefLimit     = 10
+	maxBriefLimit         = 50
+	defaultWeakScoreFloor = 0.015
+)
+
+// BriefRequest scopes and limits an evidence brief over indexed knowledge.
+type BriefRequest struct {
+	Query       string   `json:"query"`
+	IncludeTags []string `json:"include_tags,omitempty"`
+	ExcludeTags []string `json:"exclude_tags,omitempty"`
+	MatchMode   string   `json:"match_mode,omitempty"`
+	LabID       string   `json:"lab_id,omitempty"`
+	Limit       int      `json:"limit,omitempty"`
+}
+
+// BriefSnippet is one ranked excerpt from an indexed page.
+type BriefSnippet struct {
+	URL         string     `json:"url"`
+	Title       string     `json:"title"`
+	Domain      string     `json:"domain"`
+	Text        string     `json:"text"`
+	Score       float64    `json:"score"`
+	PublishedAt *time.Time `json:"published_at,omitempty"`
+}
+
+// BriefFact is a verified claim from the fact ledger resting on a verbatim quote.
+type BriefFact struct {
+	ID               string `json:"id"`
+	URL              string `json:"url"`
+	Claim            string `json:"claim"`
+	About            string `json:"about,omitempty"`
+	Quote            string `json:"quote"`
+	IndependentCount int    `json:"independent_count"`
+	Contradicted     bool   `json:"contradicted,omitempty"`
+}
+
+// BriefConflict pairs two contradicting facts across distinct indexed sources.
+type BriefConflict struct {
+	ClaimA     string  `json:"claim_a"`
+	QuoteA     string  `json:"quote_a"`
+	URLA       string  `json:"url_a"`
+	ClaimB     string  `json:"claim_b"`
+	QuoteB     string  `json:"quote_b"`
+	URLB       string  `json:"url_b"`
+	Similarity float64 `json:"similarity,omitempty"`
+}
+
+// Brief is a structured, zero-LLM evidence package for an external agent.
+type Brief struct {
+	Query           string          `json:"query"`
+	ScopeSummary    string          `json:"scope_summary"`
+	ResolvedSources int             `json:"resolved_sources"`
+	Snippets        []BriefSnippet  `json:"snippets"`
+	Facts           []BriefFact     `json:"facts"`
+	Conflicts       []BriefConflict `json:"conflicts"`
+	WeakMatch       bool            `json:"weak_match"`
+	NeedsWebLookup  bool            `json:"needs_web_lookup"`
+	SuggestedTags   []string        `json:"suggested_tags,omitempty"`
+	GeneratedAt     time.Time       `json:"generated_at"`
+}
+
+// BrainResolver resolves tri-state topic and tag scopes for a user.
+// *brain.Service satisfies this interface directly.
+type BrainResolver interface {
+	Resolve(ctx context.Context, ownerID string, filter brain.ScopeFilter) (brain.ScopeResolution, error)
+}
+
+// Searcher executes hybrid retrieval over indexed pages.
+// *retrieval.Retriever satisfies this interface directly.
+type Searcher interface {
+	Search(ctx context.Context, req retrieval.Request) ([]retrieval.Result, error)
+}
+
+// FactReader loads live verified facts and contradiction links for page URLs.
+// *facts.PostgresStore and *facts.AnswerLedger satisfy this interface directly.
+type FactReader interface {
+	PageFacts(ctx context.Context, urls, among []string) ([]facts.LabFact, error)
+}
+
+// DateReader looks up publication timestamps for page URLs.
+// *pages.Dates satisfies this interface directly.
+type DateReader interface {
+	Published(ctx context.Context, urls []string) (map[string]time.Time, error)
+}
+
+// BriefOption configures optional dependencies on BriefService.
+type BriefOption func(*BriefService)
+
+func WithBrain(b BrainResolver) BriefOption {
+	return func(s *BriefService) { s.brain = b }
+}
+
+func WithFacts(f FactReader) BriefOption {
+	return func(s *BriefService) { s.facts = f }
+}
+
+func WithDates(d DateReader) BriefOption {
+	return func(s *BriefService) { s.dates = d }
+}
+
+func WithWeakScoreFloor(floor float64) BriefOption {
+	return func(s *BriefService) {
+		if floor >= 0 {
+			s.weakScoreFloor = floor
+		}
+	}
+}
+
+func WithBriefClock(now func() time.Time) BriefOption {
+	return func(s *BriefService) {
+		if now != nil {
+			s.now = now
+		}
+	}
+}
+
+// BriefService builds deterministic evidence briefs by composing scope
+// resolution, hybrid retrieval, and verified fact ledger reads.
+type BriefService struct {
+	brain          BrainResolver
+	searcher       Searcher
+	facts          FactReader
+	dates          DateReader
+	weakScoreFloor float64
+	now            func() time.Time
+}
+
+func NewBriefService(searcher Searcher, opts ...BriefOption) *BriefService {
+	svc := &BriefService{
+		searcher:       searcher,
+		weakScoreFloor: defaultWeakScoreFloor,
+		now:            time.Now,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(svc)
+		}
+	}
+	return svc
+}
+
+// BuildBrief composes scope resolution, hybrid retrieval, verified facts,
+// contradiction extraction, and deterministic gap detection. It never triggers
+// web fetches.
+func (s *BriefService) BuildBrief(ctx context.Context, userID string, req BriefRequest) (Brief, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return Brief{}, fmt.Errorf("%w: user_id is required", ErrInvalid)
+	}
+
+	query := strings.TrimSpace(req.Query)
+	if query == "" {
+		return Brief{}, fmt.Errorf("%w: query is required", ErrInvalid)
+	}
+
+	limit := req.Limit
+	if limit == 0 {
+		limit = defaultBriefLimit
+	}
+	if limit < 1 || limit > maxBriefLimit {
+		return Brief{}, fmt.Errorf("%w: limit must be between 1 and %d", ErrInvalid, maxBriefLimit)
+	}
+
+	if err := brain.ValidateMatch(req.MatchMode); err != nil {
+		return Brief{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+
+	var includeLabs []uuid.UUID
+	if rawLab := strings.TrimSpace(req.LabID); rawLab != "" {
+		id, err := uuid.Parse(rawLab)
+		if err != nil || id == uuid.Nil {
+			return Brief{}, fmt.Errorf("%w: invalid lab_id", ErrInvalid)
+		}
+		includeLabs = []uuid.UUID{id}
+	}
+
+	generatedAt := s.now().UTC()
+	brief := Brief{
+		Query:        query,
+		ScopeSummary: "All indexed sources",
+		Snippets:     []BriefSnippet{},
+		Facts:        []BriefFact{},
+		Conflicts:    []BriefConflict{},
+		GeneratedAt:  generatedAt,
+	}
+
+	var (
+		scopedURLs []string
+		amongURLs  []string
+		scoped     bool
+	)
+
+	if s.brain != nil {
+		filter := brain.ScopeFilter{
+			Include:     includeLabs,
+			IncludeTags: req.IncludeTags,
+			ExcludeTags: req.ExcludeTags,
+			Match:       req.MatchMode,
+		}
+
+		res, err := s.brain.Resolve(ctx, userID, filter)
+		if err != nil {
+			if errors.Is(err, brain.ErrNotFound) {
+				return Brief{}, ErrNotFound
+			}
+			if errors.Is(err, brain.ErrInvalid) {
+				return Brief{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+			}
+			return Brief{}, err
+		}
+
+		brief.ScopeSummary = res.Summary
+		brief.ResolvedSources = res.MatchingPages
+		scoped = res.Scoped
+		amongURLs = res.PageURLs
+
+		if scoped {
+			scopedURLs = res.PageURLs
+			if len(scopedURLs) == 0 {
+				brief.WeakMatch = true
+				brief.NeedsWebLookup = true
+				brief.SuggestedTags = suggestQueryTags(query, req.IncludeTags)
+				return brief, nil
+			}
+		}
+	} else if len(includeLabs) > 0 || len(req.IncludeTags) > 0 || len(req.ExcludeTags) > 0 {
+		return Brief{}, fmt.Errorf("%w: scope filtering requires brain service", ErrUnavailable)
+	}
+
+	if s.searcher == nil {
+		return Brief{}, fmt.Errorf("%w: searcher is not configured", ErrUnavailable)
+	}
+
+	results, err := s.searcher.Search(ctx, retrieval.Request{
+		Query: query,
+		Limit: limit,
+		URLs:  scopedURLs,
+		Mode:  retrieval.ModeHybrid,
+	})
+	if err != nil {
+		return Brief{}, err
+	}
+
+	snippetURLs := make([]string, 0, len(results))
+	seenURL := make(map[string]struct{}, len(results))
+	brief.Snippets = make([]BriefSnippet, 0, len(results))
+
+	var topScore float64
+	for i, r := range results {
+		score := effectiveScore(r)
+		if i == 0 || score > topScore {
+			topScore = score
+		}
+
+		brief.Snippets = append(brief.Snippets, BriefSnippet{
+			URL:    r.URL,
+			Title:  r.Title,
+			Domain: domainOf(r.Host, r.URL),
+			Text:   r.Snippet,
+			Score:  score,
+		})
+
+		if r.URL != "" {
+			if _, ok := seenURL[r.URL]; !ok {
+				seenURL[r.URL] = struct{}{}
+				snippetURLs = append(snippetURLs, r.URL)
+			}
+		}
+	}
+
+	if !scoped && brief.ResolvedSources == 0 {
+		brief.ResolvedSources = len(snippetURLs)
+	}
+
+	if s.dates != nil && len(snippetURLs) > 0 {
+		if pubDates, err := s.dates.Published(ctx, snippetURLs); err == nil {
+			for i := range brief.Snippets {
+				if t, ok := pubDates[brief.Snippets[i].URL]; ok && !t.IsZero() {
+					ts := t.UTC()
+					brief.Snippets[i].PublishedAt = &ts
+				}
+			}
+		}
+	}
+
+	if s.facts != nil && len(snippetURLs) > 0 {
+		compareAmong := snippetURLs
+		if len(amongURLs) > len(compareAmong) {
+			compareAmong = amongURLs
+		}
+
+		pageFacts, err := s.facts.PageFacts(ctx, snippetURLs, compareAmong)
+		if err != nil {
+			return Brief{}, err
+		}
+
+		brief.Facts, brief.Conflicts = mapBriefFactsAndConflicts(pageFacts)
+	}
+
+	if len(brief.Snippets) == 0 || topScore < s.weakScoreFloor {
+		brief.WeakMatch = true
+		brief.NeedsWebLookup = true
+		brief.SuggestedTags = suggestQueryTags(query, req.IncludeTags)
+	}
+
+	return brief, nil
+}
+
+func effectiveScore(r retrieval.Result) float64 {
+	if r.Rerank != nil {
+		return r.Rerank.Score
+	}
+	return r.Score
+}
+
+func domainOf(host, rawURL string) string {
+	host = strings.TrimSpace(host)
+	if host != "" {
+		return strings.ToLower(host)
+	}
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Hostname() != "" {
+		return strings.ToLower(u.Hostname())
+	}
+	return ""
+}
+
+func mapBriefFactsAndConflicts(list []facts.LabFact) ([]BriefFact, []BriefConflict) {
+	if len(list) == 0 {
+		return []BriefFact{}, []BriefConflict{}
+	}
+
+	byID := make(map[string]facts.LabFact, len(list))
+	outFacts := make([]BriefFact, 0, len(list))
+	for _, f := range list {
+		if f.Stale {
+			continue
+		}
+		byID[f.ID] = f
+		agree := f.Agree
+		if agree < 1 {
+			agree = 1
+		}
+		outFacts = append(outFacts, BriefFact{
+			ID:               f.ID,
+			URL:              f.URL,
+			Claim:            f.Claim,
+			About:            f.About,
+			Quote:            f.Quote,
+			IndependentCount: agree,
+			Contradicted:     len(f.Contested) > 0,
+		})
+	}
+
+	seenPairs := make(map[[2]string]struct{})
+	conflicts := []BriefConflict{}
+	for _, f := range list {
+		if f.Stale || len(f.Contested) == 0 {
+			continue
+		}
+		for _, otherID := range f.Contested {
+			other, ok := byID[otherID]
+			if !ok || other.ID == f.ID {
+				continue
+			}
+			key := [2]string{f.ID, other.ID}
+			if key[0] > key[1] {
+				key[0], key[1] = key[1], key[0]
+			}
+			if _, dup := seenPairs[key]; dup {
+				continue
+			}
+			seenPairs[key] = struct{}{}
+
+			conflicts = append(conflicts, BriefConflict{
+				ClaimA: f.Claim,
+				QuoteA: f.Quote,
+				URLA:   f.URL,
+				ClaimB: other.Claim,
+				QuoteB: other.Quote,
+				URLB:   other.URL,
+			})
+		}
+	}
+
+	return outFacts, conflicts
+}
+
+func suggestQueryTags(query string, existing []string) []string {
+	raw := brain.ComputePageTags("", query, nil)
+	if len(raw) == 0 {
+		return nil
+	}
+	exclude := brain.NormalizeTags(existing)
+	out := make([]string, 0, len(raw))
+	for _, tag := range raw {
+		if !slices.Contains(exclude, tag) {
+			out = append(out, tag)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}

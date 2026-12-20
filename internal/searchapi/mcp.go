@@ -58,6 +58,7 @@ type mcpTools struct {
 	protocol    *protocolHandler
 	diagnostics *diagnosticsHandler
 	harness     *harnessAnswerHandler
+	harnessAPI  *harnessAPIHandler
 	brain       *brainHandler
 	topicAgent  *topicAgentHandler
 	atlas       *atlasInteropHandler
@@ -71,11 +72,18 @@ type mcpTools struct {
 // Stateless: every call stands alone, so nothing is kept between calls and
 // no session can be taken over by another token.
 func newMCPHandler(signIn *authHandler, tools *mcpTools) http.Handler {
-	server := mcp.NewServer(&mcp.Implementation{Name: "arachne", Title: "arachne", Version: "1"}, &mcp.ServerOptions{Instructions: mcpInstructions})
-	tools.register(server)
+	fullServer := mcp.NewServer(&mcp.Implementation{Name: "arachne", Title: "arachne", Version: "1"}, &mcp.ServerOptions{Instructions: mcpInstructions})
+	tools.register(fullServer)
 
-	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
-		&mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true})
+	harnessServer := mcp.NewServer(&mcp.Implementation{Name: "arachne-harness", Title: "arachne harness", Version: "1"}, &mcp.ServerOptions{Instructions: harnessMCPInstructions})
+	tools.registerHarnessProfile(harnessServer)
+
+	handler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		if r != nil && strings.EqualFold(r.URL.Query().Get("profile"), "harness") {
+			return harnessServer
+		}
+		return fullServer
+	}, &mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true})
 
 	// Signed in already, by signIn.agent: this only hands the user to the
 	// tools, the way the SDK passes it.

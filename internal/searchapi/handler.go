@@ -63,6 +63,7 @@ type Services struct {
 	Searcher        Searcher
 	Answerer        Answerer
 	HarnessAnswer   HarnessAnswerer
+	Harness         HarnessService
 	Runs            RunService
 	Labs            LabService
 	LabProtocol     LabProtocolService
@@ -227,6 +228,15 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/labs/{id}/compare", signIn.api(harnessAPI.compare))
 	mux.Handle("POST /api/labs/{id}/decompose", signIn.api(harnessAPI.decompose))
 
+	harnessWritebackAPI := &harnessAPIHandler{
+		logger:         logger,
+		service:        services.Harness,
+		requestTimeout: cfg.RequestTimeout,
+	}
+	mux.Handle("POST /api/harness/brief", signIn.api(harnessWritebackAPI.buildBrief))
+	mux.Handle("POST /api/harness/claims", signIn.api(harnessWritebackAPI.submitClaims))
+	mux.Handle("POST /api/harness/synthesis", signIn.api(harnessWritebackAPI.submitSynthesis))
+
 	brainAPI := &brainHandler{
 		logger:         logger,
 		service:        services.Brain,
@@ -351,7 +361,8 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 		mux.Handle(mcpPath, newMCPHandler(signIn, &mcpTools{
 			logger: logger, cfg: cfg, searcher: searcher, answers: answers, labs: labsAPI, research: researchAPI, artifacts: artifactsAPI,
 			counter: counterAPI, hypotheses: hypothesesAPI, matrices: matricesAPI, protocol: protocolAPI, diagnostics: diagnosticsAPI, harness: harnessAPI,
-			brain: brainAPI, topicAgent: topicAgentAPI, atlas: atlasAPI, threads: threadsAPI, bookmarks: bookmarksAPI,
+			harnessAPI: harnessWritebackAPI,
+			brain:      brainAPI, topicAgent: topicAgentAPI, atlas: atlasAPI, threads: threadsAPI, bookmarks: bookmarksAPI,
 			history: services.History, facts: services.Facts, usage: services.Usage,
 		}))
 	}
