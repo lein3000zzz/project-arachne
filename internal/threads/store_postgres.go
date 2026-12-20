@@ -1,0 +1,642 @@
+package threads
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"web-crawler/internal/answer"
+	"web-crawler/internal/brain"
+	"web-crawler/internal/weblookup"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const invalidTextRepresentation = "22P02"
+
+// Store persists research threads and their turns.
+type Store interface {
+	ListThreads(ctx context.Context, ownerID string, limit int) ([]Thread, error)
+	CreateThread(ctx context.Context, t Thread) (Thread, error)
+	GetThread(ctx context.Context, ownerID string, threadID uuid.UUID) (Thread, error)
+	DeleteThread(ctx context.Context, ownerID string, threadID uuid.UUID) error
+	UpdateThreadScope(ctx context.Context, ownerID string, threadID uuid.UUID, includeTags, excludeTags []string, matchMode string) (Thread, error)
+	UpdateThreadTitle(ctx context.Context, ownerID string, threadID uuid.UUID, title string) error
+	SetThreadTopic(ctx context.Context, ownerID string, threadID uuid.UUID, topicID uuid.UUID) error
+	ListTurns(ctx context.Context, threadID uuid.UUID) ([]Turn, error)
+	GetTurn(ctx context.Context, threadID, turnID uuid.UUID) (Turn, error)
+	AppendTurn(ctx context.Context, turn Turn) (Turn, error)
+	UpdateTurnCompare(ctx context.Context, threadID, turnID uuid.UUID, cmp answer.CompareResult) error
+}
+
+var _ Store = (*PostgresStore)(nil)
+
+type PostgresStore struct {
+	pool *pgxpool.Pool
+}
+
+func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
+	return &PostgresStore{pool: pool}
+}
+
+func isInvalidUUID(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == invalidTextRepresentation
+}
+
+func scanThread(row interface{ Scan(dest ...any) error }) (Thread, error) {
+	var (
+		t          Thread
+		rawID      string
+		rawTopicID *string
+		incTags    []string
+		excTags    []string
+	)
+
+	err := row.Scan(
+		&rawID,
+		&t.OwnerID,
+		&t.Title,
+		&incTags,
+		&excTags,
+		&t.MatchMode,
+		&rawTopicID,
+		&t.TurnCount,
+		&t.SourceCount,
+		&t.CreatedAt,
+		&t.UpdatedAt,
+	)
+	if err != nil {
+		return Thread{}, err
+	}
+
+	t.ID, err = uuid.Parse(rawID)
+	if err != nil {
+		return Thread{}, err
+	}
+
+	if rawTopicID != nil && *rawTopicID != "" {
+		tid, err := uuid.Parse(*rawTopicID)
+		if err != nil {
+			return Thread{}, err
+		}
+		t.TopicID = &tid
+	}
+
+	t.IncludeTags = nonNilStrings(brain.NormalizeTags(incTags))
+	t.ExcludeTags = nonNilStrings(brain.NormalizeTags(excTags))
+	t.MatchMode = brain.NormalizeMatch(t.MatchMode)
+	t.Evidence = emptyEvidenceRail()
+
+	return t, nil
+}
+
+func (s *PostgresStore) ListThreads(ctx context.Context, ownerID string, limit int) ([]Thread, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			t.id::text,
+			t.owner_id::text,
+			t.title,
+			coalesce(t.include_tags, '{}'),
+			coalesce(t.exclude_tags, '{}'),
+			t.match_mode,
+			t.topic_id::text,
+			coalesce(ts.turn_count, 0)::int,
+			coalesce(ts.source_count, 0)::int,
+			t.created_at,
+			t.updated_at
+		FROM research_threads t
+		LEFT JOIN LATERAL (
+			SELECT
+				count(*)::int AS turn_count,
+				(
+					SELECT count(DISTINCT src->>'url')::int
+					FROM research_turns rt2,
+					     jsonb_array_elements(rt2.sources_json) AS src
+					WHERE rt2.thread_id = t.id
+					  AND NOT rt2.weak
+					  AND src->>'url' IS NOT NULL
+					  AND src->>'url' <> ''
+				) AS source_count
+			FROM research_turns rt
+			WHERE rt.thread_id = t.id
+		) ts ON true
+		WHERE t.owner_id = $1
+		ORDER BY t.updated_at DESC, t.id DESC
+		LIMIT $2`, ownerID, limit)
+	if isInvalidUUID(err) {
+		return []Thread{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []Thread{}
+	for rows.Next() {
+		t, err := scanThread(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) CreateThread(ctx context.Context, t Thread) (Thread, error) {
+	var topicArg any
+	if t.TopicID != nil && *t.TopicID != uuid.Nil {
+		topicArg = t.TopicID.String()
+	}
+
+	row := s.pool.QueryRow(ctx, `
+		INSERT INTO research_threads (id, owner_id, title, include_tags, exclude_tags, match_mode, topic_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		RETURNING
+			id::text,
+			owner_id::text,
+			title,
+			coalesce(include_tags, '{}'),
+			coalesce(exclude_tags, '{}'),
+			match_mode,
+			topic_id::text,
+			0::int,
+			0::int,
+			created_at,
+			updated_at`,
+		t.ID.String(),
+		t.OwnerID,
+		t.Title,
+		nonNilStrings(t.IncludeTags),
+		nonNilStrings(t.ExcludeTags),
+		brain.NormalizeMatch(t.MatchMode),
+		topicArg,
+	)
+
+	created, err := scanThread(row)
+	if isInvalidUUID(err) {
+		return Thread{}, fmt.Errorf("%w: invalid identifier", ErrInvalid)
+	}
+	if err != nil {
+		return Thread{}, err
+	}
+
+	created.Turns = []Turn{}
+	return created, nil
+}
+
+func (s *PostgresStore) GetThread(ctx context.Context, ownerID string, threadID uuid.UUID) (Thread, error) {
+	row := s.pool.QueryRow(ctx, `
+		SELECT
+			t.id::text,
+			t.owner_id::text,
+			t.title,
+			coalesce(t.include_tags, '{}'),
+			coalesce(t.exclude_tags, '{}'),
+			t.match_mode,
+			t.topic_id::text,
+			0::int,
+			0::int,
+			t.created_at,
+			t.updated_at
+		FROM research_threads t
+		WHERE t.id = $1 AND t.owner_id = $2`,
+		threadID.String(), ownerID)
+
+	t, err := scanThread(row)
+	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+		return Thread{}, ErrNotFound
+	}
+	if err != nil {
+		return Thread{}, err
+	}
+
+	return t, nil
+}
+
+func (s *PostgresStore) DeleteThread(ctx context.Context, ownerID string, threadID uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM research_threads WHERE id = $1 AND owner_id = $2`, threadID.String(), ownerID)
+	if isInvalidUUID(err) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+
+	return nil
+}
+
+func (s *PostgresStore) UpdateThreadScope(ctx context.Context, ownerID string, threadID uuid.UUID, includeTags, excludeTags []string, matchMode string) (Thread, error) {
+	row := s.pool.QueryRow(ctx, `
+		UPDATE research_threads
+		SET include_tags = $3,
+		    exclude_tags = $4,
+		    match_mode = $5,
+		    updated_at = now()
+		WHERE id = $1 AND owner_id = $2
+		RETURNING
+			id::text,
+			owner_id::text,
+			title,
+			coalesce(include_tags, '{}'),
+			coalesce(exclude_tags, '{}'),
+			match_mode,
+			topic_id::text,
+			0::int,
+			0::int,
+			created_at,
+			updated_at`,
+		threadID.String(),
+		ownerID,
+		nonNilStrings(includeTags),
+		nonNilStrings(excludeTags),
+		brain.NormalizeMatch(matchMode),
+	)
+
+	t, err := scanThread(row)
+	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+		return Thread{}, ErrNotFound
+	}
+	if err != nil {
+		return Thread{}, err
+	}
+
+	return t, nil
+}
+
+func (s *PostgresStore) UpdateThreadTitle(ctx context.Context, ownerID string, threadID uuid.UUID, title string) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE research_threads
+		SET title = $3, updated_at = now()
+		WHERE id = $1 AND owner_id = $2`,
+		threadID.String(), ownerID, title)
+	if isInvalidUUID(err) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+
+	return nil
+}
+
+func (s *PostgresStore) SetThreadTopic(ctx context.Context, ownerID string, threadID uuid.UUID, topicID uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE research_threads
+		SET topic_id = $3, updated_at = now()
+		WHERE id = $1 AND owner_id = $2`,
+		threadID.String(), ownerID, topicID.String())
+	if isInvalidUUID(err) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+
+	return nil
+}
+
+const selectTurnCols = `
+	id::text,
+	thread_id::text,
+	seq,
+	kind,
+	question,
+	resolved_query,
+	routed_mode,
+	answer_text,
+	weak,
+	abstained,
+	needs_web_lookup,
+	coalesce(suggested_tags, '{}'),
+	sources_json,
+	verification_json,
+	conflicts_json,
+	hops_json,
+	counter_json,
+	compare_json,
+	scope_summary,
+	model,
+	duration_ms,
+	created_at`
+
+func scanTurn(row interface{ Scan(dest ...any) error }) (Turn, error) {
+	var (
+		t             Turn
+		rawID         string
+		rawThreadID   string
+		suggestedTags []string
+		sourcesRaw    []byte
+		verifyRaw     []byte
+		conflictsRaw  []byte
+		hopsRaw       []byte
+		counterRaw    []byte
+		compareRaw    []byte
+	)
+
+	err := row.Scan(
+		&rawID,
+		&rawThreadID,
+		&t.Seq,
+		&t.Kind,
+		&t.Question,
+		&t.ResolvedQuery,
+		&t.RoutedMode,
+		&t.AnswerText,
+		&t.Weak,
+		&t.Abstained,
+		&t.NeedsWebLookup,
+		&suggestedTags,
+		&sourcesRaw,
+		&verifyRaw,
+		&conflictsRaw,
+		&hopsRaw,
+		&counterRaw,
+		&compareRaw,
+		&t.ScopeSummary,
+		&t.Model,
+		&t.DurationMs,
+		&t.CreatedAt,
+	)
+	if err != nil {
+		return Turn{}, err
+	}
+
+	t.ID, err = uuid.Parse(rawID)
+	if err != nil {
+		return Turn{}, err
+	}
+	t.ThreadID, err = uuid.Parse(rawThreadID)
+	if err != nil {
+		return Turn{}, err
+	}
+
+	t.SuggestedTags = nonNilStrings(suggestedTags)
+
+	if len(sourcesRaw) > 0 {
+		_ = json.Unmarshal(sourcesRaw, &t.Sources)
+	}
+	t.Sources = nonNilSources(t.Sources)
+
+	if len(verifyRaw) > 0 && !isEmptyJSONObject(verifyRaw) {
+		var v answer.Verification
+		if err := json.Unmarshal(verifyRaw, &v); err == nil {
+			t.Verification = &v
+		}
+	}
+
+	if len(conflictsRaw) > 0 {
+		_ = json.Unmarshal(conflictsRaw, &t.Conflicts)
+	}
+	t.Conflicts = nonNilConflicts(t.Conflicts)
+
+	if len(hopsRaw) > 0 {
+		_ = json.Unmarshal(hopsRaw, &t.Hops)
+	}
+	t.Hops = nonNilHops(t.Hops)
+
+	if len(counterRaw) > 0 {
+		_ = json.Unmarshal(counterRaw, &t.Counter)
+	}
+	t.Counter = nonNilCounters(t.Counter)
+
+	if len(compareRaw) > 0 && !isEmptyJSONObject(compareRaw) {
+		var c answer.CompareResult
+		if err := json.Unmarshal(compareRaw, &c); err == nil {
+			t.Compare = &c
+		}
+	}
+
+	return t, nil
+}
+
+func (s *PostgresStore) ListTurns(ctx context.Context, threadID uuid.UUID) ([]Turn, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+selectTurnCols+`
+		FROM research_turns
+		WHERE thread_id = $1
+		ORDER BY seq ASC`, threadID.String())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []Turn{}
+	for rows.Next() {
+		turn, err := scanTurn(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, turn)
+	}
+
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) GetTurn(ctx context.Context, threadID, turnID uuid.UUID) (Turn, error) {
+	row := s.pool.QueryRow(ctx, `
+		SELECT `+selectTurnCols+`
+		FROM research_turns
+		WHERE thread_id = $1 AND id = $2`,
+		threadID.String(), turnID.String())
+
+	turn, err := scanTurn(row)
+	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+		return Turn{}, ErrTurnNotFound
+	}
+	if err != nil {
+		return Turn{}, err
+	}
+
+	return turn, nil
+}
+
+func (s *PostgresStore) AppendTurn(ctx context.Context, turn Turn) (Turn, error) {
+	if turn.ID == uuid.Nil {
+		turn.ID = uuid.New()
+	}
+
+	sourcesJSON, err := marshalJSONSlice(nonNilSources(turn.Sources))
+	if err != nil {
+		return Turn{}, err
+	}
+	verifyJSON, err := marshalJSONObject(turn.Verification)
+	if err != nil {
+		return Turn{}, err
+	}
+	conflictsJSON, err := marshalJSONSlice(nonNilConflicts(turn.Conflicts))
+	if err != nil {
+		return Turn{}, err
+	}
+	hopsJSON, err := marshalJSONSlice(nonNilHops(turn.Hops))
+	if err != nil {
+		return Turn{}, err
+	}
+	counterJSON, err := marshalJSONSlice(nonNilCounters(turn.Counter))
+	if err != nil {
+		return Turn{}, err
+	}
+	compareJSON, err := marshalJSONObject(turn.Compare)
+	if err != nil {
+		return Turn{}, err
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Turn{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Lock parent thread row to serialize seq allocation under concurrent turns.
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT true FROM research_threads WHERE id = $1 FOR UPDATE`, turn.ThreadID.String()).Scan(&exists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+			return Turn{}, ErrNotFound
+		}
+		return Turn{}, err
+	}
+
+	var nextSeq int
+	if err := tx.QueryRow(ctx, `SELECT coalesce(max(seq), 0) + 1 FROM research_turns WHERE thread_id = $1`, turn.ThreadID.String()).Scan(&nextSeq); err != nil {
+		return Turn{}, err
+	}
+
+	row := tx.QueryRow(ctx, `
+		INSERT INTO research_turns (
+			id, thread_id, seq, kind, question, resolved_query, routed_mode,
+			answer_text, weak, abstained, needs_web_lookup, suggested_tags,
+			sources_json, verification_json, conflicts_json, hops_json,
+			counter_json, compare_json, scope_summary, model, duration_ms
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7,
+			$8, $9, $10, $11, $12,
+			$13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb,
+			$17::jsonb, $18::jsonb, $19, $20, $21
+		)
+		RETURNING `+selectTurnCols,
+		turn.ID.String(),
+		turn.ThreadID.String(),
+		nextSeq,
+		turn.Kind,
+		turn.Question,
+		turn.ResolvedQuery,
+		turn.RoutedMode,
+		turn.AnswerText,
+		turn.Weak,
+		turn.Abstained,
+		turn.NeedsWebLookup,
+		nonNilStrings(turn.SuggestedTags),
+		sourcesJSON,
+		verifyJSON,
+		conflictsJSON,
+		hopsJSON,
+		counterJSON,
+		compareJSON,
+		turn.ScopeSummary,
+		turn.Model,
+		turn.DurationMs,
+	)
+
+	saved, err := scanTurn(row)
+	if err != nil {
+		return Turn{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `UPDATE research_threads SET updated_at = now() WHERE id = $1`, turn.ThreadID.String()); err != nil {
+		return Turn{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Turn{}, err
+	}
+
+	return saved, nil
+}
+
+func (s *PostgresStore) UpdateTurnCompare(ctx context.Context, threadID, turnID uuid.UUID, cmp answer.CompareResult) error {
+	raw, err := json.Marshal(cmp)
+	if err != nil {
+		return err
+	}
+
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE research_turns
+		SET compare_json = $3::jsonb
+		WHERE thread_id = $1 AND id = $2`,
+		threadID.String(), turnID.String(), string(raw))
+	if isInvalidUUID(err) {
+		return ErrTurnNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrTurnNotFound
+	}
+
+	return nil
+}
+
+func marshalJSONSlice[T any](v []T) (string, error) {
+	if v == nil {
+		return "[]", nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func marshalJSONObject(v any) (string, error) {
+	if v == nil {
+		return "{}", nil
+	}
+	switch x := v.(type) {
+	case *answer.Verification:
+		if x == nil {
+			return "{}", nil
+		}
+	case *answer.CompareResult:
+		if x == nil {
+			return "{}", nil
+		}
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	if string(b) == "null" {
+		return "{}", nil
+	}
+	return string(b), nil
+}
+
+func isEmptyJSONObject(raw []byte) bool {
+	s := string(raw)
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n', '{', '}':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// Keep weblookup import pinned for CounterFinding deserialization.
+var _ []weblookup.CounterFinding
