@@ -37,6 +37,8 @@ type BrainService interface {
 	ListTags(ctx context.Context, ownerID string) ([]brain.TagSummary, error)
 	SetTopicTags(ctx context.Context, ownerID string, topicID uuid.UUID, tags []string) ([]string, error)
 	SetPageTags(ctx context.Context, ownerID string, pageURL string, tags []string) ([]string, error)
+	RecomputeTopicTags(ctx context.Context, ownerID string, topicID uuid.UUID) ([]string, error)
+	RejectTopicTag(ctx context.Context, ownerID string, topicID uuid.UUID, tag string) ([]string, error)
 	Resolve(ctx context.Context, ownerID string, filter brain.ScopeFilter) (brain.ScopeResolution, error)
 	TagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL, assignedBy string) error
 	UntagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL string) error
@@ -201,6 +203,89 @@ func (h *brainHandler) setTopicTags(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"topic_id": topicID,
 		"tags":     tags,
+	})
+}
+
+func (h *brainHandler) retagTopic(w http.ResponseWriter, r *http.Request) {
+	if h.service == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "brain is not available"})
+		return
+	}
+
+	user, ok := auth.UserFrom(r.Context())
+	if !ok || strings.TrimSpace(user.ID) == "" {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "authentication required"})
+		return
+	}
+
+	topicID, ok := parseTopicUUID(r.PathValue("id"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: brain.ErrNotFound.Error()})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), h.reqTimeout())
+	defer cancel()
+
+	tags, err := h.service.RecomputeTopicTags(ctx, user.ID, topicID)
+	if err != nil {
+		status, message := h.brainFailure(err)
+		writeJSON(w, status, errorResponse{Error: message})
+		return
+	}
+
+	if tags == nil {
+		tags = []string{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"topic_id": topicID,
+		"tags":     tags,
+	})
+}
+
+func (h *brainHandler) rejectTopicTag(w http.ResponseWriter, r *http.Request) {
+	if h.service == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "brain is not available"})
+		return
+	}
+
+	user, ok := auth.UserFrom(r.Context())
+	if !ok || strings.TrimSpace(user.ID) == "" {
+		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "authentication required"})
+		return
+	}
+
+	topicID, ok := parseTopicUUID(r.PathValue("id"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: brain.ErrNotFound.Error()})
+		return
+	}
+
+	tag := brain.NormalizeTag(r.PathValue("tag"))
+	if tag == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "tag is required"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), h.reqTimeout())
+	defer cancel()
+
+	tags, err := h.service.RejectTopicTag(ctx, user.ID, topicID, tag)
+	if err != nil {
+		status, message := h.brainFailure(err)
+		writeJSON(w, status, errorResponse{Error: message})
+		return
+	}
+
+	if tags == nil {
+		tags = []string{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"topic_id": topicID,
+		"tags":     tags,
+		"rejected": tag,
 	})
 }
 

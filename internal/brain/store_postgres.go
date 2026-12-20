@@ -403,3 +403,131 @@ func (s *PostgresStore) SetPageTags(ctx context.Context, ownerID string, pageURL
 
 	return tx.Commit(ctx)
 }
+
+func (s *PostgresStore) TopicTagEvidence(ctx context.Context, ownerID string, topicID uuid.UUID) (TopicTagEvidence, error) {
+	var (
+		ev          TopicTagEvidence
+		rawRejected []string
+	)
+
+	err := s.pool.QueryRow(ctx, `
+		SELECT name, topic, coalesce(rejected_tags, '{}')
+		FROM labs
+		WHERE id = $1 AND owner_id = $2`,
+		topicID.String(), ownerID).Scan(&ev.Name, &ev.Description, &rawRejected)
+	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+		return TopicTagEvidence{}, ErrNotFound
+	}
+	if err != nil {
+		return TopicTagEvidence{}, err
+	}
+	ev.RejectedTags = NormalizeTags(rawRejected)
+
+	subRows, err := s.pool.Query(ctx, `
+		SELECT name
+		FROM lab_subtopics
+		WHERE lab_id = $1 AND name <> ''
+		ORDER BY position, id
+		LIMIT 200`, topicID.String())
+	if err != nil {
+		return TopicTagEvidence{}, err
+	}
+	ev.Subtopics, err = pgx.CollectRows(subRows, pgx.RowTo[string])
+	if err != nil {
+		return TopicTagEvidence{}, err
+	}
+
+	titleRows, err := s.pool.Query(ctx, `
+		WITH lab_urls AS (
+			SELECT p.url
+			FROM sources s
+			JOIN source_pages sp ON sp.source_id = s.id
+			JOIN pages p ON p.id = sp.page_id
+			WHERE s.lab_id = $1 AND p.status BETWEEN 200 AND 299
+			UNION
+			SELECT tp.page_url AS url
+			FROM topic_pages tp
+			WHERE tp.lab_id = $1
+		)
+		SELECT DISTINCT title FROM (
+			SELECT coalesce(p.title, '') AS title
+			FROM pages p
+			JOIN lab_urls lu ON lu.url = p.url
+			WHERE coalesce(p.title, '') <> ''
+			UNION ALL
+			SELECT w.title
+			FROM works w
+			WHERE w.lab_id = $1 AND w.verdict <> 'drop' AND w.title <> ''
+		) t
+		ORDER BY title
+		LIMIT 200`, topicID.String())
+	if err != nil {
+		return TopicTagEvidence{}, err
+	}
+	ev.SourceTitles, err = pgx.CollectRows(titleRows, pgx.RowTo[string])
+	if err != nil {
+		return TopicTagEvidence{}, err
+	}
+
+	subjectRows, err := s.pool.Query(ctx, `
+		WITH lab_urls AS (
+			SELECT p.url
+			FROM sources s
+			JOIN source_pages sp ON sp.source_id = s.id
+			JOIN pages p ON p.id = sp.page_id
+			WHERE s.lab_id = $1 AND p.status BETWEEN 200 AND 299
+			UNION
+			SELECT tp.page_url AS url
+			FROM topic_pages tp
+			WHERE tp.lab_id = $1
+		)
+		SELECT f.about
+		FROM facts f
+		WHERE f.stale_at IS NULL
+		  AND f.about <> ''
+		  AND f.url IN (SELECT url FROM lab_urls)
+		ORDER BY f.created_at DESC
+		LIMIT 200`, topicID.String())
+	if err != nil {
+		return TopicTagEvidence{}, err
+	}
+	ev.Subjects, err = pgx.CollectRows(subjectRows, pgx.RowTo[string])
+	if err != nil {
+		return TopicTagEvidence{}, err
+	}
+
+	return ev, nil
+}
+
+func (s *PostgresStore) RejectTopicTag(ctx context.Context, ownerID string, topicID uuid.UUID, tag string) ([]string, error) {
+	norm := NormalizeTag(tag)
+	if norm == "" {
+		return nil, fmt.Errorf("%w: tag is required", ErrInvalid)
+	}
+
+	var remaining []string
+	err := s.pool.QueryRow(ctx, `
+		UPDATE labs
+		SET tags = array_remove(coalesce(tags, '{}'), $3),
+		    rejected_tags = CASE
+		        WHEN $3 = ANY(coalesce(rejected_tags, '{}')) THEN coalesce(rejected_tags, '{}')
+		        ELSE array_append(coalesce(rejected_tags, '{}'), $3)
+		    END,
+		    updated_at = now()
+		WHERE id = $1 AND owner_id = $2
+		RETURNING coalesce(tags, '{}')`,
+		topicID.String(), ownerID, norm).Scan(&remaining)
+	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	out := NormalizeTags(remaining)
+	if out == nil {
+		return []string{}, nil
+	}
+
+	return out, nil
+}
