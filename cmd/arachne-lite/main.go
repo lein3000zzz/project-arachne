@@ -24,6 +24,7 @@ import (
 	"web-crawler/internal/diagnostics"
 	"web-crawler/internal/endpoints"
 	"web-crawler/internal/facts"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/history"
 	"web-crawler/internal/hypotheses"
 	"web-crawler/internal/interop"
@@ -172,6 +173,13 @@ func main() {
 		chat = router
 	}
 
+	driverService := platform.NewHarnessDrivers(logger, cfg, sm, db, serverModel.Provider, serverModel.Model)
+	var driverRouter *harness.DriverRouter
+	if driverService != nil {
+		driverRouter = harness.NewDriverRouter(driverService, chat)
+		chat = driverRouter
+	}
+
 	factStore := facts.NewPostgresStore(db)
 
 	var digester *facts.Digester
@@ -245,6 +253,9 @@ func main() {
 	}
 	if own != nil {
 		services.Endpoints = own
+	}
+	if driverService != nil {
+		services.HarnessDrivers = driverService
 	}
 
 	var labRuns labs.Runs
@@ -355,7 +366,9 @@ func main() {
 
 	services.Questions = questions.NewStore(db)
 	services.History = history.NewService(history.NewPostgresStore(db))
-	if router != nil {
+	if driverRouter != nil {
+		services.Turns = serverTurns{gate: gate, router: driverRouter}
+	} else if router != nil {
 		services.Turns = serverTurns{gate: gate, router: router}
 	}
 
@@ -510,7 +523,7 @@ func main() {
 
 type serverTurns struct {
 	gate   *llm.Gate
-	router *endpoints.Router
+	router interface{ UsesServer(context.Context) bool }
 }
 
 func (t serverTurns) Hold(ctx context.Context) (release func()) {
