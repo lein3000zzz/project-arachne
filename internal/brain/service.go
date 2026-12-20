@@ -37,6 +37,17 @@ type TopicSummary struct {
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
+// TopicTagEvidence holds a topic's own content signals and rejected tags used
+// for deterministic auto-tagging.
+type TopicTagEvidence struct {
+	Name         string
+	Description  string
+	Subtopics    []string
+	Subjects     []string
+	SourceTitles []string
+	RejectedTags []string
+}
+
 // Store persists and reads topic memberships, user tags, and claim statistics.
 type Store interface {
 	ListTopics(ctx context.Context, ownerID string) ([]TopicSummary, error)
@@ -46,6 +57,8 @@ type Store interface {
 	PageTags(ctx context.Context, ownerID string) (map[string][]string, error)
 	SetTopicTags(ctx context.Context, ownerID string, topicID uuid.UUID, tags []string) error
 	SetPageTags(ctx context.Context, ownerID string, pageURL string, tags []string) error
+	TopicTagEvidence(ctx context.Context, ownerID string, topicID uuid.UUID) (TopicTagEvidence, error)
+	RejectTopicTag(ctx context.Context, ownerID string, topicID uuid.UUID, tag string) ([]string, error)
 	PageClaimCounts(ctx context.Context, pageURLs []string) (map[string]int, error)
 	TagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL, assignedBy string) error
 	UntagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL string) error
@@ -294,6 +307,104 @@ func (s *Service) SetTopicTags(ctx context.Context, ownerID string, topicID uuid
 	}
 
 	return norm, nil
+}
+
+// RecomputeTopicTags derives canonical tags deterministically from the topic's
+// own name, description, subtopics, fact-ledger subjects, and source titles,
+// honoring rejected tags, then persists them on the topic.
+func (s *Service) RecomputeTopicTags(ctx context.Context, ownerID string, topicID uuid.UUID) ([]string, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if topicID == uuid.Nil {
+		return nil, fmt.Errorf("%w: topic_id is required", ErrInvalid)
+	}
+
+	ev, err := s.store.TopicTagEvidence(ctx, ownerID, topicID)
+	if err != nil {
+		return nil, err
+	}
+
+	topicTags, err := s.store.TopicTags(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	pageTags, err := s.store.PageTags(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+
+	canonicalSet := make(map[string]struct{})
+	for id, tags := range topicTags {
+		if id == topicID {
+			continue
+		}
+		for _, t := range NormalizeTags(tags) {
+			canonicalSet[t] = struct{}{}
+		}
+	}
+	for _, tags := range pageTags {
+		for _, t := range NormalizeTags(tags) {
+			canonicalSet[t] = struct{}{}
+		}
+	}
+
+	canonical := make([]string, 0, len(canonicalSet))
+	for t := range canonicalSet {
+		canonical = append(canonical, t)
+	}
+	slices.Sort(canonical)
+
+	computed := ComputeTopicTags(AutoTagInput{
+		Name:              ev.Name,
+		Description:       ev.Description,
+		Subtopics:         ev.Subtopics,
+		Subjects:          ev.Subjects,
+		SourceTitles:      ev.SourceTitles,
+		ExistingCanonical: canonical,
+		Rejected:          ev.RejectedTags,
+	})
+
+	norm := NormalizeTags(computed)
+	if norm == nil {
+		norm = []string{}
+	}
+
+	if err := s.store.SetTopicTags(ctx, ownerID, topicID, norm); err != nil {
+		return nil, err
+	}
+
+	return norm, nil
+}
+
+// RejectTopicTag removes a tag from a topic and records it in rejected_tags so
+// future auto-retagging will not restore it.
+func (s *Service) RejectTopicTag(ctx context.Context, ownerID string, topicID uuid.UUID, tag string) ([]string, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if topicID == uuid.Nil {
+		return nil, fmt.Errorf("%w: topic_id is required", ErrInvalid)
+	}
+
+	norm := NormalizeTag(tag)
+	if norm == "" {
+		return nil, fmt.Errorf("%w: tag is required", ErrInvalid)
+	}
+
+	remaining, err := s.store.RejectTopicTag(ctx, ownerID, topicID, norm)
+	if err != nil {
+		return nil, err
+	}
+
+	out := NormalizeTags(remaining)
+	if out == nil {
+		return []string{}, nil
+	}
+
+	return out, nil
 }
 
 func (s *Service) SetPageTags(ctx context.Context, ownerID string, pageURL string, tags []string) ([]string, error) {

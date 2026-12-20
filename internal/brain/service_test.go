@@ -17,6 +17,11 @@ type fakeTopic struct {
 	sourcePages []string
 	// Pages explicitly tagged in topic_pages.
 	taggedPages map[string]string // url -> assignedBy
+	// Content evidence for deterministic auto-tagging.
+	subtopics    []string
+	subjects     []string
+	sourceTitles []string
+	rejectedTags []string
 }
 
 type fakeStore struct {
@@ -246,6 +251,60 @@ func (f *fakeStore) SetPageTags(_ context.Context, ownerID string, pageURL strin
 	}
 
 	return nil
+}
+
+func (f *fakeStore) TopicTagEvidence(_ context.Context, ownerID string, topicID uuid.UUID) (TopicTagEvidence, error) {
+	if f.err != nil {
+		return TopicTagEvidence{}, f.err
+	}
+
+	ft, ok := f.topics[topicID]
+	if !ok || ft.ownerID != ownerID {
+		return TopicTagEvidence{}, ErrNotFound
+	}
+
+	return TopicTagEvidence{
+		Name:         ft.summary.Name,
+		Description:  ft.summary.Description,
+		Subtopics:    slices.Clone(ft.subtopics),
+		Subjects:     slices.Clone(ft.subjects),
+		SourceTitles: slices.Clone(ft.sourceTitles),
+		RejectedTags: NormalizeTags(ft.rejectedTags),
+	}, nil
+}
+
+func (f *fakeStore) RejectTopicTag(_ context.Context, ownerID string, topicID uuid.UUID, tag string) ([]string, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+
+	ft, ok := f.topics[topicID]
+	if !ok || ft.ownerID != ownerID {
+		return nil, ErrNotFound
+	}
+
+	norm := NormalizeTag(tag)
+	if norm == "" {
+		return nil, ErrInvalid
+	}
+
+	var kept []string
+	for _, existing := range NormalizeTags(ft.summary.Tags) {
+		if existing != norm {
+			kept = append(kept, existing)
+		}
+	}
+	ft.summary.Tags = kept
+
+	if !slices.Contains(ft.rejectedTags, norm) {
+		ft.rejectedTags = append(ft.rejectedTags, norm)
+	}
+
+	if kept == nil {
+		return []string{}, nil
+	}
+
+	return kept, nil
 }
 
 func TestServiceListTopicsAndOwnershipIsolation(t *testing.T) {
@@ -538,5 +597,96 @@ func TestServiceTagsCRUDListAndScopedResolve(t *testing.T) {
 	}
 	if _, err := svc.SetPageTags(ctx, "alice", "  ", []string{"a"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("SetPageTags empty url err = %v", err)
+	}
+}
+
+func TestServiceRecomputeAndRejectTopicTags(t *testing.T) {
+	store := newFakeStore()
+	tRust, tNapoleon, tBob := testUUID(20), testUUID(21), testUUID(22)
+
+	store.addTopic("alice", TopicSummary{
+		ID:   tRust,
+		Name: "Rust Systems",
+		Tags: []string{"rust", "go"},
+	})
+	store.addTopic("alice", TopicSummary{
+		ID:          tNapoleon,
+		Name:        "Napoleon History",
+		Description: "Military campaigns of Napoleon in Europe",
+		Tags:        []string{"rust"}, // stale wrong tag that should be replaced
+	})
+	store.topics[tNapoleon].subtopics = []string{"Waterloo", "French Empire"}
+	store.topics[tNapoleon].subjects = []string{"Napoleon", "Europe"}
+	store.topics[tNapoleon].sourceTitles = []string{"History of Napoleonic Campaigns"}
+
+	store.addTopic("bob", TopicSummary{
+		ID:   tBob,
+		Name: "Bob Private Topic",
+		Tags: []string{"secret"},
+	})
+
+	svc := NewService(store)
+	ctx := context.Background()
+
+	// Recompute replaces stale "rust" tag with Napoleon's actual evidence tags,
+	// without cross-contamination from Alice's Rust/Go topic.
+	tags, err := svc.RecomputeTopicTags(ctx, "alice", tNapoleon)
+	if err != nil {
+		t.Fatalf("RecomputeTopicTags: %v", err)
+	}
+	if !slices.Contains(tags, "napoleon") || !slices.Contains(tags, "history") {
+		t.Fatalf("expected napoleon and history in recomputed tags, got %v", tags)
+	}
+	if slices.Contains(tags, "rust") || slices.Contains(tags, "go") {
+		t.Fatalf("recomputed tags contaminated with unrelated canonical tags: %v", tags)
+	}
+
+	// Rejecting "history" removes it and records it in rejected_tags.
+	remaining, err := svc.RejectTopicTag(ctx, "alice", tNapoleon, "#History")
+	if err != nil {
+		t.Fatalf("RejectTopicTag: %v", err)
+	}
+	if slices.Contains(remaining, "history") {
+		t.Fatalf("expected history removed after reject, got %v", remaining)
+	}
+	if !slices.Contains(store.topics[tNapoleon].rejectedTags, "history") {
+		t.Fatalf("expected history in rejected_tags, got %v", store.topics[tNapoleon].rejectedTags)
+	}
+
+	// Rejecting the same tag twice does not duplicate rejected_tags.
+	if _, err := svc.RejectTopicTag(ctx, "alice", tNapoleon, "history"); err != nil {
+		t.Fatalf("second RejectTopicTag: %v", err)
+	}
+	if count := len(store.topics[tNapoleon].rejectedTags); count != 1 {
+		t.Fatalf("rejected_tags not deduplicated: %v", store.topics[tNapoleon].rejectedTags)
+	}
+
+	// Subsequent RecomputeTopicTags never puts rejected "history" back.
+	recomputed, err := svc.RecomputeTopicTags(ctx, "alice", tNapoleon)
+	if err != nil {
+		t.Fatalf("RecomputeTopicTags after reject: %v", err)
+	}
+	if slices.Contains(recomputed, "history") {
+		t.Fatalf("recompute restored rejected tag 'history': %v", recomputed)
+	}
+	if !slices.Contains(recomputed, "napoleon") {
+		t.Fatalf("expected napoleon preserved after recompute, got %v", recomputed)
+	}
+
+	// Ownership and validation checks.
+	if _, err := svc.RecomputeTopicTags(ctx, "alice", tBob); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RecomputeTopicTags bob's topic err = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.RejectTopicTag(ctx, "alice", tBob, "secret"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RejectTopicTag bob's topic err = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.RecomputeTopicTags(ctx, "", tNapoleon); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("RecomputeTopicTags empty owner err = %v, want ErrInvalid", err)
+	}
+	if _, err := svc.RecomputeTopicTags(ctx, "alice", uuid.Nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("RecomputeTopicTags nil topic err = %v, want ErrInvalid", err)
+	}
+	if _, err := svc.RejectTopicTag(ctx, "alice", tNapoleon, "###"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("RejectTopicTag empty tag err = %v, want ErrInvalid", err)
 	}
 }

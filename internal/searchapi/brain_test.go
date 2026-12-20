@@ -35,6 +35,11 @@ type fakeBrainService struct {
 	lastPageURL string
 	lastBy      string
 	lastTags    []string
+	lastReject  string
+	retagTags   []string
+	rejectTags  []string
+	retagErr    error
+	rejectErr   error
 }
 
 func (f *fakeBrainService) ListTopics(_ context.Context, ownerID string) ([]brain.TopicSummary, error) {
@@ -91,6 +96,37 @@ func (f *fakeBrainService) SetPageTags(_ context.Context, ownerID string, pageUR
 		return []string{}, nil
 	}
 	return norm, nil
+}
+
+func (f *fakeBrainService) RecomputeTopicTags(_ context.Context, ownerID string, topicID uuid.UUID) ([]string, error) {
+	f.lastOwner = ownerID
+	f.lastTopicID = topicID
+	if f.retagErr != nil {
+		return nil, f.retagErr
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.retagTags != nil {
+		return slices.Clone(f.retagTags), nil
+	}
+	return []string{}, nil
+}
+
+func (f *fakeBrainService) RejectTopicTag(_ context.Context, ownerID string, topicID uuid.UUID, tag string) ([]string, error) {
+	f.lastOwner = ownerID
+	f.lastTopicID = topicID
+	f.lastReject = tag
+	if f.rejectErr != nil {
+		return nil, f.rejectErr
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.rejectTags != nil {
+		return slices.Clone(f.rejectTags), nil
+	}
+	return []string{}, nil
 }
 
 func (f *fakeBrainService) Resolve(_ context.Context, ownerID string, filter brain.ScopeFilter) (brain.ScopeResolution, error) {
@@ -176,6 +212,8 @@ func newBrainTestMux(h *brainHandler) http.Handler {
 	mux.Handle("GET /api/brain/topics", signIn.api(h.topics))
 	mux.Handle("GET /api/brain/tags", signIn.api(h.tags))
 	mux.Handle("PUT /api/brain/topics/{id}/tags", signIn.api(h.setTopicTags))
+	mux.Handle("POST /api/brain/topics/{id}/retag", signIn.api(h.retagTopic))
+	mux.Handle("DELETE /api/brain/topics/{id}/tags/{tag}", signIn.api(h.rejectTopicTag))
 	mux.Handle("PUT /api/brain/pages/tags", signIn.api(h.setPageTags))
 	mux.Handle("POST /api/brain/scope/preview", signIn.api(h.previewScope))
 	mux.Handle("POST /api/brain/ask", signIn.api(h.ask))
@@ -687,5 +725,98 @@ func TestBrainTagsEndpointsAndScopeTagForwarding(t *testing.T) {
 	}
 	if !slices.Equal(svc.lastFilter.IncludeTags, []string{"rust"}) || !slices.Equal(svc.lastFilter.ExcludeTags, []string{"zig"}) {
 		t.Fatalf("search filter = %+v", svc.lastFilter)
+	}
+}
+
+func TestBrainRetagAndRejectTopicTag(t *testing.T) {
+	id1 := uuid.MustParse(tid(61))
+	svc := &fakeBrainService{
+		retagTags:  []string{"history", "napoleon"},
+		rejectTags: []string{"napoleon"},
+	}
+	mux := newBrainTestMux(&brainHandler{service: svc})
+
+	// Unauthenticated -> 401.
+	rec := do(mux, httptest.NewRequest(http.MethodPost, "/api/brain/topics/"+id1.String()+"/retag", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth retag status = %d, want 401", rec.Code)
+	}
+	rec = do(mux, httptest.NewRequest(http.MethodDelete, "/api/brain/topics/"+id1.String()+"/tags/history", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth reject status = %d, want 401", rec.Code)
+	}
+
+	// POST /api/brain/topics/{id}/retag -> 200.
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodPost, "/api/brain/topics/"+id1.String()+"/retag", nil)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retag status = %d: %s", rec.Code, rec.Body)
+	}
+	var retagResp struct {
+		TopicID uuid.UUID `json:"topic_id"`
+		Tags    []string  `json:"tags"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &retagResp); err != nil {
+		t.Fatal(err)
+	}
+	if retagResp.TopicID != id1 || !slices.Equal(retagResp.Tags, []string{"history", "napoleon"}) {
+		t.Fatalf("unexpected retag response: %+v", retagResp)
+	}
+	if svc.lastOwner != testUser.ID || svc.lastTopicID != id1 {
+		t.Fatalf("retag forwarded owner=%q topic=%v", svc.lastOwner, svc.lastTopicID)
+	}
+
+	// DELETE /api/brain/topics/{id}/tags/{tag} -> 200 with normalized rejected tag.
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodDelete, "/api/brain/topics/"+id1.String()+"/tags/History", nil)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reject tag status = %d: %s", rec.Code, rec.Body)
+	}
+	var rejectResp struct {
+		TopicID  uuid.UUID `json:"topic_id"`
+		Tags     []string  `json:"tags"`
+		Rejected string    `json:"rejected"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rejectResp); err != nil {
+		t.Fatal(err)
+	}
+	if rejectResp.TopicID != id1 || !slices.Equal(rejectResp.Tags, []string{"napoleon"}) || rejectResp.Rejected != "history" {
+		t.Fatalf("unexpected reject response: %+v", rejectResp)
+	}
+	if svc.lastReject != "history" {
+		t.Fatalf("reject forwarded tag = %q, want history", svc.lastReject)
+	}
+
+	// Bad topic UUID -> 404.
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodPost, "/api/brain/topics/not-a-uuid/retag", nil)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("bad id retag status = %d, want 404", rec.Code)
+	}
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodDelete, "/api/brain/topics/not-a-uuid/tags/history", nil)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("bad id reject status = %d, want 404", rec.Code)
+	}
+
+	// Empty/punctuation-only tag -> 400.
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodDelete, "/api/brain/topics/"+id1.String()+"/tags/---", nil)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty normalized tag status = %d, want 400", rec.Code)
+	}
+
+	// Unowned topic -> 404.
+	svc.retagErr = brain.ErrNotFound
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodPost, "/api/brain/topics/"+id1.String()+"/retag", nil)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unowned retag status = %d, want 404", rec.Code)
+	}
+	svc.rejectErr = brain.ErrNotFound
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodDelete, "/api/brain/topics/"+id1.String()+"/tags/history", nil)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unowned reject status = %d, want 404", rec.Code)
+	}
+
+	// Nil service -> 503.
+	nilMux := newBrainTestMux(&brainHandler{})
+	rec = do(nilMux, signedIn(httptest.NewRequest(http.MethodPost, "/api/brain/topics/"+id1.String()+"/retag", nil)))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil service retag status = %d, want 503", rec.Code)
 	}
 }
