@@ -224,6 +224,58 @@ func TestAtlasGraphEndpoint(t *testing.T) {
 	}
 }
 
+func TestAtlasGraphEndpointTagFiltering(t *testing.T) {
+	snap := sampleAtlasSnapshotForAPI()
+	snap.Topics[0].Tags = []string{"ai", "scaling"}
+	snap.Topics[1].Tags = []string{"bio"}
+	snap.Sources[2].Tags = []string{"favorite"}
+
+	h := &atlasInteropHandler{
+		logger: zap.NewNop().Sugar(),
+		atlas:  &fakeAtlasService{owner: testAtlasOwner, snap: snap},
+	}
+	mux := newAtlasInteropMux(h)
+
+	// Include #ai, exclude #bio -> bridge source removed and counted as overlap; only arxiv paper survives.
+	req := withAtlasUser(httptest.NewRequest(http.MethodGet, "/api/atlas/graph?include_tags=%23AI,scaling&exclude_tags=bio&match=any", nil), testAtlasOwner)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var g atlas.AtlasGraph
+	if err := json.Unmarshal(rec.Body.Bytes(), &g); err != nil {
+		t.Fatalf("decode graph: %v", err)
+	}
+	if !slices.Equal(g.Filter.IncludeTags, []string{"ai", "scaling"}) || !slices.Equal(g.Filter.ExcludeTags, []string{"bio"}) {
+		t.Fatalf("unexpected normalized tag filter: %+v", g.Filter)
+	}
+	if g.Stats.TotalTopics != 1 || g.Stats.TotalSources != 1 || g.Stats.ExcludedOverlapSources != 1 {
+		t.Fatalf("unexpected tag-filtered stats: %+v", g.Stats)
+	}
+
+	// Verify tags appear on topic and source nodes.
+	var foundTopic, foundSource bool
+	for _, n := range g.Nodes {
+		if n.Kind == atlas.NodeTopic && n.TopicID == testAtlasTopicA {
+			foundTopic = true
+			if !slices.Equal(n.Tags, []string{"ai", "scaling"}) {
+				t.Fatalf("topic node tags = %v, want [ai scaling]", n.Tags)
+			}
+		}
+		if n.Kind == atlas.NodeSource && n.URL == "https://arxiv.org/abs/2501.00001" {
+			foundSource = true
+			if !slices.Equal(n.Tags, []string{"ai", "scaling"}) {
+				t.Fatalf("source node tags = %v, want [ai scaling]", n.Tags)
+			}
+		}
+	}
+	if !foundTopic || !foundSource {
+		t.Fatalf("expected both topic and source nodes: topic=%v source=%v", foundTopic, foundSource)
+	}
+}
+
 func TestExportObsidianEndpoint(t *testing.T) {
 	fixedNow := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	h := &atlasInteropHandler{

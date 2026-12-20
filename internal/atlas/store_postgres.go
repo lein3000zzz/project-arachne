@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"web-crawler/internal/brain"
 	"web-crawler/internal/copies"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -72,6 +73,12 @@ func (s *PostgresStore) Snapshot(ctx context.Context, ownerID string) (AtlasSnap
 	}
 	sources = append(sources, workSources...)
 
+	pageTags, err := s.loadPageTagsOptional(ctx, ownerID)
+	if err != nil {
+		return AtlasSnapshot{}, err
+	}
+	attachSourceTags(sources, topics, pageTags)
+
 	citations, err := s.loadWorkLinks(ctx, topicIDs)
 	if err != nil {
 		return AtlasSnapshot{}, err
@@ -128,6 +135,39 @@ func (s *PostgresStore) Snapshot(ctx context.Context, ownerID string) (AtlasSnap
 }
 
 func (s *PostgresStore) loadTopics(ctx context.Context, ownerID string) ([]TopicRecord, error) {
+	cols, _, err := s.tableColumns(ctx, "labs")
+	if err != nil {
+		return nil, err
+	}
+
+	if cols["tags"] {
+		rows, err := s.pool.Query(ctx, `
+			SELECT id::text, name, topic, updated_at, coalesce(tags, '{}')
+			FROM labs
+			WHERE owner_id = $1::uuid
+			ORDER BY lower(name), id`, ownerID)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+
+		var out []TopicRecord
+		for rows.Next() {
+			var (
+				t       TopicRecord
+				rawTags []string
+			)
+			if err := rows.Scan(&t.ID, &t.Name, &t.Intent, &t.UpdatedAt, &rawTags); err != nil {
+				return nil, err
+			}
+			t.Slug = Slug(t.Name)
+			t.Tags = brain.NormalizeTags(rawTags)
+			out = append(out, t)
+		}
+
+		return out, rows.Err()
+	}
+
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, name, topic, updated_at
 		FROM labs
@@ -149,6 +189,67 @@ func (s *PostgresStore) loadTopics(ctx context.Context, ownerID string) ([]Topic
 	}
 
 	return out, rows.Err()
+}
+
+func (s *PostgresStore) loadPageTagsOptional(ctx context.Context, ownerID string) (map[string][]string, error) {
+	var reg *string
+	if err := s.pool.QueryRow(ctx, `SELECT to_regclass('public.page_tags')::text`).Scan(&reg); err != nil {
+		return nil, err
+	}
+	if reg == nil || *reg == "" {
+		return nil, nil
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT page_url, tag
+		FROM page_tags
+		WHERE owner_id = $1::uuid
+		ORDER BY page_url, tag`, ownerID)
+	if isInvalidUUID(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string][]string)
+	for rows.Next() {
+		var pageURL, tag string
+		if err := rows.Scan(&pageURL, &tag); err != nil {
+			return nil, err
+		}
+		if norm := brain.NormalizeTag(tag); norm != "" {
+			out[pageURL] = append(out[pageURL], norm)
+		}
+	}
+
+	return out, rows.Err()
+}
+
+func attachSourceTags(sources []SourceRecord, topics []TopicRecord, pageTags map[string][]string) {
+	topicTags := make(map[string][]string, len(topics))
+	for _, t := range topics {
+		if len(t.Tags) > 0 {
+			topicTags[t.ID] = t.Tags
+		}
+	}
+
+	for i := range sources {
+		var combined []string
+		if len(sources[i].Tags) > 0 {
+			combined = append(combined, sources[i].Tags...)
+		}
+		if pt := pageTags[sources[i].URL]; len(pt) > 0 {
+			combined = append(combined, pt...)
+		}
+		for _, tid := range sources[i].TopicIDs {
+			if tt := topicTags[tid]; len(tt) > 0 {
+				combined = append(combined, tt...)
+			}
+		}
+		sources[i].Tags = brain.NormalizeTags(combined)
+	}
 }
 
 func (s *PostgresStore) loadSubtopics(ctx context.Context, topicIDs []string) ([]SubtopicRecord, error) {

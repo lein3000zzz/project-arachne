@@ -236,3 +236,127 @@ func TestResolveScopeDeterministicSortingAndNilInputs(t *testing.T) {
 		t.Fatalf("empty resolution PageURLs = %#v, want non-nil empty slice", empty.PageURLs)
 	}
 }
+
+func TestNormalizeTagAndNormalizeTags(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"###", ""},
+		{"---///---", ""},
+		{"#Rust", "rust"},
+		{"  ##Rust   Lang  ", "rust-lang"},
+		{"AI/Safety--2026/", "ai/safety-2026"},
+		{"/nested/tag_v2-", "nested/tag_v2"},
+		{"a@b!c$d", "abcd"},
+		{"Привет Мир", "привет-мир"},
+		{"日本語 タグ", "日本語-タグ"},
+		{strings.Repeat("a", 50), strings.Repeat("a", 40)},
+		{strings.Repeat("a", 39) + "-b", strings.Repeat("a", 39)},
+	}
+
+	for _, tc := range cases {
+		if got := NormalizeTag(tc.in); got != tc.want {
+			t.Errorf("NormalizeTag(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	norm := NormalizeTags([]string{"#Zig", "  rust ", "###", "#RUST", "ai/safety", "go_lang"})
+	want := []string{"ai/safety", "go_lang", "rust", "zig"}
+	if !slices.Equal(norm, want) {
+		t.Fatalf("NormalizeTags = %v, want %v", norm, want)
+	}
+
+	// Cap at 30 tags in sorted order.
+	many := make([]string, 40)
+	for i := range many {
+		many[i] = string(rune('a'+(i%26))) + "-" + string(rune('0'+(i/10))) + string(rune('0'+(i%10)))
+	}
+	capped := NormalizeTags(many)
+	if len(capped) != maxTagsPerItem {
+		t.Fatalf("capped len = %d, want %d", len(capped), maxTagsPerItem)
+	}
+	if !slices.IsSorted(capped) {
+		t.Fatalf("capped tags not sorted: %v", capped)
+	}
+}
+
+func TestResolveScopeWithTagsAlgebra(t *testing.T) {
+	t1, t2 := testUUID(1), testUUID(2)
+	topicToPages := map[uuid.UUID][]string{
+		t1: {"https://p1.example", "https://p2.example", "https://p3.example"},
+		t2: {"https://p2.example", "https://p4.example"},
+	}
+	topicTags := map[uuid.UUID][]string{
+		t1: {"#Rust"},
+		t2: {"zig"},
+	}
+	pageTags := map[string][]string{
+		"https://p1.example": {"async"},
+		"https://p3.example": {"zig"},
+		"https://p4.example": {"rust", "async"},
+	}
+	tagToPages := BuildTagToPages(topicTags, topicToPages, pageTags)
+	claims := map[string]int{
+		"https://p1.example": 3,
+		"https://p2.example": 5,
+		"https://p3.example": 7,
+		"https://p4.example": 11,
+	}
+
+	// Include #rust, exclude #zig -> p2 (inherited zig from t2), p3 (direct zig), p4 (inherited zig from t2) all removed!
+	res := ResolveScopeWithTags(ScopeFilter{
+		IncludeTags: []string{"#Rust"},
+		ExcludeTags: []string{"#zig"},
+		Match:       MatchAny,
+	}, []uuid.UUID{t1, t2}, topicToPages, tagToPages, claims)
+
+	if !res.Scoped || res.IncludeCount != 1 || res.ExcludeCount != 1 {
+		t.Fatalf("unexpected header: %+v", res)
+	}
+	if !slices.Equal(res.PageURLs, []string{"https://p1.example"}) {
+		t.Fatalf("PageURLs = %v, want [https://p1.example]", res.PageURLs)
+	}
+	if res.ExcludedOverlapPages != 3 || res.MatchingClaims != 3 {
+		t.Fatalf("overlap=%d claims=%d, want 3 and 3", res.ExcludedOverlapPages, res.MatchingClaims)
+	}
+	wantSummary := "#rust, -#zig (3 overlapping removed) · 1 source, 3 claims"
+	if res.Summary != wantSummary {
+		t.Fatalf("Summary = %q, want %q", res.Summary, wantSummary)
+	}
+
+	// MatchAll across topic + tag: Include topic t1 AND #async -> only p1.
+	inter := ResolveScopeWithTags(ScopeFilter{
+		Include:     []uuid.UUID{t1},
+		IncludeTags: []string{"async"},
+		Match:       MatchAll,
+	}, []uuid.UUID{t1, t2}, topicToPages, tagToPages, claims)
+	if !slices.Equal(inter.PageURLs, []string{"https://p1.example"}) {
+		t.Fatalf("intersection PageURLs = %v, want [https://p1.example]", inter.PageURLs)
+	}
+	if !strings.Contains(inter.Summary, "1 topic, #async (all)") {
+		t.Fatalf("intersection Summary = %q", inter.Summary)
+	}
+
+	// ExcludeTags only: removes all #zig pages (p2, p3, p4) from all user pages.
+	excOnly := ResolveScopeWithTags(ScopeFilter{
+		ExcludeTags: []string{"zig"},
+	}, []uuid.UUID{t1, t2}, topicToPages, tagToPages, claims)
+	if !excOnly.Scoped || !slices.Equal(excOnly.PageURLs, []string{"https://p1.example"}) || excOnly.ExcludedOverlapPages != 3 {
+		t.Fatalf("exclude-only res = %+v", excOnly)
+	}
+	if !strings.Contains(excOnly.Summary, "All knowledge, -#zig (3 overlapping removed)") {
+		t.Fatalf("exclude-only Summary = %q", excOnly.Summary)
+	}
+
+	// Same tag in IncludeTags and ExcludeTags -> Exclude always wins.
+	cancel := ResolveScopeWithTags(ScopeFilter{
+		IncludeTags: []string{"async"},
+		ExcludeTags: []string{"async"},
+	}, []uuid.UUID{t1, t2}, topicToPages, tagToPages, claims)
+	if len(cancel.PageURLs) != 0 || cancel.ExcludedOverlapPages != 2 {
+		t.Fatalf("same-tag cancel res = %+v", cancel)
+	}
+}

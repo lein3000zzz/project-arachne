@@ -1,6 +1,7 @@
 package brain
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ type TopicSummary struct {
 	Description    string    `json:"description"`
 	IntentPreset   string    `json:"intent_preset"`
 	CustomIntent   string    `json:"custom_intent,omitempty"`
+	Tags           []string  `json:"tags,omitempty"`
 	PageCount      int       `json:"page_count"`
 	ClaimCount     int       `json:"claim_count"`
 	ContestedCount int       `json:"contested_count"`
@@ -35,11 +37,15 @@ type TopicSummary struct {
 	UpdatedAt      time.Time `json:"updated_at"`
 }
 
-// Store persists and reads topic memberships and claim statistics.
+// Store persists and reads topic memberships, user tags, and claim statistics.
 type Store interface {
 	ListTopics(ctx context.Context, ownerID string) ([]TopicSummary, error)
 	UserTopicIDs(ctx context.Context, ownerID string) ([]uuid.UUID, error)
 	TopicPageURLs(ctx context.Context, topicIDs []uuid.UUID) (map[uuid.UUID][]string, error)
+	TopicTags(ctx context.Context, ownerID string) (map[uuid.UUID][]string, error)
+	PageTags(ctx context.Context, ownerID string) (map[string][]string, error)
+	SetTopicTags(ctx context.Context, ownerID string, topicID uuid.UUID, tags []string) error
+	SetPageTags(ctx context.Context, ownerID string, pageURL string, tags []string) error
 	PageClaimCounts(ctx context.Context, pageURLs []string) (map[string]int, error)
 	TagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL, assignedBy string) error
 	UntagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL string) error
@@ -118,8 +124,12 @@ func (s *Service) Resolve(ctx context.Context, ownerID string, filter ScopeFilte
 		}
 	}
 
+	incTags := NormalizeTags(filter.IncludeTags)
+	excTags := NormalizeTags(filter.ExcludeTags)
+	hasTagFilter := len(incTags) > 0 || len(excTags) > 0
+
 	var needed []uuid.UUID
-	if len(filter.Include) == 0 {
+	if len(filter.Include) == 0 || hasTagFilter {
 		needed = ownedIDs
 	} else {
 		needed = dedupeUUIDs(append(slices.Clone(filter.Include), filter.Exclude...))
@@ -133,8 +143,28 @@ func (s *Service) Resolve(ctx context.Context, ownerID string, filter ScopeFilte
 		}
 	}
 
+	var tagToPages map[string][]string
+	if hasTagFilter {
+		topicTags, err := s.store.TopicTags(ctx, ownerID)
+		if err != nil {
+			return ScopeResolution{}, err
+		}
+		pageTags, err := s.store.PageTags(ctx, ownerID)
+		if err != nil {
+			return ScopeResolution{}, err
+		}
+		tagToPages = BuildTagToPages(topicTags, topicToPages, pageTags)
+	}
+
 	urlSet := make(map[string]struct{})
 	for _, urls := range topicToPages {
+		for _, u := range urls {
+			if u != "" {
+				urlSet[u] = struct{}{}
+			}
+		}
+	}
+	for _, urls := range tagToPages {
 		for _, u := range urls {
 			if u != "" {
 				urlSet[u] = struct{}{}
@@ -156,7 +186,136 @@ func (s *Service) Resolve(ctx context.Context, ownerID string, filter ScopeFilte
 		}
 	}
 
-	return ResolveScope(filter, ownedIDs, topicToPages, claimCounts), nil
+	return ResolveScopeWithTags(filter, ownedIDs, topicToPages, tagToPages, claimCounts), nil
+}
+
+func (s *Service) ListTags(ctx context.Context, ownerID string) ([]TagSummary, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+
+	topicTags, err := s.store.TopicTags(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+
+	pageTags, err := s.store.PageTags(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+
+	taggedTopicIDs := make([]uuid.UUID, 0, len(topicTags))
+	for id, raw := range topicTags {
+		if len(NormalizeTags(raw)) > 0 {
+			taggedTopicIDs = append(taggedTopicIDs, id)
+		}
+	}
+
+	var topicToPages map[uuid.UUID][]string
+	if len(taggedTopicIDs) > 0 {
+		topicToPages, err = s.store.TopicPageURLs(ctx, taggedTopicIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	topicSets := make(map[string]map[uuid.UUID]struct{})
+	pageSets := make(map[string]map[string]struct{})
+	ensureTag := func(tag string) {
+		if _, ok := topicSets[tag]; !ok {
+			topicSets[tag] = make(map[uuid.UUID]struct{})
+		}
+		if _, ok := pageSets[tag]; !ok {
+			pageSets[tag] = make(map[string]struct{})
+		}
+	}
+
+	for topicID, raw := range topicTags {
+		pages := topicToPages[topicID]
+		for _, tag := range NormalizeTags(raw) {
+			ensureTag(tag)
+			topicSets[tag][topicID] = struct{}{}
+			for _, u := range pages {
+				if u != "" {
+					pageSets[tag][u] = struct{}{}
+				}
+			}
+		}
+	}
+
+	for pageURL, raw := range pageTags {
+		pageURL = strings.TrimSpace(pageURL)
+		if pageURL == "" {
+			continue
+		}
+		for _, tag := range NormalizeTags(raw) {
+			ensureTag(tag)
+			pageSets[tag][pageURL] = struct{}{}
+		}
+	}
+
+	out := make([]TagSummary, 0, len(topicSets))
+	for tag := range topicSets {
+		out = append(out, TagSummary{
+			Tag:        tag,
+			TopicCount: len(topicSets[tag]),
+			PageCount:  len(pageSets[tag]),
+		})
+	}
+
+	slices.SortFunc(out, func(a, b TagSummary) int {
+		return cmp.Or(
+			cmp.Compare(b.PageCount, a.PageCount),
+			cmp.Compare(b.TopicCount, a.TopicCount),
+			cmp.Compare(a.Tag, b.Tag),
+		)
+	})
+
+	return out, nil
+}
+
+func (s *Service) SetTopicTags(ctx context.Context, ownerID string, topicID uuid.UUID, tags []string) ([]string, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if topicID == uuid.Nil {
+		return nil, fmt.Errorf("%w: topic_id is required", ErrInvalid)
+	}
+
+	norm := NormalizeTags(tags)
+	if norm == nil {
+		norm = []string{}
+	}
+
+	if err := s.store.SetTopicTags(ctx, ownerID, topicID, norm); err != nil {
+		return nil, err
+	}
+
+	return norm, nil
+}
+
+func (s *Service) SetPageTags(ctx context.Context, ownerID string, pageURL string, tags []string) ([]string, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	pageURL = strings.TrimSpace(pageURL)
+	if ownerID == "" {
+		return nil, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if pageURL == "" {
+		return nil, fmt.Errorf("%w: page_url is required", ErrInvalid)
+	}
+
+	norm := NormalizeTags(tags)
+	if norm == nil {
+		norm = []string{}
+	}
+
+	if err := s.store.SetPageTags(ctx, ownerID, pageURL, norm); err != nil {
+		return nil, err
+	}
+
+	return norm, nil
 }
 
 func (s *Service) TagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL, assignedBy string) error {

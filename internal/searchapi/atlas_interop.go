@@ -13,6 +13,7 @@ import (
 	"time"
 	"web-crawler/internal/atlas"
 	"web-crawler/internal/auth"
+	"web-crawler/internal/brain"
 	"web-crawler/internal/interop"
 	"web-crawler/internal/labs"
 
@@ -58,7 +59,7 @@ func (h *atlasInteropHandler) clock() time.Time {
 	return time.Now().UTC()
 }
 
-// atlasGraph serves GET /api/atlas/graph?include=&exclude=&match=any|all.
+// atlasGraph serves GET /api/atlas/graph?include=&exclude=&include_tags=&exclude_tags=&match=any|all.
 func (h *atlasInteropHandler) atlasGraph(w http.ResponseWriter, r *http.Request) {
 	if h.atlas == nil {
 		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "atlas is not available on this server"})
@@ -78,9 +79,11 @@ func (h *atlasInteropHandler) atlasGraph(w http.ResponseWriter, r *http.Request)
 	}
 
 	filter, err := (atlas.AtlasFilter{
-		Include: include,
-		Exclude: exclude,
-		Match:   q.Get("match"),
+		Include:     include,
+		Exclude:     exclude,
+		IncludeTags: parseCommaTags(q.Get("include_tags")),
+		ExcludeTags: parseCommaTags(q.Get("exclude_tags")),
+		Match:       q.Get("match"),
 	}).Normalize()
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
@@ -416,4 +419,12 @@ func parseCommaUUIDs(raw, param string) ([]string, error) {
 		out = append(out, id)
 	}
 	return out, nil
+}
+
+func parseCommaTags(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	return brain.NormalizeTags(strings.Split(raw, ","))
 }

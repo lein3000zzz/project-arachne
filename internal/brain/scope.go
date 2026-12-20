@@ -15,13 +15,15 @@ const (
 	MatchAll = "all"
 )
 
-// ScopeFilter expresses tri-state topic selection: topics can be included
-// (combined by Match: "any" union or "all" intersection), excluded (always
-// overriding include on overlapping pages), or left unselected.
+// ScopeFilter expresses tri-state topic and tag selection: topics and tags can
+// be included (combined by Match: "any" union or "all" intersection), excluded
+// (always overriding include on overlapping pages), or left unselected.
 type ScopeFilter struct {
-	Include []uuid.UUID `json:"include,omitempty"`
-	Exclude []uuid.UUID `json:"exclude,omitempty"`
-	Match   string      `json:"match,omitempty"` // "any" (default, union) | "all" (intersection)
+	Include     []uuid.UUID `json:"include,omitempty"`
+	Exclude     []uuid.UUID `json:"exclude,omitempty"`
+	IncludeTags []string    `json:"include_tags,omitempty"`
+	ExcludeTags []string    `json:"exclude_tags,omitempty"`
+	Match       string      `json:"match,omitempty"` // "any" (default, union) | "all" (intersection)
 }
 
 // ScopeResolution is the deterministic result of evaluating a ScopeFilter
@@ -69,33 +71,63 @@ func ResolveScope(
 	topicToPages map[uuid.UUID][]string,
 	pageClaimCounts map[string]int,
 ) ScopeResolution {
-	inc := dedupeUUIDs(filter.Include)
-	exc := dedupeUUIDs(filter.Exclude)
+	return ResolveScopeWithTags(filter, allUserTopics, topicToPages, nil, pageClaimCounts)
+}
+
+// ResolveScopeWithTags evaluates tri-state topic and tag scope algebra
+// deterministically. Included topic sets and included tag sets are combined
+// via Match ("any" union or "all" intersection). Excluded topics and excluded
+// tags form exclusion set E; final pages are C \ E so exclusions always win.
+func ResolveScopeWithTags(
+	filter ScopeFilter,
+	allUserTopics []uuid.UUID,
+	topicToPages map[uuid.UUID][]string,
+	tagToPages map[string][]string,
+	pageClaimCounts map[string]int,
+) ScopeResolution {
+	incTopics := dedupeUUIDs(filter.Include)
+	excTopics := dedupeUUIDs(filter.Exclude)
+	incTags := NormalizeTags(filter.IncludeTags)
+	excTags := NormalizeTags(filter.ExcludeTags)
 	allTopics := dedupeUUIDs(allUserTopics)
 	match := NormalizeMatch(filter.Match)
-	scoped := len(inc) > 0 || len(exc) > 0
+
+	incCount := len(incTopics) + len(incTags)
+	excCount := len(excTopics) + len(excTags)
+	scoped := incCount > 0 || excCount > 0
+
+	incSets := make([][]string, 0, incCount)
+	for _, id := range incTopics {
+		incSets = append(incSets, topicToPages[id])
+	}
+	for _, tag := range incTags {
+		incSets = append(incSets, tagToPages[tag])
+	}
 
 	candidates := make(map[string]struct{})
 
 	switch {
-	case len(inc) == 0:
+	case len(incSets) == 0:
 		for _, id := range allTopics {
 			addTopicPages(candidates, topicToPages[id])
 		}
+		for _, pages := range tagToPages {
+			addTopicPages(candidates, pages)
+		}
 	case match == MatchAny:
-		for _, id := range inc {
-			addTopicPages(candidates, topicToPages[id])
+		for _, pages := range incSets {
+			addTopicPages(candidates, pages)
 		}
 	default:
-		// Intersection across all included topics.
-		addTopicPages(candidates, topicToPages[inc[0]])
-		for _, id := range inc[1:] {
+		// Intersection across all included topic and tag sets.
+		addTopicPages(candidates, incSets[0])
+		for _, pages := range incSets[1:] {
 			if len(candidates) == 0 {
 				break
 			}
 
-			next := make(map[string]struct{}, len(topicToPages[id]))
-			addTopicPages(next, topicToPages[id])
+			next := make(map[string]struct{}, len(pages))
+			addTopicPages(next, pages)
 
 			for u := range candidates {
 				if _, ok := next[u]; !ok {
@@ -106,8 +138,11 @@ func ResolveScope(
 	}
 
 	excluded := make(map[string]struct{})
-	for _, id := range exc {
+	for _, id := range excTopics {
 		addTopicPages(excluded, topicToPages[id])
+	}
+	for _, tag := range excTags {
+		addTopicPages(excluded, tagToPages[tag])
 	}
 
 	urls := make([]string, 0, len(candidates))
@@ -134,14 +169,14 @@ func ResolveScope(
 	res := ScopeResolution{
 		PageURLs:             urls,
 		Scoped:               scoped,
-		IncludeCount:         len(inc),
-		ExcludeCount:         len(exc),
+		IncludeCount:         incCount,
+		ExcludeCount:         excCount,
 		Match:                match,
 		MatchingPages:        len(urls),
 		ExcludedOverlapPages: overlap,
 		MatchingClaims:       claims,
 	}
-	res.Summary = formatScopeSummary(res)
+	res.Summary = formatScopeSummary(res, len(incTopics), len(excTopics), incTags, excTags)
 
 	return res
 }
@@ -178,7 +213,7 @@ func addTopicPages(dst map[string]struct{}, pages []string) {
 	}
 }
 
-func formatScopeSummary(res ScopeResolution) string {
+func formatScopeSummary(res ScopeResolution, incTopics, excTopics int, incTags, excTags []string) string {
 	if !res.Scoped {
 		return fmt.Sprintf("All knowledge (%d %s, %d %s)",
 			res.MatchingPages, plural(res.MatchingPages, "source", "sources"),
@@ -187,19 +222,58 @@ func formatScopeSummary(res ScopeResolution) string {
 
 	var b strings.Builder
 
-	switch {
-	case res.IncludeCount == 0:
-		b.WriteString("All topics")
-	case res.IncludeCount == 1:
-		b.WriteString("1 topic")
-	default:
-		fmt.Fprintf(&b, "%d topics (%s)", res.IncludeCount, res.Match)
-	}
+	if len(incTags) == 0 && len(excTags) == 0 {
+		switch {
+		case res.IncludeCount == 0:
+			b.WriteString("All topics")
+		case res.IncludeCount == 1:
+			b.WriteString("1 topic")
+		default:
+			fmt.Fprintf(&b, "%d topics (%s)", res.IncludeCount, res.Match)
+		}
 
-	if res.ExcludeCount > 0 {
-		fmt.Fprintf(&b, ", excluding %d", res.ExcludeCount)
-		if res.ExcludedOverlapPages > 0 {
-			fmt.Fprintf(&b, " (%d overlapping removed)", res.ExcludedOverlapPages)
+		if res.ExcludeCount > 0 {
+			fmt.Fprintf(&b, ", excluding %d", res.ExcludeCount)
+			if res.ExcludedOverlapPages > 0 {
+				fmt.Fprintf(&b, " (%d overlapping removed)", res.ExcludedOverlapPages)
+			}
+		}
+	} else {
+		pos := make([]string, 0, 1+len(incTags))
+		if incTopics == 1 {
+			pos = append(pos, "1 topic")
+		} else if incTopics > 1 {
+			pos = append(pos, fmt.Sprintf("%d topics", incTopics))
+		}
+		for _, tag := range incTags {
+			pos = append(pos, "#"+tag)
+		}
+
+		if len(pos) == 0 {
+			b.WriteString("All knowledge")
+		} else {
+			b.WriteString(strings.Join(pos, ", "))
+			if res.IncludeCount > 1 && res.Match == MatchAll {
+				b.WriteString(" (all)")
+			}
+		}
+
+		neg := make([]string, 0, 1+len(excTags))
+		if excTopics == 1 {
+			neg = append(neg, "excluding 1 topic")
+		} else if excTopics > 1 {
+			neg = append(neg, fmt.Sprintf("excluding %d topics", excTopics))
+		}
+		for _, tag := range excTags {
+			neg = append(neg, "-#"+tag)
+		}
+
+		if len(neg) > 0 {
+			b.WriteString(", ")
+			b.WriteString(strings.Join(neg, ", "))
+			if res.ExcludedOverlapPages > 0 {
+				fmt.Fprintf(&b, " (%d overlapping removed)", res.ExcludedOverlapPages)
+			}
 		}
 	}
 
