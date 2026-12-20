@@ -8,6 +8,7 @@ Arachne is a self-hosted research system built in Go. It is designed to make sma
 
 ## Capabilities
 
+- **Research Threads and Live Evidence Rail**: Run persistent multi-turn investigations scoped by user `#tags` (`/api/threads`) with automatic follow-up query contextualization, auto-routing across direct answers, multi-hop decomposition, or search-only retrieval, and a deterministic Live Evidence Rail aggregating deduplicated sources, source conflicts, and counter-evidence across turns. Weak or missing indexed coverage sets `needs_web_lookup` and suggests tags without ever auto-fetching from the web; users can explicitly trigger web fetch & tag (`POST /api/threads/{id}/fetch`), counter-evidence challenges (`POST /api/threads/{id}/challenge`), Raw RAG vs Harness turn comparison (`POST /api/threads/{id}/turns/{turn}/compare`), or promotion into a persistent Topic (`POST /api/threads/{id}/promote`).
 - **Unified Knowledge Brain and Tri-State Topic Algebra**: Query across all of your topics at once or narrow any ask or search with tri-state topic pills: include topics (`any` union or `all` intersection), exclude topics (exclusions always override inclusions on overlapping pages), or leave unselected. Preview resolved source counts, claim counts, and `excluded_overlap_pages` via `/api/brain/scope/preview`, ask in `answer`, `compare`, or `decompose` mode via `/api/brain/ask`, search via `/api/brain/search`, and tag or untag pages across multiple topics (`/api/brain/topics/{id}/pages`).
 - **Parallel Topic Agents, Living Encyclopedia, and Proactive Briefings**: Steer each topic with an intent preset (`default`, `frontier`, `survey`, `contrarian`, `practical`, or `custom`) via `PUT /api/topics/{id}/intent` and launch concurrent background Topic Agent missions (`POST /api/topics/{id}/agent`) for curation, research sweeps, adversarial counter-evidence, or briefing scans. Every topic maintains a versioned Living Encyclopedia entry (`GET /api/topics/{id}/entry`, `POST /api/topics/{id}/entry/refresh`) compiled deterministically (zero LLM calls) with optional LLM polish, featuring a frontier shelf, active conflicts, and `[[wikilinks]]` to overlapping sibling topics, alongside state-aware prompt suggestions (`GET /api/topics/{id}/suggestions`) and a deduplicated Agent Briefings inbox (`GET /api/briefings`, `POST /api/briefings/scan`).
 - **Global Atlas Visualizer and Obsidian / Zotero Interop**: Inspect your entire personal knowledge graph in `GET /api/atlas/graph` (powering interactive Force, Tree, and Timeline views with tri-state scope filtering), highlighting topic hubs, bridge sources, cross-topic contradictions, and the timeline frontier. Export your whole brain or a single topic as a clean Obsidian Vault `.zip` with YAML frontmatter and `[[wikilinks]]` (`GET /api/export/obsidian`), export bibliographies in CSL-JSON or BibTeX (`GET /api/export/zotero?format=csljson|bib`), and import Zotero CSL-JSON or BibTeX libraries directly into any topic (`POST /api/topics/{id}/import/zotero`).
@@ -21,14 +22,14 @@ Arachne is a self-hosted research system built in Go. It is designed to make sma
 - **Research Harness (Protocol, PRISMA, Audit Bundle, Corpus Health, Compare, Multi-Hop, and Claim Provenance)**: Define structured per-lab inclusion/exclusion protocols (`GET`/`PUT /api/labs/{id}/protocol`), track live PRISMA screening funnels (`GET /api/labs/{id}/prisma`), and export self-contained `.zip` reproducibility audit bundles (`GET /api/labs/{id}/audit-bundle`). Inspect Corpus Health & Information-Theoretic Entropy (domain/language Shannon entropy, Pielou evenness, effective domains $2^H$, Gini concentration, copy-inflation ratio, temporal recency, review audit) alongside load-bearing source fragility (`GET /api/labs/{id}/health`), trace any claim's full epistemic provenance chain and downstream impact (`GET /api/labs/{id}/provenance`), benchmark Raw RAG vs Arachne Harness side-by-side (`POST /api/labs/{id}/compare`), and decompose multi-hop questions into verified sub-hops (`POST /api/labs/{id}/decompose`).
 - **LLM usage tracking, prompt-prefix caching, and budget guardrails**: Prompts place static instructions and source blocks before variable tails to maximize prefix cache hits. Track global and per-lab call counts and prompt/completion/cached tokens via `/api/usage` and `/api/labs/{id}/usage`, set optional rolling limits in the `usage:` config block (`max_calls_per_hour`, `max_tokens_per_day`, `pause_background`), and pause or resume background LLM loops (`digest`, `relate`) live via `POST /api/usage/background` or MCP `usage_stats`.
 - **Persistent search and answer history**: Keep per-user search and answer history with saved snapshots and one-click re-runs.
-- **MCP server**: Expose 38 tools over a streamable HTTP endpoint at `/mcp` (authenticated with per-user API tokens) and a local stdio bridge (`cmd/arachne-mcp`).
+- **MCP server**: Expose 41 tools over a streamable HTTP endpoint at `/mcp` (authenticated with per-user API tokens) and a local stdio bridge (`cmd/arachne-mcp`).
 
 ## Architecture
 
 | Component | Role |
 | --- | --- |
-| Go 1.26 services (`cmd/`) | `web-crawler` (crawl, parse, index, fact digestion), `search` (web UI, HTTP API, `/mcp`, unified brain, topic agents, Living Encyclopedia, global Atlas, Obsidian/Zotero interop, answering, verification, labs, hypotheses, matrices, reports, watches), `arachne-lite` (single-process search + crawler with env/file secrets and in-memory queues), `rank` (PageRank and SiteRank), `reembed` (Milvus re-indexing), `user` (account and token CLI), `eval` (retrieval metrics), `arachne-mcp` (stdio MCP bridge) |
-| PostgreSQL 18 | Pages, link graph, PageRank/SiteRank, index queue, accounts, topics/labs, multi-topic page memberships, Living Encyclopedia entries, agent missions and briefings, Fact Ledger, hypotheses, evidence matrices, reports, history, watches |
+| Go 1.26 services (`cmd/`) | `web-crawler` (crawl, parse, index, fact digestion), `search` (web UI, HTTP API, `/mcp`, research threads, unified brain, topic agents, Living Encyclopedia, global Atlas, Obsidian/Zotero interop, answering, verification, labs, hypotheses, matrices, reports, watches), `arachne-lite` (single-process search + crawler with env/file secrets and in-memory queues), `rank` (PageRank and SiteRank), `reembed` (Milvus re-indexing), `user` (account and token CLI), `eval` (retrieval metrics), `arachne-mcp` (stdio MCP bridge) |
+| PostgreSQL 18 | Pages, link graph, PageRank/SiteRank, index queue, accounts, research threads and turns, topics/labs, multi-topic page memberships, Living Encyclopedia entries, agent missions and briefings, Fact Ledger, hypotheses, evidence matrices, reports, history, watches |
 | Milvus 2.6.24 | Standalone vector store (embedded etcd) for dense + BM25 hybrid chunk retrieval |
 | Redis | Page cache, `robots.txt` cache, document hashes, crawl run state |
 | Apache Kafka | Crawl run and task queues (`arachne.runs`, `arachne.tasks`) |
@@ -108,10 +109,11 @@ JAEGER_UI_PORT=16686
 
 ### MCP server and stdio bridge
 
-The server exposes 38 tools over streamable HTTP at `/mcp`, authenticated with a per-user bearer token from Settings (or `make token`):
+The server exposes 41 tools over streamable HTTP at `/mcp`, authenticated with a per-user bearer token from Settings (or `make token`):
 
 | Area | Tools |
 | --- | --- |
+| Research Threads | `list_threads`, `read_thread`, `thread_ask` |
 | Unified Brain & Global Atlas | `brain_ask`, `brain_scope_preview`, `atlas_graph` |
 | Topic Agents, Encyclopedia & Briefings | `topic_entry`, `topic_agent_dispatch`, `list_briefings` |
 | Search, answers, and history | `search`, `ask`, `save_answer`, `find_counter_evidence`, `list_history`, `read_history` |

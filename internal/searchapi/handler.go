@@ -87,6 +87,7 @@ type Services struct {
 	Brain           BrainService
 	TopicAgent      TopicAgentService
 	Atlas           AtlasService
+	Threads         ThreadsService
 }
 
 func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.Handler {
@@ -272,6 +273,25 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("GET /api/export/zotero", signIn.api(atlasAPI.exportZotero))
 	mux.Handle("POST /api/topics/{id}/import/zotero", signIn.api(atlasAPI.importZotero))
 
+	threadsAPI := &threadsHandler{
+		logger:         logger,
+		service:        services.Threads,
+		turns:          services.Turns,
+		requestTimeout: cfg.RequestTimeout,
+		answerTimeout:  cfg.AnswerTimeout,
+		webTimeout:     cfg.WebLookupTimeout,
+	}
+	mux.Handle("GET /api/threads", signIn.api(threadsAPI.list))
+	mux.Handle("POST /api/threads", signIn.api(threadsAPI.create))
+	mux.Handle("GET /api/threads/{id}", signIn.api(threadsAPI.get))
+	mux.Handle("DELETE /api/threads/{id}", signIn.api(threadsAPI.delete))
+	mux.Handle("PUT /api/threads/{id}/scope", signIn.api(threadsAPI.updateScope))
+	mux.Handle("POST /api/threads/{id}/turns", signIn.api(threadsAPI.ask))
+	mux.Handle("POST /api/threads/{id}/fetch", signIn.api(threadsAPI.fetch))
+	mux.Handle("POST /api/threads/{id}/challenge", signIn.api(threadsAPI.challenge))
+	mux.Handle("POST /api/threads/{id}/promote", signIn.api(threadsAPI.promote))
+	mux.Handle("POST /api/threads/{id}/turns/{turn}/compare", signIn.api(threadsAPI.compareTurn))
+
 	artifactsAPI := &artifactsHandler{logger: logger, service: services.Artifacts, recent: recent, draftTimeout: cfg.AnswerTimeout}
 	mux.Handle("POST /api/labs/{id}/artifacts/outline", signIn.api(artifactsAPI.draft))
 	mux.Handle("POST /api/labs/{id}/artifacts", signIn.api(artifactsAPI.build))
@@ -312,7 +332,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 		mux.Handle(mcpPath, newMCPHandler(signIn, &mcpTools{
 			logger: logger, cfg: cfg, searcher: searcher, answers: answers, labs: labsAPI, research: researchAPI, artifacts: artifactsAPI,
 			counter: counterAPI, hypotheses: hypothesesAPI, matrices: matricesAPI, protocol: protocolAPI, diagnostics: diagnosticsAPI, harness: harnessAPI,
-			brain: brainAPI, topicAgent: topicAgentAPI, atlas: atlasAPI,
+			brain: brainAPI, topicAgent: topicAgentAPI, atlas: atlasAPI, threads: threadsAPI,
 			history: services.History, facts: services.Facts, usage: services.Usage,
 		}))
 	}
