@@ -37,6 +37,7 @@ Use build_matrix and read_matrix to build and export quote-anchored evidence tab
 Use usage_stats to inspect server LLM call/token usage and budget limits (globally or per lab), or to pause/resume background LLM loops live.
 Use lab_protocol to read or update a lab's inclusion/exclusion protocol and inspect its PRISMA screening funnel, lab_health for corpus entropy and load-bearing source fragility, claim_provenance to trace a claim's epistemic chain, compare_answer to run Raw RAG vs Arachne Harness side-by-side, and decompose_question to split and verify multi-hop questions.
 Use brain_scope_preview and brain_ask to query across the unified knowledge brain with tri-state topic include/exclude algebra (exclude always wins on overlap), topic_entry to read or refresh a topic's Living Encyclopedia (with frontier shelf, conflicts, and [[wikilinks]]), topic_agent_dispatch to launch parallel topic agent missions or list recent missions, list_briefings to review or scan proactive agent briefings, and atlas_graph to inspect the whole-brain Atlas (topic hubs, bridge sources, cross-topic contradictions, timeline frontier).
+Use list_threads, read_thread, and thread_ask to conduct persistent multi-turn Research Threads with follow-up contextualization, auto-routing, and an aggregated Live Evidence Rail (sources, conflicts, counter-evidence); thread_ask never auto-fetches from the web and instead flags gaps with needs_web_lookup and suggested #tags.
 You steer, you never write what a lab knows: add sources by URL, ask, research, request reports. Long work (crawling sources, research, reports, matrices, topic agent missions) runs in the background: check on it with get_lab, read_map, read_report, read_matrix or topic_agent_dispatch.`
 
 // mcpTools are the same services as the pages, as tools for agents that sign
@@ -59,6 +60,7 @@ type mcpTools struct {
 	brain       *brainHandler
 	topicAgent  *topicAgentHandler
 	atlas       *atlasInteropHandler
+	threads     *threadsHandler
 	history     HistoryService
 	facts       FactService
 	usage       UsageService
@@ -262,6 +264,15 @@ func (t *mcpTools) register(s *mcp.Server) {
 	addTextTool(s, &mcp.Tool{Name: "atlas_graph", Annotations: readOnly("Inspect the global knowledge atlas"),
 		Description: "Inspect the whole-brain Atlas summary — topic hubs, topic bridges, bridge sources, cross-topic contradictions, and timeline frontier — with optional tri-state include/exclude/match filters."},
 		t.atlasGraph)
+	addTool(s, &mcp.Tool{Name: "list_threads", Annotations: readOnly("List research threads"),
+		Description: "List the user's Research Threads with ID, title, scope #tags, turn count, source count, promoted topic ID, and updated_at."},
+		t.listThreads)
+	addTextTool(s, &mcp.Tool{Name: "read_thread", Annotations: readOnly("Read a research thread"),
+		Description: "Read a Research Thread by ID: all turns, resolved follow-up queries, answers, gap/needs_web_lookup notes, and the aggregated Live Evidence Rail (sources, conflicts, counters)."},
+		t.readThread)
+	addTextTool(s, &mcp.Tool{Name: "thread_ask", Annotations: changes("Ask inside a research thread", false),
+		Description: "Ask a question or follow-up inside a Research Thread (creates a new thread when thread is omitted). Supports include_tags, exclude_tags, match (any|all), and search_only. Never auto-fetches from the web; reports needs_web_lookup and suggested #tags when indexed evidence is weak or missing."},
+		t.threadAsk)
 }
 
 // progressOf reports how a long call is going when the agent asked to hear.

@@ -37,6 +37,7 @@ import (
 	"web-crawler/internal/review"
 	"web-crawler/internal/runs"
 	"web-crawler/internal/searchapi"
+	"web-crawler/internal/threads"
 	"web-crawler/internal/topicagent"
 	"web-crawler/internal/turns"
 	"web-crawler/internal/uploads"
@@ -133,6 +134,7 @@ func main() {
 	var (
 		answerer      searchapi.Answerer
 		harnessAnswer searchapi.HarnessAnswerer
+		threadAnswer  threads.AnswerService
 		reportAnswers artifacts.Answers
 		reportChat    llm.Client
 		chat          llm.Client
@@ -225,7 +227,7 @@ func main() {
 			logger.Infow("Answers are checked claim by claim", "maxClaims", cfg.Verify.MaxClaims)
 		}
 
-		answerer, harnessAnswer, reportAnswers, reportChat = service, service, service, chat
+		answerer, harnessAnswer, threadAnswer, reportAnswers, reportChat = service, service, service, service, chat
 		logger.Infow("Answering enabled", "serverModel", serverModel.Model, "ownEndpoints", own != nil)
 	}
 
@@ -358,7 +360,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	services.Brain = brain.NewService(brain.NewPostgresStore(db))
+	brainService := brain.NewService(brain.NewPostgresStore(db))
+	services.Brain = brainService
 	services.Atlas = atlas.NewService(atlas.NewPostgresStore(db))
 
 	topicOpts := []topicagent.Option{topicagent.WithBaseContext(ctx)}
@@ -373,6 +376,28 @@ func main() {
 	}
 	topicAgentService := topicagent.NewService(topicagent.NewPostgresStore(db), topicOpts...)
 	services.TopicAgent = topicAgentService
+
+	var (
+		threadWebLookup threads.WebLookupService
+		threadCounter   threads.CounterService
+	)
+	if webLookupSvc != nil {
+		threadCounter = webLookupSvc
+		if cfg.WebLookup.Enabled && lookRuns != nil {
+			threadWebLookup = webLookupSvc
+		}
+	}
+	services.Threads = threads.NewService(threads.Deps{
+		Store:     threads.NewPostgresStore(db),
+		Brain:     brainService,
+		Answer:    threadAnswer,
+		Searcher:  retriever,
+		WebLookup: threadWebLookup,
+		Counter:   threadCounter,
+		Topics:    labService,
+		Intents:   topicAgentService,
+		Chat:      chat,
+	})
 
 	handler := searchapi.NewHandler(logger, services, searchapi.Config{
 		ServerModel:      serverModel,
