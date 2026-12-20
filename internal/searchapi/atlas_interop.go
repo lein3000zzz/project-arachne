@@ -17,6 +17,7 @@ import (
 	"web-crawler/internal/interop"
 	"web-crawler/internal/labs"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
 
@@ -38,11 +39,24 @@ type SourceImporter interface {
 	AddSources(ctx context.Context, ownerID, topicID string, sources []labs.SourceRequest) (labs.Detail, error)
 }
 
+// ZoteroFetcher pulls bibliographic items from the Zotero Web API v3.
+type ZoteroFetcher interface {
+	FetchItems(ctx context.Context, req interop.ZoteroSyncRequest) ([]interop.ZoteroItem, error)
+}
+
 type atlasInteropHandler struct {
 	logger   *zap.SugaredLogger
 	atlas    AtlasService
 	importer SourceImporter
+	zotero   ZoteroFetcher
 	now      func() time.Time
+}
+
+func (h *atlasInteropHandler) zoteroClient() ZoteroFetcher {
+	if h.zotero != nil {
+		return h.zotero
+	}
+	return &interop.ZoteroClient{}
 }
 
 func (h *atlasInteropHandler) log() *zap.SugaredLogger {
@@ -227,6 +241,197 @@ type zoteroImportResponse struct {
 	Items    []zoteroImportItemResult `json:"items"`
 }
 
+type zoteroSyncResponse struct {
+	Fetched  int                      `json:"fetched"`
+	Imported int                      `json:"imported"`
+	Skipped  int                      `json:"skipped"`
+	Items    []zoteroImportItemResult `json:"items"`
+}
+
+type topicBacklinksResponse struct {
+	TopicID   string                `json:"topic_id"`
+	Backlinks []atlas.TopicBacklink `json:"backlinks"`
+}
+
+// topicBacklinks serves GET /api/topics/{id}/backlinks.
+func (h *atlasInteropHandler) topicBacklinks(w http.ResponseWriter, r *http.Request) {
+	if h.atlas == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "atlas is not available on this server"})
+		return
+	}
+
+	topicID, ok := parseID(r.PathValue("id"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: labs.ErrNotFound.Error()})
+		return
+	}
+	topicUUID, err := uuid.Parse(topicID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: labs.ErrNotFound.Error()})
+		return
+	}
+
+	user, _ := auth.UserFrom(r.Context())
+
+	ctx, cancel := context.WithTimeout(r.Context(), atlasTimeout)
+	defer cancel()
+
+	graph, err := h.atlas.Graph(ctx, user.ID, atlas.AtlasFilter{})
+	if err != nil {
+		h.log().Errorw("Atlas backlinks query failed", "error", err)
+		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "failed to compute topic backlinks"})
+		return
+	}
+
+	found := false
+	for _, n := range graph.Nodes {
+		if n.Kind == atlas.NodeTopic && strings.EqualFold(n.TopicID, topicID) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: labs.ErrNotFound.Error()})
+		return
+	}
+
+	backlinks := atlas.BacklinksForTopic(graph, topicUUID)
+	if backlinks == nil {
+		backlinks = []atlas.TopicBacklink{}
+	}
+
+	writeJSON(w, http.StatusOK, topicBacklinksResponse{
+		TopicID:   topicID,
+		Backlinks: backlinks,
+	})
+}
+
+// sniffCapture serves POST /api/capture/sniff.
+func (h *atlasInteropHandler) sniffCapture(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxZoteroImportBytes))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, errorResponse{Error: "capture payload exceeds maximum allowed size"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
+		return
+	}
+
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "input is required"})
+		return
+	}
+
+	input := string(trimmed)
+	if trimmed[0] == '{' {
+		var req struct {
+			Input *string `json:"input"`
+			Text  *string `json:"text"`
+		}
+		if err := json.Unmarshal(trimmed, &req); err == nil && (req.Input != nil || req.Text != nil) {
+			if req.Input != nil {
+				input = *req.Input
+			} else {
+				input = *req.Text
+			}
+		}
+	}
+
+	if strings.TrimSpace(input) == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "input is required"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, interop.SniffCapture(input))
+}
+
+// syncZotero serves POST /api/topics/{id}/sync/zotero.
+func (h *atlasInteropHandler) syncZotero(w http.ResponseWriter, r *http.Request) {
+	if h.importer == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "zotero sync is not available on this server"})
+		return
+	}
+
+	topicID, ok := parseID(r.PathValue("id"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: labs.ErrNotFound.Error()})
+		return
+	}
+
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxZoteroImportBytes))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, errorResponse{Error: "sync request exceeds maximum allowed size"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
+		return
+	}
+
+	var syncReq interop.ZoteroSyncRequest
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &syncReq); err != nil {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "invalid JSON request body"})
+		return
+	}
+
+	if strings.TrimSpace(syncReq.UserID) == "" && strings.TrimSpace(syncReq.GroupID) == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "user_id or group_id is required"})
+		return
+	}
+	if strings.TrimSpace(syncReq.UserID) != "" && strings.TrimSpace(syncReq.GroupID) != "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "specify either user_id or group_id, not both"})
+		return
+	}
+
+	user, _ := auth.UserFrom(r.Context())
+
+	ctx, cancel := context.WithTimeout(r.Context(), atlasTimeout)
+	defer cancel()
+
+	// Verify topic ownership before calling the remote Zotero API.
+	detail, err := h.importer.Get(ctx, user.ID, topicID)
+	if err != nil {
+		status, msg := labFailure(h.log(), err)
+		writeJSON(w, status, errorResponse{Error: msg})
+		return
+	}
+
+	fetchedItems, err := h.zoteroClient().FetchItems(ctx, syncReq)
+	if err != nil {
+		switch {
+		case errors.Is(err, interop.ErrInvalidZoteroSync):
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
+		case errors.Is(err, interop.ErrZoteroNotFound):
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: err.Error()})
+		case errors.Is(err, interop.ErrZoteroRateLimit):
+			writeJSON(w, http.StatusTooManyRequests, errorResponse{Error: err.Error()})
+		case errors.Is(err, interop.ErrZoteroAuth):
+			writeJSON(w, http.StatusBadGateway, errorResponse{Error: err.Error()})
+		default:
+			h.log().Warnw("Zotero API sync failed", "topic_id", topicID, "error", err)
+			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "failed to fetch items from zotero"})
+		}
+		return
+	}
+
+	imported, skipped, results, status, msg := h.importZoteroItems(ctx, user.ID, topicID, detail, fetchedItems)
+	if status != 0 {
+		writeJSON(w, status, errorResponse{Error: msg})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, zoteroSyncResponse{
+		Fetched:  len(fetchedItems),
+		Imported: imported,
+		Skipped:  skipped,
+		Items:    results,
+	})
+}
+
 // importZotero serves POST /api/topics/{id}/import/zotero.
 func (h *atlasInteropHandler) importZotero(w http.ResponseWriter, r *http.Request) {
 	if h.importer == nil {
@@ -270,6 +475,27 @@ func (h *atlasInteropHandler) importZotero(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	imported, skipped, results, status, msg := h.importZoteroItems(ctx, user.ID, topicID, detail, parsedItems)
+	if status != 0 {
+		writeJSON(w, status, errorResponse{Error: msg})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, zoteroImportResponse{
+		Format:   format,
+		Parsed:   len(parsedItems),
+		Imported: imported,
+		Skipped:  skipped,
+		Items:    results,
+	})
+}
+
+func (h *atlasInteropHandler) importZoteroItems(
+	ctx context.Context,
+	ownerID, topicID string,
+	detail labs.Detail,
+	items []interop.ZoteroItem,
+) (int, int, []zoteroImportItemResult, int, string) {
 	existing := make(map[string]bool, len(detail.Sources))
 	for _, s := range detail.Sources {
 		if u := strings.TrimSpace(s.Source.URL); u != "" {
@@ -277,13 +503,10 @@ func (h *atlasInteropHandler) importZotero(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	resp := zoteroImportResponse{
-		Format: format,
-		Parsed: len(parsedItems),
-		Items:  make([]zoteroImportItemResult, 0, len(parsedItems)),
-	}
+	results := make([]zoteroImportItemResult, 0, len(items))
+	var imported, skipped int
 
-	for _, item := range parsedItems {
+	for _, item := range items {
 		resolvedURL := interop.ResolveItemURL(item)
 		entry := zoteroImportItemResult{
 			Title:   item.Title,
@@ -295,20 +518,20 @@ func (h *atlasInteropHandler) importZotero(w http.ResponseWriter, r *http.Reques
 		if resolvedURL == "" {
 			entry.Status = "skipped"
 			entry.Reason = "no_valid_url"
-			resp.Skipped++
-			resp.Items = append(resp.Items, entry)
+			skipped++
+			results = append(results, entry)
 			continue
 		}
 
 		if existing[resolvedURL] {
 			entry.Status = "skipped"
 			entry.Reason = "duplicate"
-			resp.Skipped++
-			resp.Items = append(resp.Items, entry)
+			skipped++
+			results = append(results, entry)
 			continue
 		}
 
-		_, err := h.importer.AddSources(ctx, user.ID, topicID, []labs.SourceRequest{
+		_, err := h.importer.AddSources(ctx, ownerID, topicID, []labs.SourceRequest{
 			{URL: resolvedURL, Scope: labs.ScopePage},
 		})
 		if err != nil {
@@ -317,29 +540,28 @@ func (h *atlasInteropHandler) importZotero(w http.ResponseWriter, r *http.Reques
 				existing[resolvedURL] = true
 				entry.Status = "skipped"
 				entry.Reason = "duplicate"
-				resp.Skipped++
-				resp.Items = append(resp.Items, entry)
+				skipped++
+				results = append(results, entry)
 				continue
 			case errors.Is(err, labs.ErrInvalid):
 				entry.Status = "skipped"
 				entry.Reason = "invalid_url"
-				resp.Skipped++
-				resp.Items = append(resp.Items, entry)
+				skipped++
+				results = append(results, entry)
 				continue
 			default:
 				status, msg := labFailure(h.log(), err)
-				writeJSON(w, status, errorResponse{Error: msg})
-				return
+				return 0, 0, nil, status, msg
 			}
 		}
 
 		existing[resolvedURL] = true
 		entry.Status = "imported"
-		resp.Imported++
-		resp.Items = append(resp.Items, entry)
+		imported++
+		results = append(results, entry)
 	}
 
-	writeJSON(w, http.StatusOK, resp)
+	return imported, skipped, results, 0, ""
 }
 
 func (h *atlasInteropHandler) loadFilteredExport(ctx context.Context, ownerID, topicID string) (atlas.AtlasSnapshot, atlas.AtlasGraph, int, string) {

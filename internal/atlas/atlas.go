@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"web-crawler/internal/brain"
 	"web-crawler/internal/copies"
+	"web-crawler/internal/pageparser"
 )
 
 const (
@@ -25,11 +26,12 @@ const (
 	NodeSource   = "source"
 	NodeClaim    = "claim"
 
-	EdgeBelongsTo   = "belongs_to"
-	EdgeCites       = "cites"
-	EdgeSupports    = "supports"
-	EdgeContradicts = "contradicts"
-	EdgeBridge      = "bridge"
+	EdgeBelongsTo      = "belongs_to"
+	EdgeCites          = "cites"
+	EdgeSupports       = "supports"
+	EdgeContradicts    = "contradicts"
+	EdgeBridge         = "bridge"
+	EdgeSemanticBridge = "semantic_bridge"
 
 	RelationSame       = "same"
 	RelationContradict = "contradict"
@@ -114,15 +116,18 @@ type AtlasNode struct {
 
 // AtlasEdge connects nodes across membership, citation, support, contradiction, and topic bridges.
 type AtlasEdge struct {
-	ID              string `json:"id"`
-	From            string `json:"from"`
-	To              string `json:"to"`
-	Kind            string `json:"kind"`
-	Weight          int    `json:"weight,omitempty"`
-	CrossTopic      bool   `json:"cross_topic,omitempty"`
-	SharedSources   int    `json:"shared_sources,omitempty"`
-	SharedCitations int    `json:"shared_citations,omitempty"`
-	SharedClaims    int    `json:"shared_claims,omitempty"`
+	ID              string   `json:"id"`
+	From            string   `json:"from"`
+	To              string   `json:"to"`
+	Kind            string   `json:"kind"`
+	Weight          int      `json:"weight,omitempty"`
+	CrossTopic      bool     `json:"cross_topic,omitempty"`
+	SharedSources   int      `json:"shared_sources,omitempty"`
+	SharedCitations int      `json:"shared_citations,omitempty"`
+	SharedClaims    int      `json:"shared_claims,omitempty"`
+	SharedTags      []string `json:"shared_tags,omitempty"`
+	SharedDomains   []string `json:"shared_domains,omitempty"`
+	SharedSubjects  []string `json:"shared_subjects,omitempty"`
 }
 
 // TimelineItem is a dated source/work projected onto a topic lane.
@@ -751,7 +756,8 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 			out.Stats.BridgeSources++
 		}
 
-		label := strings.TrimSpace(src.Title)
+		cleanTitle := pageparser.CleanTitle(src.Title, src.Abstract, src.URL)
+		label := cleanTitle
 		if label == "" {
 			label = src.URL
 		}
@@ -761,7 +767,7 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 			Kind:          NodeSource,
 			Label:         label,
 			URL:           src.URL,
-			Title:         src.Title,
+			Title:         cleanTitle,
 			Domain:        src.Domain,
 			DOI:           src.DOI,
 			Year:          src.Year,
@@ -913,6 +919,28 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 		out.Stats.CrossTopicEdges++
 	}
 
+	// Emit deterministic 0-LLM semantic bridges across active topics.
+	semCites := make([]semanticCite, len(validCites))
+	for i, c := range validCites {
+		semCites[i] = semanticCite{from: c.from, to: c.to}
+	}
+	semClaims := make([]semanticClaim, len(groups))
+	for i, cg := range groups {
+		semClaims[i] = semanticClaim{id: cg.id, subject: cg.subject, topicIDs: cg.topicIDs}
+	}
+	for _, se := range computeSemanticBridges(
+		activeTopicOrder,
+		activeTopics,
+		survivingSourceOrder,
+		survivingSources,
+		mergedSources,
+		semCites,
+		semClaims,
+	) {
+		out.Edges = append(out.Edges, se)
+		out.Stats.CrossTopicEdges++
+	}
+
 	// 9. Build deterministic timeline of dated sources with frontier flags.
 	maxYear := 0
 	for _, u := range survivingSourceOrder {
@@ -934,7 +962,7 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 				primaryName = t.Name
 			}
 		}
-		title := strings.TrimSpace(src.Title)
+		title := pageparser.CleanTitle(src.Title, src.Abstract, src.URL)
 		if title == "" {
 			title = src.URL
 		}

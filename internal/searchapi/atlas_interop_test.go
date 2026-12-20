@@ -139,9 +139,12 @@ func sampleAtlasSnapshotForAPI() atlas.AtlasSnapshot {
 func newAtlasInteropMux(h *atlasInteropHandler) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/atlas/graph", h.atlasGraph)
+	mux.HandleFunc("GET /api/topics/{id}/backlinks", h.topicBacklinks)
 	mux.HandleFunc("GET /api/export/obsidian", h.exportObsidian)
 	mux.HandleFunc("GET /api/export/zotero", h.exportZotero)
 	mux.HandleFunc("POST /api/topics/{id}/import/zotero", h.importZotero)
+	mux.HandleFunc("POST /api/topics/{id}/sync/zotero", h.syncZotero)
+	mux.HandleFunc("POST /api/capture/sniff", h.sniffCapture)
 	return mux
 }
 
@@ -538,5 +541,217 @@ func TestImportZoteroEndpoint(t *testing.T) {
 	rawErr, _ := io.ReadAll(rec.Body)
 	if !json.Valid(rawErr) {
 		t.Errorf("error response is not valid JSON: %s", rawErr)
+	}
+}
+
+func TestTopicBacklinksEndpoint(t *testing.T) {
+	snap := sampleAtlasSnapshotForAPI()
+	snap.Topics[0].Tags = []string{"frontier"}
+	snap.Topics[1].Tags = []string{"frontier"}
+
+	h := &atlasInteropHandler{
+		logger: zap.NewNop().Sugar(),
+		atlas:  &fakeAtlasService{owner: testAtlasOwner, snap: snap},
+	}
+	mux := newAtlasInteropMux(h)
+
+	req := withAtlasUser(httptest.NewRequest(http.MethodGet, "/api/topics/"+testAtlasTopicA+"/backlinks", nil), testAtlasOwner)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var resp topicBacklinksResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode backlinks: %v", err)
+	}
+	if resp.TopicID != testAtlasTopicA || len(resp.Backlinks) != 1 {
+		t.Fatalf("unexpected backlinks response: %+v", resp)
+	}
+	bl := resp.Backlinks[0]
+	if bl.TopicID != testAtlasTopicB || bl.TopicName != "Biology" || bl.SharedSources != 1 || !slices.Equal(bl.SharedTags, []string{"frontier"}) {
+		t.Errorf("unexpected backlink entry: %+v", bl)
+	}
+
+	// Unknown topic or another owner -> 404.
+	for _, tc := range []struct {
+		path  string
+		owner string
+	}{
+		{"/api/topics/" + testAtlasTopicX + "/backlinks", testAtlasOwner},
+		{"/api/topics/not-a-uuid/backlinks", testAtlasOwner},
+		{"/api/topics/" + testAtlasTopicA + "/backlinks", testOtherOwner},
+	} {
+		req = withAtlasUser(httptest.NewRequest(http.MethodGet, tc.path, nil), tc.owner)
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s (owner %s): status = %d, want 404", tc.path, tc.owner, rec.Code)
+		}
+	}
+
+	// Nil atlas service -> 503.
+	nilMux := newAtlasInteropMux(&atlasInteropHandler{})
+	req = withAtlasUser(httptest.NewRequest(http.MethodGet, "/api/topics/"+testAtlasTopicA+"/backlinks", nil), testAtlasOwner)
+	rec = httptest.NewRecorder()
+	nilMux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("nil atlas status = %d, want 503", rec.Code)
+	}
+}
+
+func TestSniffCaptureEndpoint(t *testing.T) {
+	mux := newAtlasInteropMux(&atlasInteropHandler{logger: zap.NewNop().Sugar()})
+
+	// 1. JSON {"input": "..."} with bare DOI.
+	req := withAtlasUser(httptest.NewRequest(http.MethodPost, "/api/capture/sniff", strings.NewReader(`{"input":"10.1145/3591296"}`)), testAtlasOwner)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("doi sniff status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var got interop.SniffResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode sniff: %v", err)
+	}
+	if got.Kind != interop.CaptureKindDOI || got.Normalized != "https://doi.org/10.1145/3591296" || got.ItemCount != 1 {
+		t.Errorf("unexpected doi sniff: %+v", got)
+	}
+
+	// 2. JSON {"input": "..."} with versioned arXiv ID.
+	req = withAtlasUser(httptest.NewRequest(http.MethodPost, "/api/capture/sniff", strings.NewReader(`{"input":"2506.18096v2"}`)), testAtlasOwner)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("arxiv sniff status = %d", rec.Code)
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if got.Kind != interop.CaptureKindArXiv || got.Normalized != "https://arxiv.org/abs/2506.18096" {
+		t.Errorf("unexpected arxiv sniff: %+v", got)
+	}
+
+	// 3. Raw plain text question.
+	req = withAtlasUser(httptest.NewRequest(http.MethodPost, "/api/capture/sniff", strings.NewReader("What causes tail latency in LSM trees?")), testAtlasOwner)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("question sniff status = %d", rec.Code)
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if got.Kind != interop.CaptureKindQuestion {
+		t.Errorf("unexpected question sniff: %+v", got)
+	}
+
+	// 4. Empty body -> 400.
+	req = withAtlasUser(httptest.NewRequest(http.MethodPost, "/api/capture/sniff", strings.NewReader(`{"input":"   "}`)), testAtlasOwner)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("empty input status = %d, want 400", rec.Code)
+	}
+}
+
+func TestSyncZoteroEndpoint(t *testing.T) {
+	zoteroCalls := 0
+	zoteroStatus := http.StatusOK
+	zoteroSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		zoteroCalls++
+		if zoteroStatus != http.StatusOK {
+			w.WriteHeader(zoteroStatus)
+			return
+		}
+		if r.URL.Path != "/users/777/collections/COLL1/items" {
+			t.Errorf("unexpected zotero path: %s", r.URL.Path)
+		}
+		if r.Header.Get("Zotero-API-Version") != "3" || r.Header.Get("Zotero-API-Key") != "zk-123" {
+			t.Errorf("unexpected zotero headers: ver=%q key=%q", r.Header.Get("Zotero-API-Version"), r.Header.Get("Zotero-API-Key"))
+		}
+		_, _ = w.Write([]byte(`{
+			"items": [
+				{"id": "1", "title": "New Paper", "DOI": "10.1145/3591296"},
+				{"id": "2", "title": "Already Imported", "URL": "https://example.org/already-present"},
+				{"id": "3", "title": "Offline Book"}
+			]
+		}`))
+	}))
+	defer zoteroSrv.Close()
+
+	importer := &fakeSourceImporter{
+		owner:    testAtlasOwner,
+		topicID:  testAtlasTopicA,
+		existing: []string{"https://example.org/already-present"},
+	}
+	h := &atlasInteropHandler{
+		logger:   zap.NewNop().Sugar(),
+		importer: importer,
+		zotero:   &interop.ZoteroClient{BaseURL: zoteroSrv.URL, HTTPClient: zoteroSrv.Client()},
+	}
+	mux := newAtlasInteropMux(h)
+
+	body := `{"user_id":"777","collection_key":"COLL1","api_key":"zk-123","limit":20}`
+
+	// 1. Unauthorized owner is rejected BEFORE calling Zotero API.
+	req := withAtlasUser(httptest.NewRequest(http.MethodPost, "/api/topics/"+testAtlasTopicA+"/sync/zotero", strings.NewReader(body)), testOtherOwner)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("other owner status = %d, want 404", rec.Code)
+	}
+	if zoteroCalls != 0 {
+		t.Fatalf("zotero API called %d times for unauthorized owner, want 0", zoteroCalls)
+	}
+
+	// 2. Authorized sync fetches 3, imports 1, skips 2 (duplicate + no_valid_url).
+	req = withAtlasUser(httptest.NewRequest(http.MethodPost, "/api/topics/"+testAtlasTopicA+"/sync/zotero", strings.NewReader(body)), testAtlasOwner)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sync status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var resp zoteroSyncResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode sync response: %v", err)
+	}
+	if resp.Fetched != 3 || resp.Imported != 1 || resp.Skipped != 2 || len(resp.Items) != 3 {
+		t.Fatalf("unexpected sync response: %+v", resp)
+	}
+	if len(importer.submitted) != 1 || importer.submitted[0].URL != "https://doi.org/10.1145/3591296" {
+		t.Errorf("unexpected submitted sources: %+v", importer.submitted)
+	}
+
+	// 3. Missing user_id/group_id -> 400.
+	req = withAtlasUser(httptest.NewRequest(http.MethodPost, "/api/topics/"+testAtlasTopicA+"/sync/zotero", strings.NewReader(`{}`)), testAtlasOwner)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("empty sync request status = %d, want 400", rec.Code)
+	}
+
+	// 4. Upstream 404 -> 404; upstream 403 -> 502.
+	zoteroStatus = http.StatusNotFound
+	req = withAtlasUser(httptest.NewRequest(http.MethodPost, "/api/topics/"+testAtlasTopicA+"/sync/zotero", strings.NewReader(body)), testAtlasOwner)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("upstream 404 status = %d, want 404", rec.Code)
+	}
+
+	zoteroStatus = http.StatusForbidden
+	req = withAtlasUser(httptest.NewRequest(http.MethodPost, "/api/topics/"+testAtlasTopicA+"/sync/zotero", strings.NewReader(body)), testAtlasOwner)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("upstream 403 status = %d, want 502", rec.Code)
+	}
+
+	// 5. Nil importer -> 503.
+	nilMux := newAtlasInteropMux(&atlasInteropHandler{})
+	req = withAtlasUser(httptest.NewRequest(http.MethodPost, "/api/topics/"+testAtlasTopicA+"/sync/zotero", strings.NewReader(body)), testAtlasOwner)
+	rec = httptest.NewRecorder()
+	nilMux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("nil importer status = %d, want 503", rec.Code)
 	}
 }

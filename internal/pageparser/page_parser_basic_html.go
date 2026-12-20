@@ -37,6 +37,85 @@ func (p *ParserBasic) ParseHTML(body []byte, base string) []string {
 	return links
 }
 
+// ExtractTitle extracts a cleaned page title from HTML or plain text,
+// falling back from <title> to <h1>, substantive body lines, and URL segments.
+func (p *ParserBasic) ExtractTitle(body []byte, base string) string {
+	doc, err := html.Parse(bytes.NewReader(body))
+	if err != nil {
+		return CleanTitle("", string(body), base)
+	}
+
+	rawTitle := firstElementText(doc, "title")
+	h1 := firstElementText(doc, "h1")
+	bodyText := visibleText(doc)
+	if h1 != "" {
+		bodyText = h1 + "\n" + bodyText
+	}
+
+	return CleanTitle(rawTitle, bodyText, base)
+}
+
+func firstElementText(node *html.Node, tag string) string {
+	if node == nil {
+		return ""
+	}
+	if node.Type == html.ElementNode && strings.EqualFold(node.Data, tag) {
+		var b strings.Builder
+		collectText(node, &b)
+		if s := collapseTitleSpace(b.String()); s != "" {
+			return s
+		}
+	}
+	for c := node.FirstChild; c != nil; c = c.NextSibling {
+		if found := firstElementText(c, tag); found != "" {
+			return found
+		}
+	}
+	return ""
+}
+
+func visibleText(node *html.Node) string {
+	var b strings.Builder
+	walkVisibleText(node, &b)
+	return b.String()
+}
+
+func walkVisibleText(node *html.Node, b *strings.Builder) {
+	if node == nil {
+		return
+	}
+	if node.Type == html.ElementNode {
+		switch strings.ToLower(node.Data) {
+		case "head", "script", "style", "noscript", "title", "nav", "footer":
+			return
+		}
+	}
+	if node.Type == html.TextNode {
+		if s := strings.TrimSpace(node.Data); s != "" {
+			b.WriteString(s)
+			b.WriteByte('\n')
+		}
+		return
+	}
+	for c := node.FirstChild; c != nil; c = c.NextSibling {
+		walkVisibleText(c, b)
+	}
+}
+
+func collectText(node *html.Node, b *strings.Builder) {
+	if node == nil {
+		return
+	}
+	if node.Type == html.TextNode {
+		b.WriteString(node.Data)
+		b.WriteByte(' ')
+		return
+	}
+	for c := node.FirstChild; c != nil; c = c.NextSibling {
+		collectText(c, b)
+	}
+}
+
 func (p *ParserBasic) normalizeURL(url string) string {
 	url = strings.TrimSpace(url)
 	url = strings.Trim(url, `"'`)
