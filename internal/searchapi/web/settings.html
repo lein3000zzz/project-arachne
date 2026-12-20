@@ -13,69 +13,60 @@
 })();
 </script>
 <link rel="stylesheet" href="/static/site.css">
+<link rel="stylesheet" href="/static/v2.css">
 </head>
-<body>
+<body class="v2-body">
 <a class="skip" href="#main">Skip to content</a>
 
-<div class="app-layout">
-  <aside class="sidebar" aria-label="Workspace">
-    <div class="sidebar-head">
-      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i></i></span>arachne</a>
-      <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation">✕</button>
-    </div>
-
-    <nav class="sidebar-nav" aria-label="Primary">
-      <a class="sb-link" href="/"><span class="sb-ico" aria-hidden="true">⌕</span>Look up</a>
-      <a class="sb-link" href="/?view=history"><span class="sb-ico" aria-hidden="true">◷</span>History</a>
-      <a class="sb-link" href="/?tab=labs"><span class="sb-ico" aria-hidden="true">◫</span>Labs</a>
-      <a class="sb-link" href="/settings" aria-current="page"><span class="sb-ico" aria-hidden="true">◇</span>Settings</a>
+<header class="v2-topbar">
+  <div class="v2-topbar-left">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i></i></span>
+      Arachne
+    </a>
+    <nav class="v2-nav" aria-label="Primary">
+      <a class="v2-nav-link" href="/">Home</a>
+      <a class="v2-nav-link" href="/atlas">Atlas</a>
+      <a class="v2-nav-link" href="/settings" aria-current="page">Settings</a>
     </nav>
+  </div>
 
-    <div class="sidebar-section">
-      <div class="sidebar-section-head">
-        <span class="sidebar-section-title">Your labs</span>
-        <a class="sidebar-new" href="/?tab=labs">+ new</a>
+  <div class="v2-topbar-right">
+    <details class="v2-dropdown" id="exportMenu">
+      <summary>↓ Export</summary>
+      <div class="v2-dropdown-menu" role="menu">
+        <a class="v2-dropdown-item" href="/api/export/obsidian" download="arachne-obsidian-vault.zip" role="menuitem">
+          <span>↓ Obsidian Vault</span><span class="v2-dropdown-ext">.zip</span>
+        </a>
+        <a class="v2-dropdown-item" href="/api/export/zotero?format=csljson" download="arachne-library.json" role="menuitem">
+          <span>↓ Zotero CSL-JSON</span><span class="v2-dropdown-ext">.json</span>
+        </a>
+        <a class="v2-dropdown-item" href="/api/export/zotero?format=bib" download="arachne-library.bib" role="menuitem">
+          <span>↓ Zotero BibTeX</span><span class="v2-dropdown-ext">.bib</span>
+        </a>
       </div>
-      <ul class="sidebar-labs" id="sidebarLabs"></ul>
+    </details>
+
+    <button type="button" class="v2-top-btn" id="theme" aria-live="polite">theme: system</button>
+
+    <div class="v2-user-chip">
+      <span class="who" id="who"></span>
+      <button type="button" class="v2-link-btn" id="logout">log out</button>
     </div>
+  </div>
+</header>
 
-    <div class="sidebar-section sidebar-recent">
-      <div class="sidebar-section-head">
-        <span class="sidebar-section-title">Recent</span>
-        <a class="sidebar-new" href="/?view=history">all</a>
-      </div>
-      <ul class="sidebar-recent-list" id="sidebarRecent"></ul>
-    </div>
+<main id="main" class="v2-shell v2-settings-shell">
+  <div class="v2-settings-head">
+    <h1>Settings.</h1>
+    <p class="lede">Configure your personal model endpoint, LLM usage guardrails, and MCP agent access tokens.</p>
+  </div>
 
-    <div class="sidebar-foot">
-      <div class="sidebar-user">
-        <span class="who" id="who"></span>
-        <button type="button" class="link" id="logout">log out</button>
-      </div>
-      <div class="sidebar-foot-actions">
-        <button type="button" class="link" id="theme" aria-live="polite">theme: system</button>
-        <a class="link" href="https://github.com/lein3000zzz/project-arachne" target="_blank" rel="noopener noreferrer">github</a>
-      </div>
-    </div>
-  </aside>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-
-  <div class="app-main">
-    <header class="mobile-bar">
-      <button type="button" class="menu-btn" id="menuBtn">☰ Menu</button>
-      <a class="brand" href="/">arachne</a>
-      <a class="link" href="/">look up</a>
-    </header>
-
-    <main id="main" class="page-shell">
-      <h1>Settings.</h1>
-      <p class="lede">Configure your personal model endpoint, LLM usage guardrails, and agent MCP access tokens.</p>
-
-      <section class="settings-card" id="model">
-        <h2>Chat model</h2>
-        <p class="lede" id="modelNow">&hellip;</p>
-        <p class="note">Bring your own: an OpenAI- or Anthropic-compatible endpoint answers your questions, checks claims,
-          plans and writes your reports, and gathers for your labs. Pages are still reviewed by the server's model.</p>
+  <section class="settings-card" id="model">
+    <h2>Chat model</h2>
+    <p class="lede" id="modelNow">&hellip;</p>
+    <p class="note">Bring your own: an OpenAI- or Anthropic-compatible endpoint answers your questions, checks claims,
+      synthesizes encyclopedia entries and reports, and drives your topic agents. Pages are still reviewed by the server's model.</p>
 
         <form id="modelForm" class="settings-form">
           <div class="control">
@@ -110,8 +101,8 @@
 
       <section class="settings-card" id="agents" hidden>
         <h2>Agents &amp; MCP tokens</h2>
-        <p class="lede" id="agentsLede">Let external agents search, ask, maintain labs, and build reports over MCP.</p>
-        <p class="note">An agent signs in with a token and acts as you: your labs, your model. Give each agent its own token
+        <p class="lede" id="agentsLede">Let external agents query your brain, curate topics, inspect provenance, and build reports over MCP (38 tools).</p>
+        <p class="note">An agent signs in with a token and acts as you: your topics, your model. Give each agent its own token
           so you can revoke one independently. A token is shown only once.</p>
 
         <form id="tokenForm" class="settings-form token-form">
@@ -175,22 +166,31 @@
         </table>
         <p class="note" id="usageNote" aria-live="polite"></p>
       </section>
-    </main>
+</main>
 
-    <footer class="footer">
-      <span>arachne</span>
-      <nav class="contact" aria-label="Links">
-        <a href="https://github.com/lein3000zzz/project-arachne">GitHub</a>
-        <a href="https://lein3000.dev">lein3000.dev</a>
-      </nav>
-    </footer>
-  </div>
-</div>
+<footer class="v2-footer">
+  <span>arachne</span>
+  <nav class="v2-footer-links" aria-label="Links">
+    <a href="https://github.com/lein3000zzz/project-arachne" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <a href="https://lein3000.dev" target="_blank" rel="noopener noreferrer">lein3000.dev</a>
+  </nav>
+</footer>
 
 <script src="/static/theme.js"></script>
 <script src="/static/common.js"></script>
 <script>
-initSidebar();
+api("/api/me").then((me) => {
+  if (me && me.username) $("who").textContent = me.username;
+}).catch(() => {});
+
+$("logout").addEventListener("click", async () => {
+  try { await fetch("/api/logout", { method: "POST" }); } finally { location.assign("/login"); }
+});
+
+document.addEventListener("click", (e) => {
+  const menu = $("exportMenu");
+  if (menu.open && !menu.contains(e.target)) menu.open = false;
+});
 
 const examples = {
   "openai-compatible": ["https://openrouter.ai/api/v1", "qwen/qwen3-30b-a3b-instruct-2507"],
@@ -350,7 +350,8 @@ $("tokenForm").addEventListener("submit", async (e) => {
     const url = location.origin + mcpPath;
     $("tokenValue").textContent = made.token;
     $("connect").hidden = !mcpPath;
-    $("connectHTTP").textContent = `claude mcp add --transport http arachne ${url} --header "Authorization: Bearer ${made.token}"`;
+    $("connectHTTP").textContent = JSON.stringify({ mcpServers: { arachne: {
+      url, headers: { Authorization: `Bearer ${made.token}` } } } }, null, 2);
     $("connectStdio").textContent = JSON.stringify({ mcpServers: { arachne: {
       command: "arachne-mcp", env: { ARACHNE_URL: location.origin, ARACHNE_TOKEN: made.token } } } }, null, 2);
     $("tokenNew").hidden = false;
@@ -376,7 +377,7 @@ $("tokenNew").addEventListener("click", async (e) => {
 loadTokens();
 
 let usagePaused = false;
-const scopeOrder = ["answer", "verify", "digest", "relate", "research", "artifact", "hypothesis", "matrix", "other"];
+const scopeOrder = ["answer", "verify", "digest", "relate", "research", "encyclopedia", "compare_baseline", "compare_harness", "decompose", "artifact", "hypothesis", "matrix", "other"];
 
 function fmtCount(n) {
   return Number(n || 0).toLocaleString();
@@ -398,8 +399,7 @@ function usageLimitBar(label, used, limit) {
       el("span", { class: "control-label" }, label),
       el("span", {}, capped ? `${fmtCount(used)} / ${fmtCount(limit)}` : `${fmtCount(used)} · unlimited`)),
     capped
-      ? el("span", { class: "meter-bar", role: "progressbar", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": String(limit), "aria-valuenow": String(used) },
-        el("span", { class: "meter-fill", style: `width: ${pct.toFixed(1)}%` }))
+      ? el("progress", { class: "v2-progress", "aria-label": label, max: String(limit), value: String(Math.min(limit, used)) })
       : null);
 }
 

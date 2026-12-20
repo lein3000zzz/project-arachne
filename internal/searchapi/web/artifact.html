@@ -13,65 +13,38 @@
 })();
 </script>
 <link rel="stylesheet" href="/static/site.css">
+<link rel="stylesheet" href="/static/v2.css">
 </head>
-<body>
+<body class="v2-body">
 <a class="skip" href="#main">Skip to content</a>
 
-<div class="app-layout">
-  <aside class="sidebar" aria-label="Workspace">
-    <div class="sidebar-head">
-      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i></i></span>arachne</a>
-      <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation">✕</button>
-    </div>
-
-    <nav class="sidebar-nav" aria-label="Primary">
-      <a class="sb-link" href="/"><span class="sb-ico" aria-hidden="true">⌕</span>Look up</a>
-      <a class="sb-link" href="/?view=history"><span class="sb-ico" aria-hidden="true">◷</span>History</a>
-      <a class="sb-link" href="/?tab=labs"><span class="sb-ico" aria-hidden="true">◫</span>Labs</a>
-      <a class="sb-link" href="/settings"><span class="sb-ico" aria-hidden="true">◇</span>Settings</a>
+<header class="v2-topbar">
+  <div class="v2-topbar-left">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i class="ac"></i><i></i><i></i></span>
+      Arachne
+    </a>
+    <nav class="v2-nav" aria-label="Primary">
+      <a class="v2-nav-link" href="/">Home</a>
+      <a class="v2-nav-link" href="/atlas">Atlas</a>
+      <a class="v2-nav-link" href="/settings">Settings</a>
     </nav>
+  </div>
 
-    <div class="sidebar-section">
-      <div class="sidebar-section-head">
-        <span class="sidebar-section-title">Your labs</span>
-        <a class="sidebar-new" href="/?tab=labs">+ new</a>
-      </div>
-      <ul class="sidebar-labs" id="sidebarLabs"></ul>
+  <div class="v2-topbar-right">
+    <button type="button" class="v2-top-btn" id="theme" aria-live="polite">theme: system</button>
+    <div class="v2-user-chip">
+      <span class="who" id="who"></span>
+      <button type="button" class="v2-link-btn" id="logout">log out</button>
     </div>
+  </div>
+</header>
 
-    <div class="sidebar-section sidebar-recent">
-      <div class="sidebar-section-head">
-        <span class="sidebar-section-title">Recent</span>
-        <a class="sidebar-new" href="/?view=history">all</a>
-      </div>
-      <ul class="sidebar-recent-list" id="sidebarRecent"></ul>
-    </div>
-
-    <div class="sidebar-foot">
-      <div class="sidebar-user">
-        <span class="who" id="who"></span>
-        <button type="button" class="link" id="logout">log out</button>
-      </div>
-      <div class="sidebar-foot-actions">
-        <button type="button" class="link" id="theme" aria-live="polite">theme: system</button>
-        <a class="link" href="https://github.com/lein3000zzz/project-arachne" target="_blank" rel="noopener noreferrer">github</a>
-      </div>
-    </div>
-  </aside>
-  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-
-  <div class="app-main">
-    <header class="mobile-bar">
-      <button type="button" class="menu-btn" id="menuBtn">☰ Menu</button>
-      <a class="brand" href="/">arachne</a>
-      <a class="link" id="mobileBack" href="/">lab</a>
-    </header>
-
-    <main id="main" class="page-shell wide docs with-toc">
+<main id="main" class="v2-shell-wide docs with-toc">
       <div class="docs-main">
         <article class="report">
           <div class="report-bar">
-            <a id="backToLab" class="crumb" href="/">&larr; Back to lab</a>
+            <a id="backToLab" class="crumb" href="/">&larr; Back to topic</a>
             <span class="eyebrow" id="kind">report</span>
           </div>
 
@@ -119,15 +92,13 @@
       </aside>
     </main>
 
-    <footer class="footer">
-      <span>arachne</span>
-      <nav class="contact" aria-label="Links">
-        <a href="https://github.com/lein3000zzz/project-arachne">GitHub</a>
-        <a href="https://lein3000.dev">lein3000.dev</a>
-      </nav>
-    </footer>
-  </div>
-</div>
+<footer class="v2-footer">
+  <span>arachne</span>
+  <nav class="v2-footer-links" aria-label="Links">
+    <a href="https://github.com/lein3000zzz/project-arachne" target="_blank" rel="noopener noreferrer">GitHub</a>
+    <a href="https://lein3000.dev" target="_blank" rel="noopener noreferrer">lein3000.dev</a>
+  </nav>
+</footer>
 
 <script src="/static/theme.js"></script>
 <script src="/static/common.js"></script>
@@ -142,9 +113,15 @@ let claims = {};
 let claimOrder = [];
 let drifted = new Map(), sources = [];
 
-initSidebar({ labID });
-$("backToLab").href = `/labs/${labID}#artifacts`;
-$("mobileBack").href = `/labs/${labID}#artifacts`;
+api("/api/me").then((me) => {
+  if (me && me.username) $("who").textContent = me.username;
+}).catch(() => {});
+
+$("logout").addEventListener("click", async () => {
+  try { await fetch("/api/logout", { method: "POST" }); } finally { location.assign("/login"); }
+});
+
+$("backToLab").href = `/topics/${labID}`;
 
 function render(data) {
   const { artifact: a, version: v, versions } = data;
