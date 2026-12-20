@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 	"web-crawler/internal/answer"
 	"web-crawler/internal/brain"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/retrieval"
 	"web-crawler/internal/weblookup"
 
@@ -73,6 +74,10 @@ func (s *Service) ask(ctx context.Context, ownerID string, threadID uuid.UUID, r
 	cleanQuestion, inlineInc, inlineExc := ParseInlineTags(rawQuestion)
 	if cleanQuestion == "" {
 		return Turn{}, fmt.Errorf("%w: question is required", ErrInvalid)
+	}
+
+	if driverID := strings.TrimSpace(req.DriverID); driverID != "" {
+		ctx = harness.WithDriverID(ctx, driverID)
 	}
 
 	thread, err := s.store.GetThread(ctx, ownerID, threadID)
@@ -346,6 +351,10 @@ func (s *Service) ask(ctx context.Context, ownerID string, threadID uuid.UUID, r
 				turn.SuggestedTags = answer.SuggestTagsForQuery(resolvedQuery)
 			}
 		}
+	}
+
+	if !req.SearchOnly {
+		s.stampTurn(ctx, &turn, req.DriverID)
 	}
 
 	turn.DurationMs = time.Since(started).Milliseconds()

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 	"web-crawler/internal/answer"
 	"web-crawler/internal/brain"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/retrieval"
@@ -82,8 +83,13 @@ type IntentSetter interface {
 	SetIntent(ctx context.Context, ownerID, labID, preset, custom string) (topicagent.Intent, error)
 }
 
-// ChatClient aliases llm.Client for follow-up coreference query rewriting.
+// ChatClient aliases llm.Client for follow-up coreference query rewriting and
+// second-opinion synthesis.
 type ChatClient = llm.Client
+
+// DriverInfoResolver reports which agent driver and model will answer a request
+// for ctx. *harness.DriverRouter implements this interface.
+type DriverInfoResolver = harness.DriverInfoResolver
 
 // Deps wires injectable dependencies into Service. Only Store is required;
 // optional capabilities report ErrUnavailable when invoked without wiring.
@@ -391,6 +397,8 @@ func (s *Service) FetchAndAnswer(ctx context.Context, ownerID string, threadID u
 		turn.Abstained = v.Abstain != nil && v.Abstain.Recommend
 	}
 
+	s.stampTurn(ctx, &turn, "")
+
 	if len(tags) == 0 {
 		tags = s.autoTagFetchedPages(ctx, ownerID, question, fetchedURLs, turn.Sources)
 		turn.SuggestedTags = tags
@@ -533,6 +541,155 @@ func (s *Service) CompareTurn(ctx context.Context, ownerID string, threadID, tur
 	}
 
 	return cmpRes, nil
+}
+
+// SecondOpinion runs an alternative agent driver strictly over an existing
+// turn's frozen sources and conflicts, appends the resulting verdict to the
+// turn's EpistemicStamp, and persists it.
+func (s *Service) SecondOpinion(ctx context.Context, ownerID, threadID, turnID, driverID string) (harness.SecondOpinion, error) {
+	if s.store == nil {
+		return harness.SecondOpinion{}, ErrUnavailable
+	}
+	if s.chat == nil {
+		return harness.SecondOpinion{}, fmt.Errorf("%w: chat client is not configured", ErrUnavailable)
+	}
+
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return harness.SecondOpinion{}, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+
+	threadUUID, err := uuid.Parse(strings.TrimSpace(threadID))
+	if err != nil || threadUUID == uuid.Nil {
+		return harness.SecondOpinion{}, ErrNotFound
+	}
+	turnUUID, err := uuid.Parse(strings.TrimSpace(turnID))
+	if err != nil || turnUUID == uuid.Nil {
+		return harness.SecondOpinion{}, ErrTurnNotFound
+	}
+
+	thread, err := s.store.GetThread(ctx, ownerID, threadUUID)
+	if err != nil {
+		return harness.SecondOpinion{}, err
+	}
+
+	turn, err := s.store.GetTurn(ctx, thread.ID, turnUUID)
+	if err != nil {
+		return harness.SecondOpinion{}, err
+	}
+
+	req := buildSecondOpinionRequest(turn, strings.TrimSpace(driverID))
+	callCtx := ctx
+	if req.DriverID != "" {
+		callCtx = harness.WithDriverID(callCtx, req.DriverID)
+	}
+
+	opinion, err := harness.RunSecondOpinion(callCtx, s.chat, req)
+	if err != nil {
+		return harness.SecondOpinion{}, err
+	}
+
+	var stamp TurnEpistemicStamp
+	if turn.EpistemicStamp != nil {
+		stamp = *turn.EpistemicStamp
+		stamp.SecondOpinions = append([]harness.SecondOpinion(nil), turn.EpistemicStamp.SecondOpinions...)
+	} else {
+		stamp = *computeTurnEpistemicStamp(turn, turn.Model, time.Now().UTC())
+	}
+	stamp.SecondOpinions = append(stamp.SecondOpinions, opinion)
+
+	if err := s.store.UpdateTurnEpistemicStamp(ctx, turn.ID, stamp); err != nil {
+		return harness.SecondOpinion{}, err
+	}
+
+	return opinion, nil
+}
+
+func (s *Service) resolveDriverInfo(ctx context.Context, requestedDriverID string) (driverID, driverName, model string) {
+	if resolver, ok := s.chat.(DriverInfoResolver); ok {
+		driverID, driverName, model = resolver.ResolveDriverInfo(ctx)
+	}
+	if driverID == "" {
+		driverID = strings.TrimSpace(requestedDriverID)
+	}
+	if model == "" && s.chat != nil {
+		model = llm.ModelOf(ctx, s.chat)
+	}
+	return driverID, driverName, model
+}
+
+func (s *Service) stampTurn(ctx context.Context, turn *Turn, requestedDriverID string) {
+	driverID, driverName, resolvedModel := s.resolveDriverInfo(ctx, requestedDriverID)
+	turn.DriverID = driverID
+	turn.DriverName = driverName
+	if turn.Model == "" && resolvedModel != "" {
+		turn.Model = resolvedModel
+	}
+	turn.EpistemicStamp = computeTurnEpistemicStamp(*turn, resolvedModel, time.Now().UTC())
+}
+
+func buildSecondOpinionRequest(turn Turn, driverID string) harness.SecondOpinionRequest {
+	sources := make([]harness.FrozenSource, 0, len(turn.Sources))
+	for i, src := range turn.Sources {
+		idx := src.N
+		if idx <= 0 {
+			idx = i + 1
+		}
+		snippet := strings.TrimSpace(src.Snippet)
+		if len(src.Excerpts) > 0 {
+			parts := make([]string, 0, len(src.Excerpts)+1)
+			if snippet != "" {
+				parts = append(parts, snippet)
+			}
+			for _, ex := range src.Excerpts {
+				if trimmed := strings.TrimSpace(ex); trimmed != "" && trimmed != snippet {
+					parts = append(parts, trimmed)
+				}
+			}
+			snippet = strings.Join(parts, "\n")
+		}
+		pub := ""
+		if src.Published != nil {
+			pub = src.Published.UTC().Format("2006-01-02")
+		}
+		sources = append(sources, harness.FrozenSource{
+			Index:       idx,
+			URL:         src.URL,
+			Title:       src.Title,
+			Domain:      sourceDomain(src.Host, src.URL),
+			Snippet:     snippet,
+			PublishedAt: pub,
+		})
+	}
+
+	rawConflicts := turn.Conflicts
+	if len(rawConflicts) == 0 && turn.Verification != nil {
+		rawConflicts = turn.Verification.Conflicts
+	}
+	conflicts := make([]harness.FrozenConflict, 0, len(rawConflicts))
+	for _, c := range rawConflicts {
+		about := strings.TrimSpace(c.About)
+		claimA := fmt.Sprintf("Source [%d]", c.A)
+		claimB := fmt.Sprintf("Source [%d]", c.B)
+		if about != "" {
+			claimA += ": " + about
+			claimB += ": " + about
+		}
+		conflicts = append(conflicts, harness.FrozenConflict{
+			ClaimA: claimA,
+			ClaimB: claimB,
+			QuoteA: c.QuoteA,
+			QuoteB: c.QuoteB,
+		})
+	}
+
+	return harness.SecondOpinionRequest{
+		Question:      turn.Question,
+		ResolvedQuery: turn.ResolvedQuery,
+		Sources:       sources,
+		Conflicts:     conflicts,
+		DriverID:      driverID,
+	}
 }
 
 // PromoteToTopic creates a persistent Topic (Lab) from a thread, sets its tags

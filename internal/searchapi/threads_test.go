@@ -10,6 +10,7 @@ import (
 	"testing"
 	"web-crawler/internal/answer"
 	"web-crawler/internal/auth"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/threads"
 	"web-crawler/internal/weblookup"
@@ -26,22 +27,27 @@ type fakeThreadsService struct {
 	turnOut    threads.Turn
 	fetchOut   threads.FetchResult
 	compareOut answer.CompareResult
+	opinionOut harness.SecondOpinion
 	promoteOut threads.PromoteResult
 	err        error
 
-	lastOwner    string
-	lastCtxUser  string
-	lastLimit    int
-	lastThreadID uuid.UUID
-	lastTurnID   uuid.UUID
-	lastCreate   threads.CreateRequest
-	lastAsk      threads.AskRequest
-	lastFetch    threads.FetchRequest
-	lastChall    threads.ChallengeRequest
-	lastPromote  threads.PromoteRequest
-	lastIncTags  []string
-	lastExcTags  []string
-	lastMatch    string
+	lastOwner       string
+	lastCtxUser     string
+	lastCtxDriverID string
+	lastDriverID    string
+	lastLimit       int
+	lastThreadID    uuid.UUID
+	lastTurnID      uuid.UUID
+	lastThreadStr   string
+	lastTurnStr     string
+	lastCreate      threads.CreateRequest
+	lastAsk         threads.AskRequest
+	lastFetch       threads.FetchRequest
+	lastChall       threads.ChallengeRequest
+	lastPromote     threads.PromoteRequest
+	lastIncTags     []string
+	lastExcTags     []string
+	lastMatch       string
 }
 
 func (f *fakeThreadsService) captureCtx(ctx context.Context, ownerID string) {
@@ -49,6 +55,7 @@ func (f *fakeThreadsService) captureCtx(ctx context.Context, ownerID string) {
 	if u, ok := auth.UserFrom(ctx); ok {
 		f.lastCtxUser = u.ID
 	}
+	f.lastCtxDriverID = harness.DriverIDFrom(ctx)
 }
 
 func (f *fakeThreadsService) List(ctx context.Context, ownerID string, limit int) ([]threads.Thread, error) {
@@ -136,6 +143,17 @@ func (f *fakeThreadsService) CompareTurn(ctx context.Context, ownerID string, th
 	return f.compareOut, nil
 }
 
+func (f *fakeThreadsService) SecondOpinion(ctx context.Context, ownerID, threadID, turnID, driverID string) (harness.SecondOpinion, error) {
+	f.captureCtx(ctx, ownerID)
+	f.lastThreadStr = threadID
+	f.lastTurnStr = turnID
+	f.lastDriverID = driverID
+	if f.err != nil {
+		return harness.SecondOpinion{}, f.err
+	}
+	return f.opinionOut, nil
+}
+
 func (f *fakeThreadsService) PromoteToTopic(ctx context.Context, ownerID string, threadID uuid.UUID, req threads.PromoteRequest) (threads.PromoteResult, error) {
 	f.captureCtx(ctx, ownerID)
 	f.lastThreadID = threadID
@@ -174,6 +192,8 @@ func newThreadsTestMux(h *threadsHandler) *http.ServeMux {
 	mux.HandleFunc("POST /api/threads/{id}/challenge", h.challenge)
 	mux.HandleFunc("POST /api/threads/{id}/promote", h.promote)
 	mux.HandleFunc("POST /api/threads/{id}/turns/{turn}/compare", h.compareTurn)
+	mux.HandleFunc("POST /api/threads/{id}/turns/{turn}/second-opinion", h.secondOpinion)
+	mux.HandleFunc("POST /api/threads/{id}/turns/stream", h.askStream)
 	return mux
 }
 
@@ -423,4 +443,118 @@ func TestThreadsHandlerAuthValidationAndErrors(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestThreadsHandlerDriverIDPassthroughAndSecondOpinion(t *testing.T) {
+	t.Parallel()
+
+	userID := uuid.NewString()
+	threadID := uuid.New()
+	turnID := uuid.New()
+	driverID := uuid.NewString()
+
+	streamSvc := &fakeStreamingThreadsService{
+		fakeThreadsService: fakeThreadsService{
+			turnOut: threads.Turn{
+				ID:         turnID,
+				ThreadID:   threadID,
+				Seq:        1,
+				Kind:       threads.KindAnswer,
+				Question:   "What is Raft?",
+				AnswerText: "Raft is consensus [1].",
+				DriverID:   driverID,
+				DriverName: "Alt Worker",
+			},
+			opinionOut: harness.SecondOpinion{
+				ID:               "op-123",
+				DriverID:         driverID,
+				DriverName:       "Alt Worker",
+				Model:            "alt-model",
+				AnswerText:       "Second opinion [1].",
+				CitedSources:     1,
+				GroundedRate:     1.0,
+				IndependentTexts: 1,
+				ConflictsFlagged: 0,
+			},
+		},
+		events: []threads.StreamEvent{
+			{Type: threads.EventTurn, Turn: &threads.Turn{ID: turnID, ThreadID: threadID, DriverID: driverID}},
+		},
+	}
+	turns := &fakeThreadTurns{}
+	h := &threadsHandler{logger: zap.NewNop().Sugar(), service: streamSvc, turns: turns}
+	mux := newThreadsTestMux(h)
+
+	// 1. POST /api/threads/{id}/turns passes driver_id in request and ctx
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, authedReq(http.MethodPost, "/api/threads/"+threadID.String()+"/turns",
+		`{"question":"What is Raft?","driver_id":"`+driverID+`"}`, userID))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("ask with driver_id: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if streamSvc.lastAsk.DriverID != driverID || streamSvc.lastCtxDriverID != driverID {
+		t.Errorf("ask driver passthrough: req=%q ctx=%q, want %q", streamSvc.lastAsk.DriverID, streamSvc.lastCtxDriverID, driverID)
+	}
+
+	// 2. POST /api/threads/{id}/turns/stream passes driver_id in request and ctx
+	streamRec := &flushCountingRecorder{ResponseRecorder: httptest.NewRecorder()}
+	mux.ServeHTTP(streamRec, authedReq(http.MethodPost, "/api/threads/"+threadID.String()+"/turns/stream",
+		`{"question":"Stream Raft?","driver_id":"`+driverID+`"}`, userID))
+	if streamRec.Code != http.StatusOK {
+		t.Fatalf("askStream with driver_id: status=%d body=%s", streamRec.Code, streamRec.Body.String())
+	}
+	if streamSvc.lastAsk.DriverID != driverID || streamSvc.lastCtxDriverID != driverID {
+		t.Errorf("askStream driver passthrough: req=%q ctx=%q, want %q", streamSvc.lastAsk.DriverID, streamSvc.lastCtxDriverID, driverID)
+	}
+
+	// 3. POST /api/threads/{id}/turns/{turn}/second-opinion happy path
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, authedReq(http.MethodPost, "/api/threads/"+threadID.String()+"/turns/"+turnID.String()+"/second-opinion",
+		`{"driver_id":"`+driverID+`"}`, userID))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("secondOpinion: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if streamSvc.lastThreadStr != threadID.String() || streamSvc.lastTurnStr != turnID.String() || streamSvc.lastDriverID != driverID || streamSvc.lastCtxDriverID != driverID {
+		t.Errorf("secondOpinion args: thread=%q turn=%q driver=%q ctxDriver=%q", streamSvc.lastThreadStr, streamSvc.lastTurnStr, streamSvc.lastDriverID, streamSvc.lastCtxDriverID)
+	}
+	if turns.holds != 3 || turns.releases != 3 {
+		t.Errorf("expected turn holds=3 releases=3, got %+v", turns)
+	}
+
+	var resp struct {
+		SecondOpinion harness.SecondOpinion `json:"second_opinion"`
+		TurnID        string                `json:"turn_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode secondOpinion response: %v", err)
+	}
+	if resp.TurnID != turnID.String() || resp.SecondOpinion.ID != "op-123" || resp.SecondOpinion.DriverName != "Alt Worker" {
+		t.Errorf("unexpected secondOpinion payload: %+v", resp)
+	}
+
+	// 4. Invalid turn UUID returns 404
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, authedReq(http.MethodPost, "/api/threads/"+threadID.String()+"/turns/not-a-uuid/second-opinion",
+		`{"driver_id":"`+driverID+`"}`, userID))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("bad turn id status = %d, want 404", rec.Code)
+	}
+
+	// 5. Harness error mapping on second-opinion
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{harness.ErrDriverNotFound, http.StatusNotFound},
+		{harness.ErrInvalid, http.StatusBadRequest},
+		{harness.ErrWorkerOffline, http.StatusServiceUnavailable},
+	} {
+		errMux := newThreadsTestMux(&threadsHandler{service: &fakeThreadsService{err: tc.err}})
+		rec = httptest.NewRecorder()
+		errMux.ServeHTTP(rec, authedReq(http.MethodPost, "/api/threads/"+threadID.String()+"/turns/"+turnID.String()+"/second-opinion",
+			`{"driver_id":"`+driverID+`"}`, userID))
+		if rec.Code != tc.want {
+			t.Errorf("err=%v status=%d, want %d", tc.err, rec.Code, tc.want)
+		}
+	}
 }

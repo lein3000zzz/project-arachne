@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 	"web-crawler/internal/answer"
 	"web-crawler/internal/brain"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/retrieval"
@@ -201,6 +202,24 @@ func (m *memStore) UpdateTurnCompare(_ context.Context, threadID, turnID uuid.UU
 	return ErrTurnNotFound
 }
 
+func (m *memStore) UpdateTurnEpistemicStamp(_ context.Context, turnID uuid.UUID, stamp TurnEpistemicStamp) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for threadID, list := range m.turns {
+		for i := range list {
+			if list[i].ID == turnID {
+				copied := stamp
+				copied.SecondOpinions = slices.Clone(stamp.SecondOpinions)
+				list[i].EpistemicStamp = &copied
+				m.turns[threadID] = list
+				return nil
+			}
+		}
+	}
+	return ErrTurnNotFound
+}
+
 type fakeBrain struct {
 	mu           sync.Mutex
 	resolution   brain.ScopeResolution
@@ -265,13 +284,15 @@ type fakeAnswer struct {
 	decomposeCalls int
 	compareCalls   int
 	lastReq        answer.Request
+	lastDriverID   string
 }
 
-func (f *fakeAnswer) Answer(_ context.Context, req answer.Request, _ answer.Events) (answer.Result, error) {
+func (f *fakeAnswer) Answer(ctx context.Context, req answer.Request, _ answer.Events) (answer.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.answerCalls++
 	f.lastReq = req
+	f.lastDriverID = harness.DriverIDFrom(ctx)
 	if f.err != nil {
 		return answer.Result{}, f.err
 	}
@@ -290,11 +311,12 @@ func (f *fakeAnswer) Verifying() bool {
 	return f.verifying
 }
 
-func (f *fakeAnswer) Decompose(_ context.Context, req answer.Request) (answer.DecomposeResult, error) {
+func (f *fakeAnswer) Decompose(ctx context.Context, req answer.Request) (answer.DecomposeResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.decomposeCalls++
 	f.lastReq = req
+	f.lastDriverID = harness.DriverIDFrom(ctx)
 	if f.decomposeErr != nil {
 		return answer.DecomposeResult{}, f.decomposeErr
 	}
@@ -904,5 +926,247 @@ func TestConcurrentThreadAccessRaceFree(t *testing.T) {
 	final, err := svc.Get(ctx, owner, th.ID)
 	if err != nil || final.TurnCount != 4 {
 		t.Fatalf("final TurnCount=%d err=%v, want 4", final.TurnCount, err)
+	}
+}
+
+type fakeDriverChat struct {
+	mu           sync.Mutex
+	drivers      map[string]struct{ name, model, reply string }
+	defaultID    string
+	defaultName  string
+	defaultModel string
+	lastDriverID string
+	lastPrompt   string
+	calls        int
+}
+
+func (f *fakeDriverChat) Stream(ctx context.Context, req llm.Request, _ func(string) error) (llm.Response, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	id := harness.DriverIDFrom(ctx)
+	f.lastDriverID = id
+	if len(req.Messages) > 0 {
+		f.lastPrompt = req.Messages[0].Content
+	}
+	if spec, ok := f.drivers[id]; ok {
+		return llm.Response{Text: spec.reply}, nil
+	}
+	return llm.Response{Text: "Default reply [1]."}, nil
+}
+
+func (f *fakeDriverChat) Model() string {
+	return f.defaultModel
+}
+
+func (f *fakeDriverChat) ResolveDriverInfo(ctx context.Context) (driverID, driverName, model string) {
+	id := harness.DriverIDFrom(ctx)
+	if spec, ok := f.drivers[id]; ok {
+		return id, spec.name, spec.model
+	}
+	return f.defaultID, f.defaultName, f.defaultModel
+}
+
+func TestAskAndAskStreamDriverSelectionAndEpistemicStamp(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newMemStore()
+	drvUUID := uuid.NewString()
+	chat := &fakeDriverChat{
+		drivers: map[string]struct{ name, model, reply string }{
+			drvUUID: {name: "Research Worker", model: "worker-model-v2", reply: "ok"},
+		},
+		defaultID:    harness.ServerDefaultDriverID,
+		defaultName:  "Server Default",
+		defaultModel: "server-model",
+	}
+	ans := &fakeAnswer{
+		verifying: true,
+		res: answer.Result{
+			Answer: "Raft elects leaders [1] while Paxos uses quorums [2].",
+			Sources: []answer.Source{
+				{N: 1, Result: retrieval.Result{URL: "https://raft.github.io", Host: "raft.github.io", Title: "Raft", Snippet: "Raft elects leaders."}},
+				{N: 2, Result: retrieval.Result{URL: "https://paxos.example", Host: "paxos.example", Title: "Paxos", Snippet: "Paxos uses quorums."}},
+			},
+			Cited: []int{1, 2},
+			Model: "worker-model-v2",
+		},
+		verification: answer.Verification{
+			Claims: []answer.Claim{
+				{Text: "Raft elects leaders", Cites: []int{1}, Verdict: answer.Supported},
+				{Text: "Paxos uses quorums", Cites: []int{2}, Verdict: answer.Unsupported},
+			},
+			Conflicts: []answer.Conflict{
+				{A: 1, B: 2, About: "complexity", QuoteA: "understandable", QuoteB: "very simple"},
+			},
+		},
+	}
+
+	svc := NewService(Deps{Store: store, Answer: ans, Chat: chat})
+	owner := uuid.NewString()
+	th, err := svc.Create(ctx, owner, CreateRequest{Title: "Consensus"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	turn, err := svc.Ask(ctx, owner, th.ID, AskRequest{
+		Question: "How does Raft elect a leader?",
+		DriverID: drvUUID,
+	})
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+
+	if ans.lastDriverID != drvUUID {
+		t.Errorf("AnswerService saw driver_id = %q, want %q", ans.lastDriverID, drvUUID)
+	}
+	if turn.DriverID != drvUUID || turn.DriverName != "Research Worker" {
+		t.Errorf("turn driver = (%q, %q), want (%q, Research Worker)", turn.DriverID, turn.DriverName, drvUUID)
+	}
+	if turn.EpistemicStamp == nil {
+		t.Fatal("expected non-nil EpistemicStamp")
+	}
+	stamp := turn.EpistemicStamp
+	if stamp.DriverID != drvUUID || stamp.DriverName != "Research Worker" || stamp.Model != "worker-model-v2" {
+		t.Errorf("stamp provenance = %+v", stamp)
+	}
+	if stamp.CitedSources != 2 || stamp.IndependentTexts != 2 || stamp.GroundedRate != 0.5 || stamp.ConflictsFlagged != 1 {
+		t.Errorf("stamp metrics = %+v, want cited=2 independent=2 rate=0.5 conflicts=1", stamp)
+	}
+	if stamp.VerifiedAt.IsZero() {
+		t.Error("expected non-zero stamp.VerifiedAt")
+	}
+
+	// AskStream must also propagate driver_id and stamp the emitted turn.
+	var finalEv *StreamEvent
+	streamed, err := svc.AskStream(ctx, owner, th.ID, AskRequest{
+		Question: "How does Raft log replication work?",
+		DriverID: drvUUID,
+	}, func(ev StreamEvent) {
+		if ev.Type == EventTurn {
+			evCopy := ev
+			finalEv = &evCopy
+		}
+	})
+	if err != nil {
+		t.Fatalf("AskStream: %v", err)
+	}
+	if streamed.DriverID != drvUUID || streamed.DriverName != "Research Worker" || streamed.EpistemicStamp == nil {
+		t.Errorf("streamed turn driver/stamp = %+v", streamed)
+	}
+	if finalEv == nil || finalEv.Turn == nil || finalEv.Turn.DriverID != drvUUID || finalEv.Turn.EpistemicStamp == nil {
+		t.Errorf("emitted final turn event missing driver/stamp: %+v", finalEv)
+	}
+}
+
+func TestSecondOpinionAppendsAndPersistsOnFrozenPack(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := newMemStore()
+	drvA := uuid.NewString()
+	drvB := uuid.NewString()
+	chat := &fakeDriverChat{
+		drivers: map[string]struct{ name, model, reply string }{
+			drvA: {name: "Driver A", model: "model-a", reply: "Agree with [1] and note conflict with [2]."},
+			drvB: {name: "Driver B", model: "model-b", reply: "Only [1] is decisive; [9] is invalid."},
+		},
+		defaultID:    harness.ServerDefaultDriverID,
+		defaultName:  "Server Default",
+		defaultModel: "server-model",
+	}
+	ans := &fakeAnswer{
+		res: answer.Result{
+			Answer: "Initial synthesis [1].",
+			Sources: []answer.Source{
+				{N: 1, Result: retrieval.Result{URL: "https://one.example", Host: "one.example", Title: "Source One", Snippet: "Snippet one."}},
+				{N: 2, Result: retrieval.Result{URL: "https://two.example", Host: "two.example", Title: "Source Two", Snippet: "Snippet two."}},
+			},
+			Cited: []int{1},
+			Model: "server-model",
+		},
+		verifying: true,
+		verification: answer.Verification{
+			Conflicts: []answer.Conflict{
+				{A: 1, B: 2, About: "latency", QuoteA: "10ms", QuoteB: "50ms"},
+			},
+		},
+	}
+
+	svc := NewService(Deps{Store: store, Answer: ans, Chat: chat})
+	owner := uuid.NewString()
+	otherOwner := uuid.NewString()
+
+	th, err := svc.Create(ctx, owner, CreateRequest{Title: "Frozen Test"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	turn, err := svc.Ask(ctx, owner, th.ID, AskRequest{Question: "What is the latency?"})
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+
+	// Non-owner must be rejected with ErrNotFound.
+	if _, err := svc.SecondOpinion(ctx, otherOwner, th.ID.String(), turn.ID.String(), drvA); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("non-owner SecondOpinion err = %v, want ErrNotFound", err)
+	}
+
+	op1, err := svc.SecondOpinion(ctx, owner, th.ID.String(), turn.ID.String(), drvA)
+	if err != nil {
+		t.Fatalf("SecondOpinion 1: %v", err)
+	}
+	if op1.DriverID != drvA || op1.DriverName != "Driver A" || op1.Model != "model-a" {
+		t.Errorf("op1 provenance = %+v", op1)
+	}
+	if op1.CitedSources != 2 || op1.GroundedRate != 1.0 || op1.ConflictsFlagged != 1 {
+		t.Errorf("op1 metrics = %+v", op1)
+	}
+	if !strings.Contains(chat.lastPrompt, "Snippet one.") || !strings.Contains(chat.lastPrompt, "10ms") {
+		t.Errorf("expected frozen evidence pack in prompt, got:\n%s", chat.lastPrompt)
+	}
+
+	op2, err := svc.SecondOpinion(ctx, owner, th.ID.String(), turn.ID.String(), drvB)
+	if err != nil {
+		t.Fatalf("SecondOpinion 2: %v", err)
+	}
+	if op2.DriverID != drvB || op2.CitedSources != 1 || op2.GroundedRate != 0.5 {
+		t.Errorf("op2 = %+v", op2)
+	}
+
+	reloaded, err := svc.Get(ctx, owner, th.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if len(reloaded.Turns) != 1 || reloaded.Turns[0].EpistemicStamp == nil {
+		t.Fatalf("reloaded turn missing epistemic stamp: %+v", reloaded.Turns)
+	}
+	opinions := reloaded.Turns[0].EpistemicStamp.SecondOpinions
+	if len(opinions) != 2 || opinions[0].ID != op1.ID || opinions[1].ID != op2.ID {
+		t.Fatalf("persisted second opinions = %+v, want [op1, op2]", opinions)
+	}
+}
+
+func TestNullableDriverUUID(t *testing.T) {
+	t.Parallel()
+
+	valid := uuid.NewString()
+	cases := []struct {
+		in   string
+		want any
+	}{
+		{"", nil},
+		{"   ", nil},
+		{"default", nil},
+		{harness.ServerDefaultDriverID, nil},
+		{"not-a-uuid", nil},
+		{uuid.Nil.String(), nil},
+		{valid, valid},
+	}
+
+	for _, tc := range cases {
+		if got := nullableDriverUUID(tc.in); got != tc.want {
+			t.Errorf("nullableDriverUUID(%q) = %v, want %v", tc.in, got, tc.want)
+		}
 	}
 }
