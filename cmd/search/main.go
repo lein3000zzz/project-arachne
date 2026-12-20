@@ -391,6 +391,33 @@ func main() {
 		Chat:      chat,
 	})
 
+	harnessStore := harness.NewPostgresWritebackStore(db, func(ctx context.Context, pageURL string) ([]harness.IndexedChunk, error) {
+		rows, err := store.Chunks(ctx, pageURL)
+		if err != nil {
+			return nil, err
+		}
+		chunks := make([]harness.IndexedChunk, len(rows))
+		for i, row := range rows {
+			chunks[i] = harness.IndexedChunk{
+				Ordinal:   int(row.Ordinal),
+				IndexHash: row.ContentHash,
+				Text:      row.Text,
+			}
+		}
+		return chunks, nil
+	})
+	briefOpts := []harness.BriefOption{
+		harness.WithBrain(brainService),
+		harness.WithDates(pages.NewDates(db)),
+	}
+	if cfg.Facts.Enabled {
+		briefOpts = append(briefOpts, harness.WithFacts(factStore))
+	}
+	services.Harness = harness.NewService(
+		harness.NewBriefService(retriever, briefOpts...),
+		harness.NewGate(harnessStore, harnessStore, harnessStore, harnessStore),
+	)
+
 	handler := searchapi.NewHandler(logger, services, searchapi.Config{
 		ServerModel:      serverModel,
 		WebLookupTimeout: cfg.WebLookup.Timeout.Std(),
