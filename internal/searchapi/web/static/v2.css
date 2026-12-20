@@ -2374,9 +2374,97 @@ body.v2-atlas-body {
   }
 }
 
+/* Settings & Progress */
+.v2-settings-shell {
+  max-width: 54rem;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.v2-settings-head h1 {
+  margin: 0 0 0.35rem;
+}
+
+.v2-settings-head .lede {
+  margin: 0;
+}
+
+.v2-progress {
+  width: 100%;
+  height: 0.42rem;
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.v2-progress::-webkit-progress-bar {
+  background: var(--surface);
+}
+
+.v2-progress::-webkit-progress-value {
+  background: var(--fg);
+}
+
+.v2-progress::-moz-progress-bar {
+  background: var(--fg);
+}
+
+.usage-limit-item.is-high .v2-progress::-webkit-progress-value {
+  background: var(--red);
+}
+
+.usage-limit-item.is-high .v2-progress::-moz-progress-bar {
+  background: var(--red);
+}
+
+.v2-footer {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.5rem;
+  border-top: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.v2-footer-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.v2-footer-links a {
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.v2-footer-links a:hover {
+  color: var(--fg);
+}
+
 @media (max-width: 720px) {
   .v2-topbar {
-    padding: 0 0.85rem;
+    flex-wrap: wrap;
+    padding: 0.45rem 0.85rem;
+    gap: 0.45rem 0.75rem;
+  }
+  .v2-topbar-left,
+  .v2-topbar-right {
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .v2-nav {
+    margin-left: 0.25rem;
+  }
+  .v2-nav-link {
+    padding: 0.26rem 0.55rem;
+    font-size: 0.74rem;
   }
   .v2-usage-pill,
   .v2-user-chip .who {
@@ -2385,5 +2473,8 @@ body.v2-atlas-body {
   .v2-shell,
   .v2-shell-wide {
     padding: 1.25rem 0.9rem 3rem;
+  }
+  .v2-footer {
+    padding: 0.9rem;
   }
 }
