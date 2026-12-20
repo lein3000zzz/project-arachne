@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"web-crawler/internal/auth"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/topicagent"
 
@@ -42,7 +43,8 @@ type topicAgentHandler struct {
 }
 
 type refreshEntryRequest struct {
-	UseLLM bool `json:"use_llm"`
+	UseLLM   bool   `json:"use_llm"`
+	DriverID string `json:"driver_id,omitempty"`
 }
 
 type setIntentRequest struct {
@@ -65,7 +67,7 @@ func (h *topicAgentHandler) getEntry(w http.ResponseWriter, r *http.Request) {
 // POST /api/topics/{id}/entry/refresh
 func (h *topicAgentHandler) refreshEntry(w http.ResponseWriter, r *http.Request) {
 	var req refreshEntryRequest
-	if !decodeOptionalLabBody(w, r, &req, "body must be JSON: {use_llm?}") {
+	if !decodeOptionalLabBody(w, r, &req, "body must be JSON: {use_llm?, driver_id?}") {
 		return
 	}
 
@@ -75,6 +77,9 @@ func (h *topicAgentHandler) refreshEntry(w http.ResponseWriter, r *http.Request)
 	}
 
 	h.withTopic(w, r, timeout, func(ctx context.Context, owner, lab string) (int, any, error) {
+		if id := strings.TrimSpace(req.DriverID); id != "" {
+			ctx = harness.WithDriverID(ctx, id)
+		}
 		entry, err := h.service.RefreshEntry(ctx, owner, lab, req.UseLLM)
 		return http.StatusOK, entry, err
 	})
@@ -104,11 +109,14 @@ func (h *topicAgentHandler) suggestions(w http.ResponseWriter, r *http.Request) 
 // POST /api/topics/{id}/agent
 func (h *topicAgentHandler) dispatch(w http.ResponseWriter, r *http.Request) {
 	var req topicagent.DispatchRequest
-	if !decodeOptionalLabBody(w, r, &req, "body must be JSON: {action?, instruction?, intent_preset?, custom_intent?, use_llm?}") {
+	if !decodeOptionalLabBody(w, r, &req, "body must be JSON: {action?, instruction?, intent_preset?, custom_intent?, use_llm?, driver_id?}") {
 		return
 	}
 
 	h.withTopic(w, r, labsTimeout, func(ctx context.Context, owner, lab string) (int, any, error) {
+		if id := strings.TrimSpace(req.DriverID); id != "" {
+			ctx = harness.WithDriverID(ctx, id)
+		}
 		mission, err := h.service.Dispatch(ctx, owner, lab, req)
 		return http.StatusAccepted, mission, err
 	})

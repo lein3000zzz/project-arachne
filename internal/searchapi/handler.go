@@ -321,6 +321,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/threads/{id}/challenge", signIn.api(threadsAPI.challenge))
 	mux.Handle("POST /api/threads/{id}/promote", signIn.api(threadsAPI.promote))
 	mux.Handle("POST /api/threads/{id}/turns/{turn}/compare", signIn.api(threadsAPI.compareTurn))
+	mux.Handle("POST /api/threads/{id}/turns/{turn}/second-opinion", signIn.api(threadsAPI.secondOpinion))
 
 	artifactsAPI := &artifactsHandler{logger: logger, service: services.Artifacts, recent: recent, draftTimeout: cfg.AnswerTimeout}
 	mux.Handle("POST /api/labs/{id}/artifacts/outline", signIn.api(artifactsAPI.draft))

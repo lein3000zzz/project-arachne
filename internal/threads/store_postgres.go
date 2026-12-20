@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"web-crawler/internal/answer"
 	"web-crawler/internal/brain"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/weblookup"
 
 	"github.com/google/uuid"
@@ -30,6 +32,7 @@ type Store interface {
 	GetTurn(ctx context.Context, threadID, turnID uuid.UUID) (Turn, error)
 	AppendTurn(ctx context.Context, turn Turn) (Turn, error)
 	UpdateTurnCompare(ctx context.Context, threadID, turnID uuid.UUID, cmp answer.CompareResult) error
+	UpdateTurnEpistemicStamp(ctx context.Context, turnID uuid.UUID, stamp TurnEpistemicStamp) error
 }
 
 var _ Store = (*PostgresStore)(nil)
@@ -331,7 +334,10 @@ const selectTurnCols = `
 	scope_summary,
 	model,
 	duration_ms,
-	created_at`
+	created_at,
+	driver_id::text,
+	driver_name,
+	epistemic_stamp`
 
 func scanTurn(row interface{ Scan(dest ...any) error }) (Turn, error) {
 	var (
@@ -345,6 +351,8 @@ func scanTurn(row interface{ Scan(dest ...any) error }) (Turn, error) {
 		hopsRaw       []byte
 		counterRaw    []byte
 		compareRaw    []byte
+		rawDriverID   *string
+		epistemicRaw  []byte
 	)
 
 	err := row.Scan(
@@ -370,6 +378,9 @@ func scanTurn(row interface{ Scan(dest ...any) error }) (Turn, error) {
 		&t.Model,
 		&t.DurationMs,
 		&t.CreatedAt,
+		&rawDriverID,
+		&t.DriverName,
+		&epistemicRaw,
 	)
 	if err != nil {
 		return Turn{}, err
@@ -417,6 +428,20 @@ func scanTurn(row interface{ Scan(dest ...any) error }) (Turn, error) {
 		var c answer.CompareResult
 		if err := json.Unmarshal(compareRaw, &c); err == nil {
 			t.Compare = &c
+		}
+	}
+
+	if rawDriverID != nil {
+		t.DriverID = *rawDriverID
+	}
+
+	if len(epistemicRaw) > 0 && !isEmptyJSONObject(epistemicRaw) {
+		var stamp TurnEpistemicStamp
+		if err := json.Unmarshal(epistemicRaw, &stamp); err == nil {
+			t.EpistemicStamp = &stamp
+			if t.DriverID == "" && stamp.DriverID != "" {
+				t.DriverID = stamp.DriverID
+			}
 		}
 	}
 
@@ -493,6 +518,10 @@ func (s *PostgresStore) AppendTurn(ctx context.Context, turn Turn) (Turn, error)
 	if err != nil {
 		return Turn{}, err
 	}
+	epistemicJSON, err := marshalJSONObject(turn.EpistemicStamp)
+	if err != nil {
+		return Turn{}, err
+	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -519,12 +548,14 @@ func (s *PostgresStore) AppendTurn(ctx context.Context, turn Turn) (Turn, error)
 			id, thread_id, seq, kind, question, resolved_query, routed_mode,
 			answer_text, weak, abstained, needs_web_lookup, suggested_tags,
 			sources_json, verification_json, conflicts_json, hops_json,
-			counter_json, compare_json, scope_summary, model, duration_ms
+			counter_json, compare_json, scope_summary, model, duration_ms,
+			driver_id, driver_name, epistemic_stamp
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7,
 			$8, $9, $10, $11, $12,
 			$13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb,
-			$17::jsonb, $18::jsonb, $19, $20, $21
+			$17::jsonb, $18::jsonb, $19, $20, $21,
+			$22, $23, $24::jsonb
 		)
 		RETURNING `+selectTurnCols,
 		turn.ID.String(),
@@ -548,6 +579,9 @@ func (s *PostgresStore) AppendTurn(ctx context.Context, turn Turn) (Turn, error)
 		turn.ScopeSummary,
 		turn.Model,
 		turn.DurationMs,
+		nullableDriverUUID(turn.DriverID),
+		turn.DriverName,
+		epistemicJSON,
 	)
 
 	saved, err := scanTurn(row)
@@ -590,6 +624,44 @@ func (s *PostgresStore) UpdateTurnCompare(ctx context.Context, threadID, turnID 
 	return nil
 }
 
+func (s *PostgresStore) UpdateTurnEpistemicStamp(ctx context.Context, turnID uuid.UUID, stamp TurnEpistemicStamp) error {
+	raw, err := json.Marshal(stamp)
+	if err != nil {
+		return err
+	}
+
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE research_turns
+		SET epistemic_stamp = $2::jsonb
+		WHERE id = $1`,
+		turnID.String(), string(raw))
+	if isInvalidUUID(err) {
+		return ErrTurnNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrTurnNotFound
+	}
+
+	return nil
+}
+
+// nullableDriverUUID passes nil for empty or synthetic driver IDs because
+// research_turns.driver_id is a nullable uuid FK to agent_drivers(id).
+func nullableDriverUUID(raw string) any {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "default" || trimmed == harness.ServerDefaultDriverID {
+		return nil
+	}
+	parsed, err := uuid.Parse(trimmed)
+	if err != nil || parsed == uuid.Nil {
+		return nil
+	}
+	return parsed.String()
+}
+
 func marshalJSONSlice[T any](v []T) (string, error) {
 	if v == nil {
 		return "[]", nil
@@ -611,6 +683,10 @@ func marshalJSONObject(v any) (string, error) {
 			return "{}", nil
 		}
 	case *answer.CompareResult:
+		if x == nil {
+			return "{}", nil
+		}
+	case *TurnEpistemicStamp:
 		if x == nil {
 			return "{}", nil
 		}

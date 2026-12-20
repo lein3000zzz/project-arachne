@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/topicagent"
 
@@ -25,6 +26,7 @@ type fakeTopicAgent struct {
 	filter      topicagent.BriefingFilter
 	briefingID  string
 	status      string
+	driverID    string
 
 	entry       topicagent.TopicEntry
 	intent      topicagent.Intent
@@ -41,8 +43,9 @@ func (f *fakeTopicAgent) GetEntry(_ context.Context, ownerID, labID string) (top
 	return f.entry, f.err
 }
 
-func (f *fakeTopicAgent) RefreshEntry(_ context.Context, ownerID, labID string, useLLM bool) (topicagent.TopicEntry, error) {
+func (f *fakeTopicAgent) RefreshEntry(ctx context.Context, ownerID, labID string, useLLM bool) (topicagent.TopicEntry, error) {
 	f.owner, f.lab, f.useLLM = ownerID, labID, useLLM
+	f.driverID = harness.DriverIDFrom(ctx)
 	return f.entry, f.err
 }
 
@@ -56,8 +59,9 @@ func (f *fakeTopicAgent) Suggestions(_ context.Context, ownerID, labID string) (
 	return f.suggestions, f.err
 }
 
-func (f *fakeTopicAgent) Dispatch(_ context.Context, ownerID, labID string, req topicagent.DispatchRequest) (topicagent.Mission, error) {
+func (f *fakeTopicAgent) Dispatch(ctx context.Context, ownerID, labID string, req topicagent.DispatchRequest) (topicagent.Mission, error) {
 	f.owner, f.lab, f.dispatchReq = ownerID, labID, req
+	f.driverID = harness.DriverIDFrom(ctx)
 	return f.mission, f.err
 }
 
@@ -138,14 +142,14 @@ func TestTopicEntryAndRefreshEndpoints(t *testing.T) {
 		t.Errorf("decoded entry = %+v", got)
 	}
 
-	// POST refresh with use_llm=true
+	// POST refresh with use_llm=true and driver_id
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, signedIn(httptest.NewRequest(http.MethodPost, "/api/topics/"+labID+"/entry/refresh", strings.NewReader(`{"use_llm":true}`))))
+	h.ServeHTTP(rec, signedIn(httptest.NewRequest(http.MethodPost, "/api/topics/"+labID+"/entry/refresh", strings.NewReader(`{"use_llm":true,"driver_id":"drv-refresh-1"}`))))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST refresh: status %d: %s", rec.Code, rec.Body)
 	}
-	if !fakeTA.useLLM {
-		t.Error("expected use_llm=true forwarded to RefreshEntry")
+	if !fakeTA.useLLM || fakeTA.driverID != "drv-refresh-1" {
+		t.Errorf("expected use_llm=true and driver_id=drv-refresh-1, got useLLM=%v driverID=%q", fakeTA.useLLM, fakeTA.driverID)
 	}
 
 	// POST refresh with empty body also succeeds
@@ -206,14 +210,14 @@ func TestTopicIntentSuggestionsMissionsAndErrors(t *testing.T) {
 		t.Errorf("suggestions = %+v", sugResp.Suggestions)
 	}
 
-	// POST dispatch agent -> 202 Accepted
+	// POST dispatch agent -> 202 Accepted with driver_id propagation
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, signedIn(httptest.NewRequest(http.MethodPost, "/api/topics/"+labID+"/agent", strings.NewReader(`{"action":"research","instruction":"find recent benchmarks"}`))))
+	h.ServeHTTP(rec, signedIn(httptest.NewRequest(http.MethodPost, "/api/topics/"+labID+"/agent", strings.NewReader(`{"action":"research","instruction":"find recent benchmarks","driver_id":"drv-topic-1"}`))))
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("POST agent: status %d: %s", rec.Code, rec.Body)
 	}
-	if fakeTA.dispatchReq.Action != "research" || fakeTA.dispatchReq.Instruction != "find recent benchmarks" {
-		t.Errorf("dispatch req = %+v", fakeTA.dispatchReq)
+	if fakeTA.dispatchReq.Action != "research" || fakeTA.dispatchReq.Instruction != "find recent benchmarks" || fakeTA.dispatchReq.DriverID != "drv-topic-1" || fakeTA.driverID != "drv-topic-1" {
+		t.Errorf("dispatch req=%+v ctxDriver=%q", fakeTA.dispatchReq, fakeTA.driverID)
 	}
 
 	// POST dispatch conflict -> 409 Conflict

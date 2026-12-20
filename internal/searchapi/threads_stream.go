@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/threads"
 
 	"github.com/google/uuid"
@@ -38,7 +39,7 @@ func (h *threadsHandler) askStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req threads.AskRequest
-	if !decodeBodyLimit(w, r, &req, "body must be JSON: {question, search_only?}", maxThreadsBodyBytes) {
+	if !decodeBodyLimit(w, r, &req, "body must be JSON: {question, search_only?, driver_id?}", maxThreadsBodyBytes) {
 		return
 	}
 	if strings.TrimSpace(req.Question) == "" {
@@ -52,10 +53,15 @@ func (h *threadsHandler) askStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Preserve auth user on r.Context() so per-user endpoints resolve cleanly.
-	defer h.hold(r.Context())()
+	reqCtx := r.Context()
+	if id := strings.TrimSpace(req.DriverID); id != "" {
+		reqCtx = harness.WithDriverID(reqCtx, id)
+	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), h.ansTimeout())
+	// Preserve auth user and selected driver on reqCtx so per-user endpoints resolve cleanly.
+	defer h.hold(reqCtx)()
+
+	ctx, cancel := context.WithTimeout(reqCtx, h.ansTimeout())
 	defer cancel()
 
 	var (

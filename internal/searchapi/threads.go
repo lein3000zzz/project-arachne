@@ -13,6 +13,7 @@ import (
 	"web-crawler/internal/answer"
 	"web-crawler/internal/auth"
 	"web-crawler/internal/brain"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/retrieval"
@@ -43,6 +44,7 @@ type ThreadsService interface {
 	FetchAndAnswer(ctx context.Context, ownerID string, threadID uuid.UUID, req threads.FetchRequest) (threads.FetchResult, error)
 	Challenge(ctx context.Context, ownerID string, threadID uuid.UUID, req threads.ChallengeRequest) (threads.Turn, error)
 	CompareTurn(ctx context.Context, ownerID string, threadID, turnID uuid.UUID) (answer.CompareResult, error)
+	SecondOpinion(ctx context.Context, ownerID, threadID, turnID, driverID string) (harness.SecondOpinion, error)
 	PromoteToTopic(ctx context.Context, ownerID string, threadID uuid.UUID, req threads.PromoteRequest) (threads.PromoteResult, error)
 }
 
@@ -210,7 +212,7 @@ func (h *threadsHandler) ask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req threads.AskRequest
-	if !decodeBodyLimit(w, r, &req, "body must be JSON: {question, search_only?}", maxThreadsBodyBytes) {
+	if !decodeBodyLimit(w, r, &req, "body must be JSON: {question, search_only?, driver_id?}", maxThreadsBodyBytes) {
 		return
 	}
 
@@ -219,10 +221,15 @@ func (h *threadsHandler) ask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Preserve auth user on r.Context() so per-user endpoints resolve cleanly.
-	defer h.hold(r.Context())()
+	reqCtx := r.Context()
+	if id := strings.TrimSpace(req.DriverID); id != "" {
+		reqCtx = harness.WithDriverID(reqCtx, id)
+	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), h.ansTimeout())
+	// Preserve auth user and selected driver on reqCtx so per-user endpoints resolve cleanly.
+	defer h.hold(reqCtx)()
+
+	ctx, cancel := context.WithTimeout(reqCtx, h.ansTimeout())
 	defer cancel()
 
 	turn, err := h.service.Ask(ctx, user.ID, threadID, req)
@@ -361,6 +368,56 @@ func (h *threadsHandler) compareTurn(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+type threadSecondOpinionRequest struct {
+	DriverID string `json:"driver_id,omitempty"`
+}
+
+// POST /api/threads/{id}/turns/{turn}/second-opinion
+func (h *threadsHandler) secondOpinion(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.requireReady(w, r)
+	if !ok {
+		return
+	}
+
+	threadID, ok := parseThreadUUID(r.PathValue("id"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: threads.ErrNotFound.Error()})
+		return
+	}
+
+	turnID, ok := parseThreadUUID(r.PathValue("turn"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: threads.ErrTurnNotFound.Error()})
+		return
+	}
+
+	var req threadSecondOpinionRequest
+	if !decodeOptionalThreadBody(w, r, &req, "body must be JSON: {driver_id?}") {
+		return
+	}
+
+	reqCtx := r.Context()
+	if id := strings.TrimSpace(req.DriverID); id != "" {
+		reqCtx = harness.WithDriverID(reqCtx, id)
+	}
+
+	defer h.hold(reqCtx)()
+
+	ctx, cancel := context.WithTimeout(reqCtx, h.ansTimeout())
+	defer cancel()
+
+	opinion, err := h.service.SecondOpinion(ctx, user.ID, threadID.String(), turnID.String(), req.DriverID)
+	if err != nil {
+		h.writeError(w, "second_opinion", err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"second_opinion": opinion,
+		"turn_id":        turnID.String(),
+	})
+}
+
 func (h *threadsHandler) requireReady(w http.ResponseWriter, r *http.Request) (auth.User, bool) {
 	if h.service == nil {
 		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "research threads are not available"})
@@ -413,17 +470,22 @@ func (h *threadsHandler) mapError(op string, err error) (int, string) {
 	switch {
 	case errors.Is(err, threads.ErrNotFound), errors.Is(err, threads.ErrTurnNotFound),
 		errors.Is(err, brain.ErrNotFound), errors.Is(err, labs.ErrNotFound),
-		errors.Is(err, answer.ErrNoSources), errors.Is(err, weblookup.ErrNothingFound):
+		errors.Is(err, answer.ErrNoSources), errors.Is(err, weblookup.ErrNothingFound),
+		errors.Is(err, harness.ErrDriverNotFound), errors.Is(err, harness.ErrNotFound):
 		return http.StatusNotFound, err.Error()
+	case errors.Is(err, harness.ErrDriverForbidden):
+		return http.StatusForbidden, err.Error()
 	case errors.Is(err, threads.ErrInvalid), errors.Is(err, brain.ErrInvalid),
 		errors.Is(err, labs.ErrInvalid), errors.Is(err, topicagent.ErrInvalid),
+		errors.Is(err, harness.ErrInvalid), errors.Is(err, harness.ErrDriverInvalid),
 		errors.Is(err, weblookup.ErrEmptyClaim),
 		errors.Is(err, retrieval.ErrEmptyQuery), errors.Is(err, retrieval.ErrInvalidRequest),
 		errors.Is(err, retrieval.ErrUnknownMode), errors.Is(err, retrieval.ErrNoReranker):
 		return http.StatusBadRequest, err.Error()
 	case errors.Is(err, threads.ErrUnavailable), errors.Is(err, weblookup.ErrUnavailable),
 		errors.Is(err, weblookup.ErrNoEngines), errors.Is(err, llm.ErrNoModel),
-		errors.Is(err, labs.ErrCrawlingDisabled):
+		errors.Is(err, labs.ErrCrawlingDisabled),
+		errors.Is(err, harness.ErrUnavailable), errors.Is(err, harness.ErrWorkerOffline):
 		return http.StatusServiceUnavailable, err.Error()
 	case errors.Is(err, weblookup.ErrBusy):
 		return http.StatusTooManyRequests, err.Error()

@@ -728,3 +728,18 @@ func (m *memThreadsStore) UpdateTurnCompare(_ context.Context, threadID, turnID 
 	}
 	return threads.ErrTurnNotFound
 }
+
+func (m *memThreadsStore) UpdateTurnEpistemicStamp(_ context.Context, turnID uuid.UUID, stamp threads.TurnEpistemicStamp) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for tid, list := range m.turns {
+		for i, tr := range list {
+			if tr.ID == turnID {
+				s := stamp
+				m.turns[tid][i].EpistemicStamp = &s
+				return nil
+			}
+		}
+	}
+	return threads.ErrTurnNotFound
+}

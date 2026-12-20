@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	"web-crawler/internal/auth"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/llm"
 )
 
@@ -81,6 +83,7 @@ type DispatchRequest struct {
 	IntentPreset string `json:"intent_preset,omitempty"`
 	CustomIntent string `json:"custom_intent,omitempty"`
 	UseLLM       bool   `json:"use_llm,omitempty"`
+	DriverID     string `json:"driver_id,omitempty"`
 }
 
 // ResearchTrigger starts a research sweep for a topic.
@@ -399,19 +402,31 @@ func (s *Service) Dispatch(ctx context.Context, ownerID, labID string, req Dispa
 	}
 
 	ret := mission.clone()
+	user, hasUser := auth.UserFrom(ctx)
+	driverID := strings.TrimSpace(req.DriverID)
+	if driverID == "" {
+		driverID = harness.DriverIDFrom(ctx)
+	}
 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer release()
-		s.runMission(mission.clone(), snap, intent, resolvedAction, req.UseLLM)
+		s.runMission(mission.clone(), snap, intent, resolvedAction, req.UseLLM, user, hasUser, driverID)
 	}()
 
 	return ret, nil
 }
 
-func (s *Service) runMission(m Mission, initialSnap TopicSnapshot, intent Intent, action string, useLLM bool) {
-	ctx, cancel := context.WithTimeout(s.baseCtx, s.missionTimeout)
+func (s *Service) runMission(m Mission, initialSnap TopicSnapshot, intent Intent, action string, useLLM bool, user auth.User, hasUser bool, driverID string) {
+	baseCtx := s.baseCtx
+	if hasUser {
+		baseCtx = auth.WithUser(baseCtx, user)
+	}
+	if driverID != "" {
+		baseCtx = harness.WithDriverID(baseCtx, driverID)
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, s.missionTimeout)
 	defer cancel()
 
 	recordStep := func(name, status, detail string) {

@@ -6,6 +6,8 @@ package threads
 import (
 	"cmp"
 	"errors"
+	"fmt"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -13,6 +15,8 @@ import (
 	"unicode"
 	"web-crawler/internal/answer"
 	"web-crawler/internal/brain"
+	"web-crawler/internal/cite"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/weblookup"
 
 	"github.com/google/uuid"
@@ -54,6 +58,20 @@ type Thread struct {
 	Evidence    EvidenceRail `json:"evidence"`
 }
 
+// TurnEpistemicStamp records provenance, grounding metrics, and cross-agent
+// second opinions attached to a research turn.
+type TurnEpistemicStamp struct {
+	DriverID         string                  `json:"driver_id,omitempty"`
+	DriverName       string                  `json:"driver_name,omitempty"`
+	Model            string                  `json:"model,omitempty"`
+	CitedSources     int                     `json:"cited_sources"`
+	GroundedRate     float64                 `json:"grounded_rate"`
+	IndependentTexts int                     `json:"independent_texts"`
+	ConflictsFlagged int                     `json:"conflicts_flagged"`
+	VerifiedAt       time.Time               `json:"verified_at,omitempty"`
+	SecondOpinions   []harness.SecondOpinion `json:"second_opinions,omitempty"`
+}
+
 // Turn is a single exchange or explicit user action recorded in a Thread.
 type Turn struct {
 	ID             uuid.UUID                  `json:"id"`
@@ -78,6 +96,9 @@ type Turn struct {
 	Model          string                     `json:"model"`
 	DurationMs     int64                      `json:"duration_ms"`
 	CreatedAt      time.Time                  `json:"created_at"`
+	DriverID       string                     `json:"driver_id,omitempty"`
+	DriverName     string                     `json:"driver_name,omitempty"`
+	EpistemicStamp *TurnEpistemicStamp        `json:"epistemic_stamp,omitempty"`
 }
 
 // EvidenceRail aggregates deduplicated sources, conflicts, counter-evidence,
@@ -134,6 +155,7 @@ type CreateRequest struct {
 type AskRequest struct {
 	Question   string `json:"question"`
 	SearchOnly bool   `json:"search_only,omitempty"`
+	DriverID   string `json:"driver_id,omitempty"`
 }
 
 type FetchRequest struct {
@@ -428,4 +450,76 @@ func nonNilCounters(c []weblookup.CounterFinding) []weblookup.CounterFinding {
 		return []weblookup.CounterFinding{}
 	}
 	return c
+}
+
+func computeTurnEpistemicStamp(turn Turn, fallbackModel string, now time.Time) *TurnEpistemicStamp {
+	sourceByNum := make(map[int]answer.Source, len(turn.Sources))
+	for i, src := range turn.Sources {
+		n := src.N
+		if n <= 0 {
+			n = i + 1
+		}
+		sourceByNum[n] = src
+	}
+
+	refs := cite.In(turn.AnswerText)
+	citedValid := 0
+	independent := make(map[string]struct{}, len(refs))
+	for _, n := range refs {
+		src, ok := sourceByNum[n]
+		if !ok {
+			continue
+		}
+		citedValid++
+		key := strings.TrimSpace(src.URL)
+		if key == "" {
+			key = fmt.Sprintf("#%d", n)
+		}
+		independent[key] = struct{}{}
+	}
+
+	groundedRate := 0.0
+	verified, supported := 0, 0
+	if turn.Verification != nil && len(turn.Verification.Claims) > 0 {
+		for _, c := range turn.Verification.Claims {
+			switch c.Verdict {
+			case answer.Supported:
+				supported++
+				verified++
+			case answer.Partly, answer.Unsupported:
+				verified++
+			}
+		}
+	}
+	switch {
+	case verified > 0:
+		groundedRate = roundRate(float64(supported) / float64(verified))
+	case len(refs) > 0:
+		groundedRate = roundRate(float64(citedValid) / float64(len(refs)))
+	}
+
+	conflictsCount := len(turn.Conflicts)
+	if conflictsCount == 0 && turn.Verification != nil {
+		conflictsCount = len(turn.Verification.Conflicts)
+	}
+
+	model := strings.TrimSpace(turn.Model)
+	if model == "" {
+		model = strings.TrimSpace(fallbackModel)
+	}
+
+	return &TurnEpistemicStamp{
+		DriverID:         strings.TrimSpace(turn.DriverID),
+		DriverName:       strings.TrimSpace(turn.DriverName),
+		Model:            model,
+		CitedSources:     citedValid,
+		GroundedRate:     groundedRate,
+		IndependentTexts: len(independent),
+		ConflictsFlagged: conflictsCount,
+		VerifiedAt:       now.UTC(),
+	}
+}
+
+func roundRate(v float64) float64 {
+	return math.Round(v*10000) / 10000
 }
