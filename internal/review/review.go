@@ -130,6 +130,29 @@ var verdictTool = llm.Tool{
 // Admit reviews doc and records the verdict. An error means no verdict could
 // be had - the model unreachable - and the page should be tried again later.
 func (r *Reviewer) Admit(ctx context.Context, doc *documents.Document) (bool, error) {
+	if blocked, reason := IsInterstitial(doc.Title, doc.Content); blocked {
+		partRunes := r.cfg.PartRunes
+		if partRunes <= 0 {
+			partRunes = 4000
+		}
+
+		v := Verdict{
+			Decision: DecisionSkip,
+			Reasons:  []string{"error_page"},
+			Summary:  truncate(oneLine(reason), maxSummaryRune),
+			Model:    "interstitial_guard",
+			Facts:    factsOf(doc.Content, len(split(doc.Content, partRunes))),
+		}
+
+		if r.logger != nil {
+			r.logger.Infow("Skipped interstitial page", "url", doc.URL, "reason", reason)
+		}
+
+		r.recordVerdict(ctx, doc, v)
+
+		return false, nil
+	}
+
 	// Outside the timeout: waiting is not a failed review, which would cost the
 	// page one of its indexing attempts.
 	if r.turn != nil {
@@ -150,18 +173,27 @@ func (r *Reviewer) Admit(ctx context.Context, doc *documents.Document) (bool, er
 
 	v.Model, v.Seconds = r.chat.Model(), time.Since(started).Seconds()
 
-	r.logger.Infow("Reviewed a page", "url", doc.URL, "decision", v.Decision, "reasons", v.Reasons,
-		"unreviewed", v.Unreviewed, "toolCalls", v.ToolCalls, "seconds", fmt.Sprintf("%.1f", v.Seconds))
-
-	sum := sha256.Sum256([]byte(doc.Title + "\x00" + doc.Content))
-
-	sketch := copies.SketchOf(copies.SetOf(doc.Content))
-
-	if err := r.store.Save(context.WithoutCancel(ctx), doc.URL, hex.EncodeToString(sum[:]), sketch, v); err != nil {
-		r.logger.Warnw("Failed to record a review", "url", doc.URL, "error", err)
+	if r.logger != nil {
+		r.logger.Infow("Reviewed a page", "url", doc.URL, "decision", v.Decision, "reasons", v.Reasons,
+			"unreviewed", v.Unreviewed, "toolCalls", v.ToolCalls, "seconds", fmt.Sprintf("%.1f", v.Seconds))
 	}
 
+	r.recordVerdict(ctx, doc, v)
+
 	return v.Decision == DecisionIndex, nil
+}
+
+func (r *Reviewer) recordVerdict(ctx context.Context, doc *documents.Document, v Verdict) {
+	if r.store == nil {
+		return
+	}
+
+	sum := sha256.Sum256([]byte(doc.Title + "\x00" + doc.Content))
+	sketch := copies.SketchOf(copies.SetOf(doc.Content))
+
+	if err := r.store.Save(context.WithoutCancel(ctx), doc.URL, hex.EncodeToString(sum[:]), sketch, v); err != nil && r.logger != nil {
+		r.logger.Warnw("Failed to record a review", "url", doc.URL, "error", err)
+	}
 }
 
 func (r *Reviewer) review(ctx context.Context, doc *documents.Document) (Verdict, error) {
