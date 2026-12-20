@@ -35,87 +35,94 @@
   <div class="v2-topbar-right">
     <div class="v2-usage-pill" id="usagePill" hidden>
       <span id="usageText">0 calls</span>
-      <button type="button" class="v2-usage-toggle" id="usageBgBtn" aria-pressed="false">Pause bg</button>
+      <button type="button" class="v2-usage-toggle" id="usageBgBtn" aria-pressed="false">Pause</button>
     </div>
 
-    <details class="v2-dropdown" id="exportMenu">
-      <summary>↓ Export</summary>
+    <details class="v2-dropdown icon-only" id="topMenu">
+      <summary aria-label="Menu">⋯</summary>
       <div class="v2-dropdown-menu" role="menu">
+        <div class="v2-dropdown-meta" id="who" hidden></div>
         <a class="v2-dropdown-item" id="expObsidian" href="/api/export/obsidian" download="arachne-obsidian-vault.zip" role="menuitem">
-          <span>↓ Obsidian Vault</span><span class="v2-dropdown-ext">.zip</span>
+          <span>Obsidian Vault</span><span class="v2-dropdown-ext">.zip</span>
         </a>
         <a class="v2-dropdown-item" id="expZoteroJson" href="/api/export/zotero?format=csljson" download="arachne-library.json" role="menuitem">
-          <span>↓ Zotero CSL-JSON</span><span class="v2-dropdown-ext">.json</span>
+          <span>Zotero CSL-JSON</span><span class="v2-dropdown-ext">.json</span>
         </a>
         <a class="v2-dropdown-item" id="expZoteroBib" href="/api/export/zotero?format=bib" download="arachne-library.bib" role="menuitem">
-          <span>↓ Zotero BibTeX</span><span class="v2-dropdown-ext">.bib</span>
+          <span>Zotero BibTeX</span><span class="v2-dropdown-ext">.bib</span>
         </a>
         <a class="v2-dropdown-item" id="expAuditZip" href="#" download="arachne-audit.zip" role="menuitem">
-          <span>↓ Audit Bundle</span><span class="v2-dropdown-ext">.zip</span>
+          <span>Audit Bundle</span><span class="v2-dropdown-ext">.zip</span>
         </a>
+        <div class="v2-dropdown-sep"></div>
+        <button type="button" class="v2-dropdown-item" id="theme" aria-live="polite" role="menuitem">theme: system</button>
+        <button type="button" class="v2-dropdown-item danger" id="logout" role="menuitem">Log out</button>
       </div>
     </details>
-
-    <button type="button" class="v2-top-btn" id="theme" aria-live="polite">theme: system</button>
-
-    <div class="v2-user-chip">
-      <span class="who" id="who"></span>
-      <button type="button" class="v2-link-btn" id="logout">log out</button>
-    </div>
   </div>
 </header>
 
 <main id="main" class="v2-shell-wide">
-  <!-- Minimal Topic Header -->
-  <section class="v2-topic-head" aria-label="Topic header">
-    <div class="v2-topic-head-left">
-      <div class="v2-crumb-row">
-        <a href="/">← Home</a>
-        <span aria-hidden="true">/</span>
-        <span id="topicCrumb">Topic</span>
-      </div>
-
-      <div class="v2-topic-title-row">
-        <h1 class="v2-topic-title" id="topicTitle">Loading…</h1>
-        <div class="v2-popover-anchor">
-          <button type="button" class="v2-pill" id="intentBadgeBtn" aria-expanded="false" aria-controls="intentPopover" title="Click to change topic agent intent">
-            <span id="intentBadgeText">default</span> ▾
-          </button>
-          <div class="v2-popover" id="intentPopover" hidden>
-            <span class="v2-field-label">Topic Steering Intent</span>
-            <div class="v2-intent-list" id="intentPopoverList"></div>
-            <div class="v2-field" id="intentCustomWrap" hidden>
-              <label class="v2-field-label" for="intentCustomInput">Custom Steering</label>
-              <textarea id="intentCustomInput" class="v2-textarea" maxlength="1000" placeholder="Custom directive for this topic agent…"></textarea>
-            </div>
-            <div class="v2-form-row">
-              <button type="button" class="v2-btn primary sm" id="saveIntentBtn">Save intent</button>
-              <button type="button" class="v2-btn subtle sm" id="closeIntentBtn">Cancel</button>
-              <span class="v2-inline-status" id="intentSaveStatus" aria-live="polite"></span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="v2-topic-meta-row">
-        <span class="v2-pill" id="topicStatsPill">0 sources · 0 claims</span>
-        <span class="v2-pill red" id="topicContestedPill" hidden><span class="v2-dot red" aria-hidden="true"></span><span id="topicContestedText">0 contested</span></span>
-        <span id="topicDescLine" class="v2-muted"></span>
+  <!-- Row 1: Back · Title · Inline #tags + "+ tag" · Agent & More menu -->
+  <section class="v2-topic-row1" aria-label="Topic header">
+    <div class="v2-topic-row1-left">
+      <a class="v2-back-btn" href="/" aria-label="Back to Home" title="Back to Home">←</a>
+      <h1 class="v2-topic-title" id="topicTitle">Loading…</h1>
+      <div class="v2-inline-tags" id="topicTagsBar" aria-label="Topic tags">
+        <div class="v2-inline-tags" id="topicTagsChips"></div>
+        <input id="topicTagInput" class="v2-tag-inline-input" type="text" list="topicTagSuggestions" placeholder="+ tag" autocomplete="off" aria-label="Add topic tag">
+        <datalist id="topicTagSuggestions"></datalist>
       </div>
     </div>
 
     <div class="v2-topic-head-actions">
       <button type="button" class="v2-btn primary sm" id="toggleAgentBtn" aria-expanded="false" aria-controls="agentDrawer">✦ Agent</button>
-      <button type="button" class="v2-btn subtle sm" id="openAuditBtn">More / Audit</button>
+      <div class="v2-popover-anchor">
+        <details class="v2-dropdown icon-only" id="topicMoreMenu">
+          <summary aria-label="Topic options">⋯</summary>
+          <div class="v2-dropdown-menu" role="menu">
+            <button type="button" class="v2-dropdown-item" id="openIntentBtn" role="menuitem">
+              <span>Topic Intent</span><span class="v2-dropdown-ext" id="intentBadgeText">default</span>
+            </button>
+            <button type="button" class="v2-dropdown-item" id="openAuditBtn" role="menuitem">
+              <span>Audit &amp; Harness</span><span class="v2-dropdown-ext">drawer</span>
+            </button>
+            <div class="v2-dropdown-sep"></div>
+            <a class="v2-dropdown-item" id="topicExpObsidian" href="/api/export/obsidian" download="arachne-obsidian-vault.zip" role="menuitem">
+              <span>Obsidian Vault</span><span class="v2-dropdown-ext">.zip</span>
+            </a>
+            <a class="v2-dropdown-item" id="topicExpZoteroJson" href="/api/export/zotero?format=csljson" download="arachne-library.json" role="menuitem">
+              <span>Zotero CSL-JSON</span><span class="v2-dropdown-ext">.json</span>
+            </a>
+            <a class="v2-dropdown-item" id="topicExpZoteroBib" href="/api/export/zotero?format=bib" download="arachne-library.bib" role="menuitem">
+              <span>Zotero BibTeX</span><span class="v2-dropdown-ext">.bib</span>
+            </a>
+          </div>
+        </details>
+
+        <div class="v2-popover right" id="intentPopover" hidden>
+          <span class="v2-field-label">Topic Steering Intent</span>
+          <div class="v2-intent-list" id="intentPopoverList"></div>
+          <div class="v2-field" id="intentCustomWrap" hidden>
+            <label class="v2-field-label" for="intentCustomInput">Custom Steering</label>
+            <textarea id="intentCustomInput" class="v2-textarea" maxlength="1000" placeholder="Custom directive for this topic agent…"></textarea>
+          </div>
+          <div class="v2-form-row">
+            <button type="button" class="v2-btn primary sm" id="saveIntentBtn">Save intent</button>
+            <button type="button" class="v2-btn subtle sm" id="closeIntentBtn">Cancel</button>
+            <span class="v2-inline-status" id="intentSaveStatus" aria-live="polite"></span>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
-  <!-- 3 Quiet Lenses Bar -->
-  <nav class="v2-lens-bar" role="tablist" aria-label="Topic lenses">
+  <!-- Row 2: Clean Underline Tabs -->
+  <nav class="v2-lens-bar" role="tablist" aria-label="Topic views">
     <div class="v2-lenses">
       <button type="button" class="v2-lens-tab" role="tab" data-lens="read" aria-selected="true">Read</button>
       <button type="button" class="v2-lens-tab" role="tab" data-lens="map" aria-selected="false">Map</button>
-      <button type="button" class="v2-lens-tab" role="tab" data-lens="sources" aria-selected="false">Sources <span class="v2-pill" id="sourcesLensCount">0</span></button>
+      <button type="button" class="v2-lens-tab" role="tab" data-lens="sources" aria-selected="false">Sources <span class="v2-tab-count">(<span id="sourcesLensCount">0</span>)</span></button>
     </div>
     <span class="v2-inline-status" id="topicGlobalStatus" aria-live="polite"></span>
   </nav>
@@ -127,14 +134,16 @@
       <!-- LENS 1: READ (Living Encyclopedia) -->
       <section id="lensRead" role="tabpanel" aria-label="Living Encyclopedia">
         <div class="v2-article-wrap">
+          <p class="v2-read-subtitle" id="topicDescLine" hidden></p>
+
           <div class="v2-article-bar">
             <div class="v2-article-meta" id="entryMeta">
               <span class="v2-pill" id="entryVersion">v1</span>
-              <span id="entryUpdated">Loading encyclopedia…</span>
+              <span id="entryUpdated">Loading…</span>
             </div>
             <div class="v2-article-actions">
               <button type="button" class="v2-btn subtle xs" id="refreshEntryBtn" title="Deterministic rebuild from Fact Ledger & Research Map (0 LLM calls)">Refresh</button>
-              <button type="button" class="v2-btn xs" id="polishEntryBtn" title="Polish Living Encyclopedia prose with AI (1 LLM call)">✦ Polish with AI</button>
+              <button type="button" class="v2-btn xs" id="polishEntryBtn" title="Polish Living Encyclopedia prose with AI (1 LLM call)">✦ Polish</button>
             </div>
           </div>
 
@@ -161,33 +170,24 @@
         </div>
       </section>
 
-      <!-- LENS 2: MAP (Visual Explorer) -->
+      <!-- LENS 2: MAP (Simplified Graph | Timeline + Claims Toggle) -->
       <section id="lensMap" role="tabpanel" aria-label="Visual Explorer" hidden>
         <div class="v2-map-card">
           <div class="v2-map-toolbar">
-            <div class="v2-mode-pills" id="mapLensSwitch" role="group" aria-label="Map mode">
-              <button type="button" class="v2-mode-pill" data-map-mode="constellation" aria-pressed="true">Constellation</button>
-              <button type="button" class="v2-mode-pill" data-map-mode="tree" aria-pressed="false">Citation Tree</button>
-              <button type="button" class="v2-mode-pill" data-map-mode="timeline" aria-pressed="false">Frontier Timeline</button>
-              <button type="button" class="v2-mode-pill" data-map-mode="evidence" aria-pressed="false">Evidence Claims</button>
+            <div class="v2-form-row">
+              <div class="v2-mode-pills" id="mapLensSwitch" role="group" aria-label="Map mode">
+                <button type="button" class="v2-mode-pill" data-map-mode="graph" aria-pressed="true">Graph</button>
+                <button type="button" class="v2-mode-pill" data-map-mode="timeline" aria-pressed="false">Timeline</button>
+              </div>
+              <button type="button" class="v2-toggle-pill" id="mapClaimsToggle" aria-pressed="false">Claims</button>
+              <button type="button" class="v2-toggle-pill red-pill" id="mapContestedToggle" aria-pressed="false" hidden>Contested</button>
+              <span class="v2-map-count" id="mapCountNote"></span>
             </div>
             <div class="v2-form-row">
-              <input id="mapSearch" class="v2-search-inline" type="search" placeholder="Search nodes…" autocomplete="off" aria-label="Search map nodes">
+              <input id="mapSearch" class="v2-search-inline" type="search" placeholder="Search…" autocomplete="off" aria-label="Search map">
               <button type="button" class="v2-btn subtle xs" id="mapFitBtn">Fit</button>
-              <button type="button" class="v2-btn subtle xs" id="mapRefreshBtn">Refresh</button>
+              <button type="button" class="v2-btn subtle xs" id="mapRefreshBtn" title="Refresh map">↻</button>
             </div>
-          </div>
-
-          <div class="v2-map-subbar" id="evidenceFiltersBar" hidden>
-            <div class="v2-atlas-group" id="egFilterPills" role="group" aria-label="Evidence claim filters">
-              <button type="button" class="v2-toggle-pill" data-eg-filter="all" aria-pressed="true">All</button>
-              <button type="button" class="v2-toggle-pill red-pill" data-eg-filter="contested" aria-pressed="false">Contested</button>
-              <button type="button" class="v2-toggle-pill red-pill" data-eg-filter="zombie" aria-pressed="false">Superseded / Zombie</button>
-              <button type="button" class="v2-toggle-pill" data-eg-filter="echo" aria-pressed="false">Echo</button>
-              <button type="button" class="v2-toggle-pill" data-eg-filter="single" aria-pressed="false">Single-source</button>
-              <button type="button" class="v2-toggle-pill" data-eg-filter="cross" aria-pressed="false">Cross-language</button>
-            </div>
-            <span class="v2-inline-status" id="egStatsNote"></span>
           </div>
 
           <div class="v2-map-stage" id="mapStage">
@@ -200,11 +200,6 @@
               </div>
               <div id="mapInspBody"></div>
             </aside>
-          </div>
-
-          <div class="v2-map-legend">
-            <span id="mapLegendText">● topic / subtopic · □ source · double-border bridge · ○ claim · <span class="v2-leg-red">● contradiction / zombie</span></span>
-            <span id="mapCountNote"></span>
           </div>
         </div>
       </section>
@@ -410,6 +405,9 @@
   };
 
   let allTopics = [];
+  let allTags = []; // [{ tag, topic_count, page_count }]
+  let topicTags = []; // ["rust", "zig"]
+  const pageTagsByURL = new Map(); // url -> ["benchmarks", ...]
   let intentsCatalog = FALLBACK_INTENTS.slice();
   let detail = null;
   let pages = [];
@@ -422,8 +420,9 @@
   let draftIntent = "default";
 
   let activeLens = "read"; // read | map | sources
-  let mapMode = "constellation"; // constellation | tree | timeline | evidence
-  let egFilter = "all";
+  let mapMode = "graph"; // graph | timeline
+  let mapShowClaims = false;
+  let mapOnlyContested = false;
   let cy = null;
   let mapNodeLookup = new Map();
 
@@ -436,16 +435,43 @@
   let activeAuditTab = "health";
   let usagePaused = false;
 
+  const isCuratedWork = (w) => w.verdict === "keep" || w.verdict === "maybe" || Boolean(w.source_id);
+
+  function sortYearsDesc(a, b) {
+    if (a === b) return 0;
+    if (!a) return 1; // Undated (0) goes far right (last)
+    if (!b) return -1;
+    return b - a;
+  }
+
+  function normalizeTag(raw) {
+    return String(raw || "")
+      .trim()
+      .replace(/^#+/, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9/_-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+  }
+
   // Wire topic-scoped export links immediately
-  $("expObsidian").href = `/api/export/obsidian?topic=${encodeURIComponent(topicID)}`;
-  $("expZoteroJson").href = `/api/export/zotero?format=csljson&topic=${encodeURIComponent(topicID)}`;
-  $("expZoteroBib").href = `/api/export/zotero?format=bib&topic=${encodeURIComponent(topicID)}`;
+  const obsidianHref = `/api/export/obsidian?topic=${encodeURIComponent(topicID)}`;
+  const zoteroJsonHref = `/api/export/zotero?format=csljson&topic=${encodeURIComponent(topicID)}`;
+  const zoteroBibHref = `/api/export/zotero?format=bib&topic=${encodeURIComponent(topicID)}`;
+  $("expObsidian").href = obsidianHref;
+  $("expZoteroJson").href = zoteroJsonHref;
+  $("expZoteroBib").href = zoteroBibHref;
   $("expAuditZip").href = `${labBase}/audit-bundle`;
+  $("topicExpObsidian").href = obsidianHref;
+  $("topicExpZoteroJson").href = zoteroJsonHref;
+  $("topicExpZoteroBib").href = zoteroBibHref;
   $("topAtlasLink").href = `/atlas?include=${encodeURIComponent(topicID)}`;
 
   // ---- Auth, Usage & Dropdowns ----
   api("/api/me").then((me) => {
-    if (me && me.username) $("who").textContent = me.username;
+    if (me && me.username) {
+      $("who").textContent = me.username;
+      $("who").hidden = false;
+    }
   }).catch(() => {});
 
   $("logout").addEventListener("click", async () => {
@@ -453,12 +479,13 @@
   });
 
   document.addEventListener("click", (e) => {
-    const menu = $("exportMenu");
-    if (menu.open && !menu.contains(e.target)) menu.open = false;
+    const topMenu = $("topMenu");
+    if (topMenu.open && !topMenu.contains(e.target)) topMenu.open = false;
+    const moreMenu = $("topicMoreMenu");
+    if (moreMenu.open && !moreMenu.contains(e.target)) moreMenu.open = false;
     const pop = $("intentPopover");
-    if (!pop.hidden && !pop.contains(e.target) && !$("intentBadgeBtn").contains(e.target)) {
+    if (!pop.hidden && !pop.contains(e.target) && !$("openIntentBtn").contains(e.target)) {
       pop.hidden = true;
-      $("intentBadgeBtn").setAttribute("aria-expanded", "false");
     }
   });
 
@@ -477,8 +504,8 @@
       usagePaused = Boolean(u.background_paused);
       $("usagePill").hidden = false;
       $("usagePill").classList.toggle("is-paused", usagePaused);
-      $("usageText").textContent = `${(totals.calls || 0).toLocaleString()} calls · ${fmtCompact(tok)} tok`;
-      $("usageBgBtn").textContent = usagePaused ? "Resume bg" : "Pause bg";
+      $("usageText").textContent = `${(totals.calls || 0).toLocaleString()} calls · ${fmtCompact(tok)}`;
+      $("usageBgBtn").textContent = usagePaused ? "Resume" : "Pause";
       $("usageBgBtn").setAttribute("aria-pressed", String(usagePaused));
     } catch (_) {
       $("usagePill").hidden = true;
@@ -494,6 +521,61 @@
     } finally {
       $("usageBgBtn").disabled = false;
     }
+  });
+
+  // ---- Inline Topic #tags ----
+  function renderTagDatalist() {
+    $("topicTagSuggestions").replaceChildren(...allTags.map((t) => el("option", { value: t.tag })));
+  }
+
+  async function loadAllTags() {
+    try {
+      const res = await api("/api/brain/tags");
+      allTags = (res && Array.isArray(res.tags)) ? res.tags : [];
+    } catch (_) {
+      allTags = [];
+    }
+    renderTagDatalist();
+  }
+
+  function renderTopicTags() {
+    $("topicTagsChips").replaceChildren(...topicTags.map((tag) => el("span", { class: "v2-inline-tag" },
+      "#" + tag,
+      el("button", {
+        type: "button",
+        class: "v2-inline-tag-x",
+        "aria-label": "Remove tag " + tag,
+        onclick: () => saveTopicTags(topicTags.filter((x) => x !== tag)),
+      }, "×"))));
+  }
+
+  async function saveTopicTags(nextTags) {
+    const prev = [...topicTags];
+    topicTags = nextTags;
+    renderTopicTags();
+    try {
+      const res = await send("PUT", `/api/brain/topics/${topicID}/tags`, { tags: nextTags });
+      topicTags = (res && Array.isArray(res.tags)) ? res.tags : nextTags;
+      renderTopicTags();
+      loadAllTags();
+    } catch (err) {
+      topicTags = prev;
+      renderTopicTags();
+      $("topicGlobalStatus").textContent = err.message || "Failed to save tags";
+    }
+  }
+
+  $("topicTagInput").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== ",") return;
+    e.preventDefault();
+    const added = $("topicTagInput").value.split(/[\s,]+/).map(normalizeTag).filter(Boolean);
+    if (!added.length) return;
+    $("topicTagInput").value = "";
+    const next = [...topicTags];
+    for (const tg of added) {
+      if (!next.includes(tg)) next.push(tg);
+    }
+    saveTopicTags(next);
   });
 
   // ---- Header & Intent Popover ----
@@ -515,22 +597,19 @@
     el("span", { class: "v2-intent-opt-desc" }, info.description || ""))));
   }
 
-  $("intentBadgeBtn").addEventListener("click", () => {
-    const open = $("intentPopover").hidden;
-    $("intentPopover").hidden = !open;
-    $("intentBadgeBtn").setAttribute("aria-expanded", String(open));
-    if (open) {
-      draftIntent = currentIntent.preset || "default";
-      $("intentCustomInput").value = currentIntent.custom || "";
-      $("intentCustomWrap").hidden = draftIntent !== "custom";
-      $("intentSaveStatus").textContent = "";
-      renderIntentPopover();
-    }
+  $("openIntentBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    $("topicMoreMenu").open = false;
+    draftIntent = currentIntent.preset || "default";
+    $("intentCustomInput").value = currentIntent.custom || "";
+    $("intentCustomWrap").hidden = draftIntent !== "custom";
+    $("intentSaveStatus").textContent = "";
+    renderIntentPopover();
+    $("intentPopover").hidden = false;
   });
 
   $("closeIntentBtn").addEventListener("click", () => {
     $("intentPopover").hidden = true;
-    $("intentBadgeBtn").setAttribute("aria-expanded", "false");
   });
 
   $("saveIntentBtn").addEventListener("click", async () => {
@@ -548,7 +627,6 @@
       currentIntent = { preset: saved.preset || draftIntent, custom: saved.custom || "" };
       $("intentBadgeText").textContent = currentIntent.preset;
       $("intentPopover").hidden = true;
-      $("intentBadgeBtn").setAttribute("aria-expanded", "false");
       loadSuggestions();
     } catch (err) {
       $("intentSaveStatus").className = "v2-inline-status error";
@@ -564,8 +642,18 @@
     const labDesc = (detail && detail.topic) || (meTopic && meTopic.description) || "";
     document.title = `${labName} · Arachne`;
     $("topicTitle").textContent = labName;
-    $("topicCrumb").textContent = labName;
-    $("topicDescLine").textContent = labDesc;
+
+    if (labDesc) {
+      $("topicDescLine").textContent = labDesc;
+      $("topicDescLine").hidden = false;
+    } else {
+      $("topicDescLine").hidden = true;
+    }
+
+    if (meTopic && Array.isArray(meTopic.tags)) {
+      topicTags = [...meTopic.tags];
+      renderTopicTags();
+    }
 
     if (meTopic && meTopic.intent_preset) {
       currentIntent.preset = meTopic.intent_preset;
@@ -577,15 +665,7 @@
       (meTopic && meTopic.page_count) || 0,
       pages.length,
       (detail && detail.sources ? detail.sources.length : 0));
-    const claimCount = (meTopic && meTopic.claim_count) || (evidenceGraph && evidenceGraph.stats ? evidenceGraph.stats.claims : 0);
-    const contested = Math.max(
-      (meTopic && meTopic.contested_count) || 0,
-      (entryData && entryData.conflicts ? entryData.conflicts.length : 0));
-
-    $("topicStatsPill").textContent = `${srcCount} ${srcCount === 1 ? "source" : "sources"} · ${claimCount} ${claimCount === 1 ? "claim" : "claims"}`;
     $("sourcesLensCount").textContent = String(srcCount);
-    $("topicContestedPill").hidden = contested === 0;
-    if (contested > 0) $("topicContestedText").textContent = `${contested} contested`;
   }
 
   // ---- 3 Quiet Lenses Switching ----
@@ -600,7 +680,7 @@
     $("lensSources").hidden = activeLens !== "sources";
 
     if (activeLens === "map") ensureMapLoaded();
-    if (activeLens === "sources") renderSourcesLens();
+    if (activeLens === "sources") ensureSourcesTagsLoaded().then(() => renderSourcesLens());
   }
 
   document.querySelectorAll(".v2-lens-tab").forEach((b) => {
@@ -1010,6 +1090,30 @@
     ];
   }
 
+  function syncPageTagsFromSources() {
+    for (const p of pages) {
+      if (p.url && Array.isArray(p.tags)) pageTagsByURL.set(p.url, [...p.tags]);
+    }
+    if (atlasGraph && Array.isArray(atlasGraph.nodes)) {
+      for (const n of atlasGraph.nodes) {
+        if (n.kind === "source" && n.url && Array.isArray(n.tags)) {
+          pageTagsByURL.set(n.url, [...n.tags]);
+        }
+      }
+    }
+  }
+
+  async function ensureSourcesTagsLoaded() {
+    if (!atlasGraph) {
+      try {
+        atlasGraph = await api(`/api/atlas/graph?include=${encodeURIComponent(topicID)}`);
+      } catch (_) {
+        atlasGraph = { nodes: [], edges: [], timeline: [], stats: {} };
+      }
+    }
+    syncPageTagsFromSources();
+  }
+
   async function ensureMapLoaded(force) {
     const tasks = [];
     if (force || !atlasGraph) {
@@ -1022,6 +1126,7 @@
       tasks.push(api(`${labBase}/evidence-graph`).then((eg) => { evidenceGraph = eg; }).catch(() => { evidenceGraph = null; }));
     }
     if (tasks.length) await Promise.all(tasks);
+    syncPageTagsFromSources();
     renderMapLens();
   }
 
@@ -1035,13 +1140,26 @@
     renderMapLens();
   });
 
-  $("egFilterPills").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-eg-filter]");
-    if (!btn) return;
-    egFilter = btn.dataset.egFilter;
-    document.querySelectorAll("#egFilterPills .v2-toggle-pill").forEach((b) => {
-      b.setAttribute("aria-pressed", String(b.dataset.egFilter === egFilter));
-    });
+  $("mapClaimsToggle").addEventListener("click", () => {
+    mapShowClaims = !mapShowClaims;
+    $("mapClaimsToggle").setAttribute("aria-pressed", String(mapShowClaims));
+    $("mapContestedToggle").hidden = !mapShowClaims;
+    if (!mapShowClaims) {
+      mapOnlyContested = false;
+      $("mapContestedToggle").setAttribute("aria-pressed", "false");
+    }
+    if (mapShowClaims && mapMode !== "graph") {
+      mapMode = "graph";
+      document.querySelectorAll("#mapLensSwitch .v2-mode-pill").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.dataset.mapMode === "graph"));
+      });
+    }
+    renderMapLens();
+  });
+
+  $("mapContestedToggle").addEventListener("click", () => {
+    mapOnlyContested = !mapOnlyContested;
+    $("mapContestedToggle").setAttribute("aria-pressed", String(mapOnlyContested));
     renderMapLens();
   });
 
@@ -1073,11 +1191,11 @@
   $("closeMapInspBtn").addEventListener("click", closeMapInspector);
 
   function renderMapLens() {
-    $("evidenceFiltersBar").hidden = mapMode !== "evidence";
     const isTimeline = mapMode === "timeline";
     $("mapCanvas").hidden = isTimeline;
     $("mapTimeline").hidden = !isTimeline;
     $("mapFitBtn").hidden = isTimeline;
+    $("mapContestedToggle").hidden = isTimeline || !mapShowClaims;
 
     if (isTimeline) {
       renderMapTimeline();
@@ -1087,89 +1205,15 @@
     const elements = [];
     mapNodeLookup = new Map();
 
-    if (mapMode === "constellation") {
-      const g = atlasGraph || { nodes: [], edges: [] };
-      const kept = new Set();
-      for (const n of (g.nodes || [])) {
-        kept.add(n.id);
-        mapNodeLookup.set(n.id, n);
-        elements.push({
-          data: {
-            id: n.id,
-            kind: n.kind,
-            label: n.label || n.title || n.text || n.id,
-            shortLabel: truncate(n.label || n.title || n.text || n.id, 24),
-            isBridge: n.is_bridge ? 1 : 0,
-            contested: n.contested ? 1 : 0,
-          },
-        });
-      }
-      for (const e of (g.edges || [])) {
-        if (!kept.has(e.from) || !kept.has(e.to)) continue;
-        elements.push({ data: { id: e.id, source: e.from, target: e.to, kind: e.kind } });
-      }
-      $("mapCountNote").textContent = `${kept.size} nodes · ${(g.edges || []).length} edges`;
-    } else if (mapMode === "tree") {
-      // Hierarchical subtopic -> works -> citation lineage tree
-      const rootID = "topic:" + topicID;
-      const rootTitle = (detail && detail.name) || "Topic";
-      elements.push({ data: { id: rootID, kind: "topic", label: rootTitle, shortLabel: truncate(rootTitle, 26) } });
-      mapNodeLookup.set(rootID, { kind: "topic", label: rootTitle });
-
-      const subList = (researchMap && researchMap.subtopics) || [];
-      const workList = (researchMap && researchMap.works) || [];
-      const linkList = (researchMap && researchMap.links) || [];
-      const kept = new Set([rootID]);
-
-      if (subList.length || workList.length) {
-        for (const st of subList) {
-          const sid = "sub:" + st.id;
-          kept.add(sid);
-          mapNodeLookup.set(sid, { kind: "subtopic", id: st.id, label: st.name, focus: st.focus });
-          elements.push({ data: { id: sid, kind: "subtopic", label: st.name, shortLabel: truncate(st.name, 22) } });
-          elements.push({ data: { id: "e:" + rootID + ":" + sid, source: rootID, target: sid, kind: "belongs_to" } });
-        }
-        for (const w of workList) {
-          if (w.verdict === "drop") continue;
-          const wid = "work:" + w.id;
-          kept.add(wid);
-          mapNodeLookup.set(wid, { kind: "work", work: w, label: w.title || w.url });
-          elements.push({ data: { id: wid, kind: "work", label: w.title || w.url, shortLabel: truncate(w.title || w.url, 22) } });
-          const parent = w.subtopic_id && kept.has("sub:" + w.subtopic_id) ? "sub:" + w.subtopic_id : rootID;
-          elements.push({ data: { id: "e:" + parent + ":" + wid, source: parent, target: wid, kind: "belongs_to" } });
-        }
-        for (const lk of linkList) {
-          const a = "work:" + lk.from;
-          const b = "work:" + lk.to;
-          if (kept.has(a) && kept.has(b)) {
-            elements.push({ data: { id: "cite:" + lk.from + ":" + lk.to, source: a, target: b, kind: "cites" } });
-          }
-        }
-      } else if (atlasGraph) {
-        for (const n of (atlasGraph.nodes || [])) {
-          if (n.kind !== "source" && n.kind !== "subtopic") continue;
-          kept.add(n.id);
-          mapNodeLookup.set(n.id, n);
-          elements.push({ data: { id: n.id, kind: n.kind, label: n.label || n.title || n.url, shortLabel: truncate(n.label || n.title || n.url, 22) } });
-          elements.push({ data: { id: "e:" + rootID + ":" + n.id, source: rootID, target: n.id, kind: "belongs_to" } });
-        }
-      }
-      $("mapCountNote").textContent = `${kept.size} tree nodes`;
-    } else if (mapMode === "evidence") {
+    if (mapShowClaims) {
       const eg = evidenceGraph;
       if (eg) {
-        const st = eg.stats || {};
-        $("egStatsNote").textContent = `${st.claims || 0} claims · ${st.sources || 0} sources · ${st.contradict_edges || 0} conflicts · ${st.zombie_claims || 0} zombie`;
         const zombieSet = new Set((eg.zombies || []).map((z) => z.claim_id));
         const keptClaims = new Set();
 
         for (const c of (eg.claims || [])) {
           const isZombie = zombieSet.has(c.id);
-          if (egFilter === "contested" && !c.contested) continue;
-          if (egFilter === "zombie" && !isZombie) continue;
-          if (egFilter === "echo" && !c.echo_chamber) continue;
-          if (egFilter === "single" && !c.single_source) continue;
-          if (egFilter === "cross" && !c.cross_language) continue;
+          if (mapOnlyContested && !c.contested && !isZombie) continue;
           const cid = "claim:" + c.id;
           keptClaims.add(cid);
           mapNodeLookup.set(cid, { kind: "eg_claim", claim: c, isZombie, label: c.claim });
@@ -1207,7 +1251,7 @@
         }
 
         for (const s of (eg.sources || [])) {
-          if (egFilter !== "all" && !keptSources.has(s.url)) continue;
+          if (mapOnlyContested && !keptSources.has(s.url)) continue;
           keptSources.add(s.url);
           const sid = "src:" + s.url;
           mapNodeLookup.set(sid, { kind: "eg_source", source: s, label: s.title || s.url });
@@ -1222,27 +1266,84 @@
           }
           elements.push(ed);
         }
-        $("mapCountNote").textContent = `${keptClaims.size} claims · ${keptSources.size} sources`;
+        $("mapCountNote").textContent = `${keptClaims.size} ${keptClaims.size === 1 ? "claim" : "claims"}`;
       } else {
-        $("egStatsNote").textContent = "No evidence graph yet.";
+        $("mapCountNote").textContent = "0 claims";
+      }
+    } else {
+      // Curated Graph: prefer atlasGraph curated nodes; fall back to curated researchMap works only (never pending candidates!)
+      const g = atlasGraph || { nodes: [], edges: [] };
+      const atlasSources = (g.nodes || []).filter((n) => n.kind === "source");
+      const curatedWorks = ((researchMap && researchMap.works) || []).filter(isCuratedWork);
+
+      if (atlasSources.length > 0) {
+        const kept = new Set();
+        for (const n of (g.nodes || [])) {
+          if (n.kind === "claim") continue;
+          kept.add(n.id);
+          mapNodeLookup.set(n.id, n);
+          elements.push({
+            data: {
+              id: n.id,
+              kind: n.kind,
+              label: n.label || n.title || n.text || n.id,
+              shortLabel: truncate(n.label || n.title || n.text || n.id, 24),
+              isBridge: n.is_bridge ? 1 : 0,
+              contested: n.contested ? 1 : 0,
+            },
+          });
+        }
+        for (const e of (g.edges || [])) {
+          if (!kept.has(e.from) || !kept.has(e.to)) continue;
+          elements.push({ data: { id: e.id, source: e.from, target: e.to, kind: e.kind } });
+        }
+        $("mapCountNote").textContent = `${atlasSources.length} ${atlasSources.length === 1 ? "work" : "works"}`;
+      } else if (curatedWorks.length > 0) {
+        const rootID = "topic:" + topicID;
+        const rootTitle = (detail && detail.name) || "Topic";
+        elements.push({ data: { id: rootID, kind: "topic", label: rootTitle, shortLabel: truncate(rootTitle, 26) } });
+        mapNodeLookup.set(rootID, { kind: "topic", label: rootTitle });
+
+        const subList = (researchMap && researchMap.subtopics) || [];
+        const linkList = (researchMap && researchMap.links) || [];
+        const kept = new Set([rootID]);
+
+        for (const st of subList) {
+          const sid = "sub:" + st.id;
+          kept.add(sid);
+          mapNodeLookup.set(sid, { kind: "subtopic", id: st.id, label: st.name, focus: st.focus });
+          elements.push({ data: { id: sid, kind: "subtopic", label: st.name, shortLabel: truncate(st.name, 22) } });
+          elements.push({ data: { id: "e:" + rootID + ":" + sid, source: rootID, target: sid, kind: "belongs_to" } });
+        }
+        for (const w of curatedWorks) {
+          const wid = "work:" + w.id;
+          kept.add(wid);
+          mapNodeLookup.set(wid, { kind: "work", work: w, label: w.title || w.url });
+          elements.push({ data: { id: wid, kind: "work", label: w.title || w.url, shortLabel: truncate(w.title || w.url, 22) } });
+          const parent = w.subtopic_id && kept.has("sub:" + w.subtopic_id) ? "sub:" + w.subtopic_id : rootID;
+          elements.push({ data: { id: "e:" + parent + ":" + wid, source: parent, target: wid, kind: "belongs_to" } });
+        }
+        for (const lk of linkList) {
+          const a = "work:" + lk.from;
+          const b = "work:" + lk.to;
+          if (kept.has(a) && kept.has(b)) {
+            elements.push({ data: { id: "cite:" + lk.from + ":" + lk.to, source: a, target: b, kind: "cites" } });
+          }
+        }
+        $("mapCountNote").textContent = `${curatedWorks.length} ${curatedWorks.length === 1 ? "work" : "works"}`;
+      } else {
+        $("mapCountNote").textContent = "0 works";
       }
     }
 
     if (cy) { cy.destroy(); cy = null; }
-    if (!elements.length) {
-      $("mapCountNote").textContent = "No nodes to display in this lens yet.";
-      return;
-    }
-
-    const layout = mapMode === "tree"
-      ? { name: "breadthfirst", directed: true, roots: `#topic\\:${topicID}`, spacingFactor: 1.2, padding: 32, animate: false }
-      : { name: "cose", idealEdgeLength: 85, nodeRepulsion: 4500, padding: 36, animate: false, randomize: false };
+    if (!elements.length) return;
 
     cy = cytoscape({
       container: $("mapCanvas"),
       elements,
       style: buildMapCyStyle(),
-      layout,
+      layout: { name: "cose", idealEdgeLength: 85, nodeRepulsion: 4500, padding: 36, animate: false, randomize: false },
       minZoom: 0.2,
       maxZoom: 3,
     });
@@ -1258,71 +1359,87 @@
 
   function renderMapTimeline() {
     const q = ($("mapSearch").value || "").trim().toLowerCase();
-    const subNames = new Map(((researchMap && researchMap.subtopics) || []).map((s) => [s.id, s.name]));
+    const curatedWorks = ((researchMap && researchMap.works) || []).filter(isCuratedWork);
+    const seenURLs = new Set();
     let items = [];
 
-    if (researchMap && (researchMap.works || []).length) {
-      items = researchMap.works.filter((w) => w.verdict !== "drop").map((w) => ({
+    for (const w of curatedWorks) {
+      if (w.url) seenURLs.add(w.url);
+      items.push({
         id: "work:" + w.id,
         title: w.title || w.url,
         url: w.url,
         domain: w.site || hostOf(w.url),
         year: w.year || 0,
         cited_by: w.cited_by || 0,
-        lane: subNames.get(w.subtopic_id) || "Topic Works",
         work: w,
-      }));
-    } else if (atlasGraph && (atlasGraph.timeline || []).length) {
-      items = atlasGraph.timeline.map((t) => ({
-        id: t.node_id,
-        title: t.title || t.url,
-        url: t.url,
-        domain: t.domain || hostOf(t.url),
-        year: t.year || 0,
-        cited_by: t.citation_count || 0,
-        lane: t.topic_name || "Topic Sources",
-        is_frontier: t.is_frontier,
-        node: t,
-      }));
+      });
+    }
+
+    if (atlasGraph && (atlasGraph.timeline || []).length) {
+      for (const t of atlasGraph.timeline) {
+        if (t.url && seenURLs.has(t.url)) continue;
+        if (t.url) seenURLs.add(t.url);
+        items.push({
+          id: t.node_id,
+          title: t.title || t.url,
+          url: t.url,
+          domain: t.domain || hostOf(t.url),
+          year: t.year || 0,
+          cited_by: t.citation_count || 0,
+          is_frontier: t.is_frontier,
+          node: t,
+        });
+      }
+    }
+
+    if (!items.length && atlasGraph && (atlasGraph.nodes || []).length) {
+      for (const n of atlasGraph.nodes) {
+        if (n.kind !== "source") continue;
+        if (n.url && seenURLs.has(n.url)) continue;
+        if (n.url) seenURLs.add(n.url);
+        items.push({
+          id: n.id,
+          title: n.title || n.label || n.url,
+          url: n.url,
+          domain: n.domain || hostOf(n.url),
+          year: n.year || 0,
+          cited_by: n.citation_count || 0,
+          node: n,
+        });
+      }
     }
 
     if (q) {
-      items = items.filter((it) => (it.title || "").toLowerCase().includes(q) || (it.domain || "").toLowerCase().includes(q) || (it.lane || "").toLowerCase().includes(q));
+      items = items.filter((it) => (it.title || "").toLowerCase().includes(q) || (it.domain || "").toLowerCase().includes(q));
     }
 
+    $("mapCountNote").textContent = `${items.length} ${items.length === 1 ? "work" : "works"}`;
+
     if (!items.length) {
-      $("mapTimeline").replaceChildren(el("div", { class: "v2-empty" }, "No dated works or sources yet for the Frontier Timeline."));
-      $("mapCountNote").textContent = "0 timeline items";
+      $("mapTimeline").replaceChildren(el("div", { class: "v2-empty" }, "No curated works yet."));
       return;
     }
 
-    const lanes = new Map();
+    const byYr = new Map();
     for (const it of items) {
-      if (!lanes.has(it.lane)) lanes.set(it.lane, new Map());
-      const byYr = lanes.get(it.lane);
       const yr = it.year || 0;
       if (!byYr.has(yr)) byYr.set(yr, []);
       byYr.get(yr).push(it);
     }
 
-    $("mapCountNote").textContent = `${items.length} works across ${lanes.size} ${lanes.size === 1 ? "lane" : "lanes"}`;
+    const years = [...byYr.keys()].sort(sortYearsDesc);
 
-    $("mapTimeline").replaceChildren(...[...lanes.entries()].map(([laneName, byYr]) => {
-      const years = [...byYr.keys()].sort((a, b) => a - b);
-      return el("section", { class: "v2-timeline-lane" },
-        el("div", { class: "v2-timeline-lane-head" },
-          el("span", {}, laneName),
-          el("span", { class: "v2-muted" }, `${years[0] || "Undated"} → ${years[years.length - 1] || "Undated"}`)),
-        el("div", { class: "v2-timeline-track" }, years.map((yr) => el("div", { class: "v2-timeline-year-col" },
-          el("span", { class: "v2-timeline-year-label" }, yr ? String(yr) : "Undated"),
-          ...byYr.get(yr).map((it) => el("button", {
-            type: "button",
-            class: "v2-timeline-node" + (it.is_frontier ? " is-frontier" : ""),
-            onclick: () => inspectMapNode(it.work ? { kind: "work", work: it.work } : { kind: "source", title: it.title, url: it.url, domain: it.domain, year: it.year }),
-          },
-          el("span", { class: "v2-timeline-node-title" }, it.title),
-          el("span", { class: "v2-timeline-node-meta" }, [it.domain, it.cited_by ? `${it.cited_by} cites` : null].filter(Boolean).join(" · "))))))));
-    }));
+    $("mapTimeline").replaceChildren(
+      el("div", { class: "v2-timeline-track" }, years.map((yr) => el("div", { class: "v2-timeline-year-col" },
+        el("span", { class: "v2-timeline-year-label" }, yr ? String(yr) : "Undated"),
+        ...byYr.get(yr).map((it) => el("button", {
+          type: "button",
+          class: "v2-timeline-node" + (it.is_frontier ? " is-frontier" : ""),
+          onclick: () => inspectMapNode(it.work ? { kind: "work", work: it.work } : { kind: "source", title: it.title, url: it.url, domain: it.domain, year: it.year }),
+        },
+        el("span", { class: "v2-timeline-node-title" }, it.title),
+        el("span", { class: "v2-timeline-node-meta" }, [it.domain, it.cited_by ? `${it.cited_by} cites` : null].filter(Boolean).join(" · "))))))));
   }
 
   function inspectMapNode(item) {
@@ -1340,6 +1457,7 @@
           w.verdict = updated.verdict || verdict;
           statusNote.textContent = `Marked ${w.verdict}`;
           inspectMapNode(item);
+          renderMapLens();
         } catch (err) {
           statusNote.textContent = err.message || "Update failed";
         }
@@ -1548,14 +1666,18 @@
   }
 
   function renderSourcesLens() {
-    const q = ($("sourcesSearch").value || "").trim().toLowerCase();
+    const rawQ = ($("sourcesSearch").value || "").trim().toLowerCase();
+    const q = rawQ.replace(/^#/, "");
     let list = buildCombinedLibrary();
     if (srcStatusFilter !== "all") list = list.filter((it) => it.status === srcStatusFilter);
     if (q) {
-      list = list.filter((it) =>
-        (it.title || "").toLowerCase().includes(q) ||
-        (it.url || "").toLowerCase().includes(q) ||
-        (it.domain || "").toLowerCase().includes(q));
+      list = list.filter((it) => {
+        const ptags = pageTagsByURL.get(it.url) || [];
+        return (it.title || "").toLowerCase().includes(q) ||
+          (it.url || "").toLowerCase().includes(q) ||
+          (it.domain || "").toLowerCase().includes(q) ||
+          ptags.some((tg) => tg.toLowerCase().includes(q));
+      });
     }
 
     const host = $("sourcesList");
@@ -1564,40 +1686,58 @@
       return;
     }
 
-    const siblingTopics = allTopics.filter((t) => t.id.toLowerCase() !== topicID);
-
     host.replaceChildren(...list.map((it) => {
       const tagStatus = el("span", { class: "v2-inline-status" }, "");
       const statusCls = it.status === "read" ? "v2-pill ok" : it.status === "dropped" ? "v2-pill red" : "v2-pill";
+      const curTags = pageTagsByURL.get(it.url) || [];
 
-      const tagRow = siblingTopics.length
-        ? el("div", { class: "v2-lib-tags" },
-          el("span", { class: "v2-muted v2-mono" }, "Cross-link:"),
-          ...siblingTopics.slice(0, 8).map((st) => {
-            const isOn = it.topicIDs && it.topicIDs.has(st.id.toLowerCase());
-            return el("button", {
-              type: "button",
-              class: "v2-tag-chip" + (isOn ? " is-on" : ""),
-              onclick: async () => {
-                tagStatus.textContent = "Saving…";
-                try {
-                  if (isOn) {
-                    await api(`/api/brain/topics/${st.id}/pages?page_url=${encodeURIComponent(it.url)}`, { method: "DELETE" });
-                    it.topicIDs.delete(st.id.toLowerCase());
-                  } else {
-                    await send("POST", `/api/brain/topics/${st.id}/pages`, { page_url: it.url });
-                    it.topicIDs.add(st.id.toLowerCase());
-                  }
-                  renderSourcesLens();
-                } catch (err) {
-                  tagStatus.textContent = err.message || "Failed";
-                  tagStatus.className = "v2-inline-status error";
-                }
-              },
-            }, (isOn ? "✓ " : "+ ") + st.name);
-          }),
-          tagStatus)
-        : null;
+      const savePageTags = async (nextTags) => {
+        tagStatus.className = "v2-inline-status";
+        tagStatus.textContent = "Saving…";
+        try {
+          const res = await send("PUT", "/api/brain/pages/tags", { page_url: it.url, tags: nextTags });
+          const saved = (res && Array.isArray(res.tags)) ? res.tags : nextTags;
+          pageTagsByURL.set(it.url, saved);
+          loadAllTags();
+          renderSourcesLens();
+        } catch (err) {
+          tagStatus.textContent = err.message || "Failed";
+          tagStatus.className = "v2-inline-status error";
+        }
+      };
+
+      const addTagInput = el("input", {
+        type: "text",
+        class: "v2-tag-inline-input",
+        list: "topicTagSuggestions",
+        placeholder: "+ tag",
+        autocomplete: "off",
+        "aria-label": "Add source tag",
+        onkeydown: (e) => {
+          if (e.key !== "Enter" && e.key !== ",") return;
+          e.preventDefault();
+          const added = e.currentTarget.value.split(/[\s,]+/).map(normalizeTag).filter(Boolean);
+          if (!added.length) return;
+          e.currentTarget.value = "";
+          const next = [...curTags];
+          for (const tg of added) {
+            if (!next.includes(tg)) next.push(tg);
+          }
+          savePageTags(next);
+        },
+      });
+
+      const tagRow = el("div", { class: "v2-inline-tags" },
+        ...curTags.map((tg) => el("span", { class: "v2-inline-tag" },
+          "#" + tg,
+          el("button", {
+            type: "button",
+            class: "v2-inline-tag-x",
+            "aria-label": "Remove tag " + tg,
+            onclick: () => savePageTags(curTags.filter((x) => x !== tg)),
+          }, "×"))),
+        addTagInput,
+        tagStatus);
 
       return el("article", { class: "v2-lib-row" },
         el("div", { class: "v2-lib-top" },
@@ -2055,7 +2195,10 @@
     $("auditDrawer").hidden = true;
   }
 
-  $("openAuditBtn").addEventListener("click", () => openAuditDrawer("health"));
+  $("openAuditBtn").addEventListener("click", () => {
+    $("topicMoreMenu").open = false;
+    openAuditDrawer("health");
+  });
   $("auditClose").addEventListener("click", closeAuditDrawer);
   $("auditBackdrop").addEventListener("click", closeAuditDrawer);
 
@@ -2429,13 +2572,12 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if ($("topMenu").open) $("topMenu").open = false;
+      if ($("topicMoreMenu").open) $("topicMoreMenu").open = false;
       if (!$("provDrawer").hidden) closeProvenance();
       else if (!$("auditDrawer").hidden) closeAuditDrawer();
       else if (!$("zoteroModal").hidden) closeZoteroModal();
-      else if (!$("intentPopover").hidden) {
-        $("intentPopover").hidden = true;
-        $("intentBadgeBtn").setAttribute("aria-expanded", "false");
-      }
+      else if (!$("intentPopover").hidden) $("intentPopover").hidden = true;
     }
   });
 
@@ -2447,10 +2589,11 @@
       api("/api/brain/topics").then((t) => { allTopics = t.topics || []; }).catch(async () => {
         try {
           const l = await api("/api/labs");
-          allTopics = (l.labs || []).map((x) => ({ id: x.id, name: x.name, description: x.topic, page_count: x.pages }));
+          allTopics = (l.labs || []).map((x) => ({ id: x.id, name: x.name, description: x.topic, page_count: x.pages, tags: [] }));
         } catch (_) {}
       }),
     ]);
+    syncPageTagsFromSources();
     updateHeaderStats();
   }
 
@@ -2462,6 +2605,7 @@
 
     await Promise.all([
       loadCoreTopicData(),
+      loadAllTags(),
       api("/api/intents").then((r) => { if (r && r.intents && r.intents.length) intentsCatalog = r.intents; }).catch(() => {}),
       loadUsage(),
     ]);
