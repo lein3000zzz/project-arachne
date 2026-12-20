@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"web-crawler/internal/brain"
 	"web-crawler/internal/copies"
 )
 
@@ -36,12 +37,14 @@ const (
 
 var ErrInvalid = errors.New("invalid atlas filter")
 
-// AtlasFilter applies tri-state topic scope filtering.
-// Exclude always wins when a source or topic belongs to both Include and Exclude.
+// AtlasFilter applies tri-state topic and tag scope filtering.
+// Exclude / ExcludeTags always win on overlapping sources or topics.
 type AtlasFilter struct {
-	Include []string `json:"include,omitempty"`
-	Exclude []string `json:"exclude,omitempty"`
-	Match   string   `json:"match,omitempty"`
+	Include     []string `json:"include,omitempty"`
+	Exclude     []string `json:"exclude,omitempty"`
+	IncludeTags []string `json:"include_tags,omitempty"`
+	ExcludeTags []string `json:"exclude_tags,omitempty"`
+	Match       string   `json:"match,omitempty"`
 }
 
 // Normalize validates and canonicalizes filter values.
@@ -55,9 +58,11 @@ func (f AtlasFilter) Normalize() (AtlasFilter, error) {
 	}
 
 	return AtlasFilter{
-		Include: normalizeIDs(f.Include),
-		Exclude: normalizeIDs(f.Exclude),
-		Match:   match,
+		Include:     normalizeIDs(f.Include),
+		Exclude:     normalizeIDs(f.Exclude),
+		IncludeTags: brain.NormalizeTags(f.IncludeTags),
+		ExcludeTags: brain.NormalizeTags(f.ExcludeTags),
+		Match:       match,
 	}, nil
 }
 
@@ -104,6 +109,7 @@ type AtlasNode struct {
 	CrossLanguage    bool     `json:"cross_language,omitempty"`
 	Quote            string   `json:"quote,omitempty"`
 	TopicIDs         []string `json:"topic_ids,omitempty"`
+	Tags             []string `json:"tags,omitempty"`
 }
 
 // AtlasEdge connects nodes across membership, citation, support, contradiction, and topic bridges.
@@ -162,6 +168,7 @@ type TopicRecord struct {
 	Slug         string
 	Intent       string
 	Encyclopedia string
+	Tags         []string `json:"tags,omitempty"`
 	UpdatedAt    time.Time
 }
 
@@ -187,6 +194,7 @@ type SourceRecord struct {
 	ReadStatus     string
 	TopicIDs       []string
 	SubtopicIDs    []string
+	Tags           []string `json:"tags,omitempty"`
 	Sketch         copies.Sketch
 }
 
@@ -253,9 +261,11 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 	norm, err := filter.Normalize()
 	if err != nil {
 		norm = AtlasFilter{
-			Include: normalizeIDs(filter.Include),
-			Exclude: normalizeIDs(filter.Exclude),
-			Match:   MatchAny,
+			Include:     normalizeIDs(filter.Include),
+			Exclude:     normalizeIDs(filter.Exclude),
+			IncludeTags: brain.NormalizeTags(filter.IncludeTags),
+			ExcludeTags: brain.NormalizeTags(filter.ExcludeTags),
+			Match:       MatchAny,
 		}
 	}
 
@@ -268,12 +278,15 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 
 	includeSet := toSet(norm.Include)
 	excludeSet := toSet(norm.Exclude)
-	hasInclude := len(includeSet) > 0
+	includeTagSet := toSet(norm.IncludeTags)
+	excludeTagSet := toSet(norm.ExcludeTags)
+	hasIncludeTopics := len(includeSet) > 0
+	hasIncludeTags := len(includeTagSet) > 0
+	hasInclude := hasIncludeTopics || hasIncludeTags
 
-	// 1. Index topics and determine active topics (Exclude always wins).
+	// 1. Index all topics and normalize their tags before source inheritance.
 	allTopics := make(map[string]TopicRecord, len(snapshot.Topics))
-	activeTopics := make(map[string]TopicRecord, len(snapshot.Topics))
-	activeTopicOrder := make([]TopicRecord, 0, len(snapshot.Topics))
+	allTopicOrder := make([]TopicRecord, 0, len(snapshot.Topics))
 
 	for _, t := range snapshot.Topics {
 		id := strings.ToLower(strings.TrimSpace(t.ID))
@@ -284,37 +297,28 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 		if t.Slug == "" {
 			t.Slug = Slug(t.Name)
 		}
+		t.Tags = brain.NormalizeTags(t.Tags)
 		if _, exists := allTopics[id]; exists {
 			continue
 		}
 		allTopics[id] = t
-
-		if excludeSet[id] {
-			continue
-		}
-		if hasInclude && !includeSet[id] {
-			continue
-		}
-		activeTopics[id] = t
-		activeTopicOrder = append(activeTopicOrder, t)
+		allTopicOrder = append(allTopicOrder, t)
 	}
-
-	slices.SortFunc(activeTopicOrder, func(a, b TopicRecord) int {
-		return cmp.Or(cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.ID, b.ID))
-	})
 
 	// 2. Merge duplicate source records by URL before applying scope rules.
 	mergedSources, sourceOrder := mergeSources(snapshot.Sources)
 
-	// 3. Apply tri-state scope filtering to sources (Exclude always wins).
+	// 3. Apply tri-state topic + tag scope filtering to sources (Exclude / ExcludeTags always win).
 	survivingSources := make(map[string]*SourceRecord, len(mergedSources))
 	survivingSourceOrder := make([]string, 0, len(sourceOrder))
+	topicsWithSurvivingSources := make(map[string]bool, len(allTopics))
 
 	for _, u := range sourceOrder {
 		src := mergedSources[u]
 		rawTopics := normalizeIDs(src.TopicIDs)
-		hitsExclude := anyInSet(rawTopics, excludeSet)
-		matchesPositive := matchesScopePositive(rawTopics, includeSet, excludeSet, norm.Match)
+		effectiveTags := effectiveSourceTags(src.Tags, rawTopics, allTopics)
+		hitsExclude := anyInSet(rawTopics, excludeSet) || anyInSet(effectiveTags, excludeTagSet)
+		matchesPositive := matchesScopePositive(rawTopics, effectiveTags, includeSet, excludeSet, includeTagSet, excludeTagSet, norm.Match)
 
 		if hitsExclude {
 			if matchesPositive {
@@ -327,23 +331,23 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 			continue
 		}
 
-		var keptTopics []string
-		if len(allTopics) > 0 {
+		if len(allTopics) > 0 && hasIncludeTopics && !hasIncludeTags {
+			hasValidIncluded := false
 			for _, tid := range rawTopics {
-				if _, ok := activeTopics[tid]; ok {
-					keptTopics = append(keptTopics, tid)
+				if _, ok := allTopics[tid]; ok && includeSet[tid] {
+					hasValidIncluded = true
+					break
 				}
 			}
-			if hasInclude && len(keptTopics) == 0 {
+			if !hasValidIncluded {
 				continue
 			}
-		} else {
-			keptTopics = rawTopics
 		}
 
 		cp := *src
-		cp.TopicIDs = keptTopics
+		cp.TopicIDs = rawTopics
 		cp.SubtopicIDs = normalizeIDs(src.SubtopicIDs)
+		cp.Tags = effectiveTags
 		if cp.Domain == "" {
 			cp.Domain = URLDomain(cp.URL)
 		}
@@ -353,6 +357,60 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 
 		survivingSources[u] = &cp
 		survivingSourceOrder = append(survivingSourceOrder, u)
+		for _, tid := range rawTopics {
+			if t, ok := allTopics[tid]; ok && !excludeSet[tid] && !anyInSet(t.Tags, excludeTagSet) {
+				topicsWithSurvivingSources[tid] = true
+			}
+		}
+	}
+
+	// 4. Determine active topics (Exclude / ExcludeTags always win; topics owning surviving tagged sources stay active).
+	activeTopics := make(map[string]TopicRecord, len(allTopics))
+	activeTopicOrder := make([]TopicRecord, 0, len(allTopics))
+
+	for _, t := range allTopicOrder {
+		if excludeSet[t.ID] || anyInSet(t.Tags, excludeTagSet) {
+			continue
+		}
+
+		keep := false
+		switch {
+		case !hasInclude:
+			keep = true
+		case !hasIncludeTags:
+			keep = includeSet[t.ID]
+		case hasIncludeTopics && norm.Match == MatchAll:
+			keep = includeSet[t.ID] && (allInSet(includeTagSet, t.Tags) || topicsWithSurvivingSources[t.ID])
+		case hasIncludeTopics:
+			keep = includeSet[t.ID] || anyInSet(t.Tags, includeTagSet) || topicsWithSurvivingSources[t.ID]
+		case norm.Match == MatchAll:
+			keep = allInSet(includeTagSet, t.Tags) || topicsWithSurvivingSources[t.ID]
+		default:
+			keep = anyInSet(t.Tags, includeTagSet) || topicsWithSurvivingSources[t.ID]
+		}
+		if !keep {
+			continue
+		}
+
+		activeTopics[t.ID] = t
+		activeTopicOrder = append(activeTopicOrder, t)
+	}
+
+	slices.SortFunc(activeTopicOrder, func(a, b TopicRecord) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.ID, b.ID))
+	})
+
+	if len(allTopics) > 0 {
+		for _, u := range survivingSourceOrder {
+			src := survivingSources[u]
+			keptTopics := make([]string, 0, len(src.TopicIDs))
+			for _, tid := range src.TopicIDs {
+				if _, ok := activeTopics[tid]; ok {
+					keptTopics = append(keptTopics, tid)
+				}
+			}
+			src.TopicIDs = keptTopics
+		}
 	}
 
 	// 4. Filter subtopics belonging to active topics.
@@ -455,10 +513,11 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 		} else {
 			// Synthetic claim without a source URL: apply tri-state scope directly.
 			rawTopics := normalizeIDs(f.TopicIDs)
-			if anyInSet(rawTopics, excludeSet) {
+			effectiveTags := effectiveSourceTags(nil, rawTopics, allTopics)
+			if anyInSet(rawTopics, excludeSet) || anyInSet(effectiveTags, excludeTagSet) {
 				continue
 			}
-			if hasInclude && !matchesScopePositive(rawTopics, includeSet, excludeSet, norm.Match) {
+			if hasInclude && !matchesScopePositive(rawTopics, effectiveTags, includeSet, excludeSet, includeTagSet, excludeTagSet, norm.Match) {
 				continue
 			}
 			var kept []string
@@ -711,6 +770,7 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 			IsBridge:      isBridge,
 			SubtopicIDs:   slices.Clone(src.SubtopicIDs),
 			TopicIDs:      slices.Clone(src.TopicIDs),
+			Tags:          slices.Clone(src.Tags),
 		})
 
 		for _, tid := range src.TopicIDs {
@@ -823,6 +883,7 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 			ClaimCount:     topicClaims[t.ID],
 			ContestedCount: topicContested[t.ID],
 			TopicIDs:       []string{t.ID},
+			Tags:           slices.Clone(t.Tags),
 		})
 	}
 
@@ -938,6 +999,7 @@ func mergeSources(records []SourceRecord) (map[string]*SourceRecord, []string) {
 			cp := r
 			cp.TopicIDs = normalizeIDs(r.TopicIDs)
 			cp.SubtopicIDs = normalizeIDs(r.SubtopicIDs)
+			cp.Tags = brain.NormalizeTags(r.Tags)
 			if r.PublishedAt != nil {
 				t := r.PublishedAt.UTC()
 				cp.PublishedAt = &t
@@ -984,6 +1046,7 @@ func mergeSources(records []SourceRecord) (map[string]*SourceRecord, []string) {
 
 		existing.TopicIDs = normalizeIDs(append(existing.TopicIDs, r.TopicIDs...))
 		existing.SubtopicIDs = normalizeIDs(append(existing.SubtopicIDs, r.SubtopicIDs...))
+		existing.Tags = brain.NormalizeTags(append(existing.Tags, r.Tags...))
 	}
 
 	slices.Sort(order)
@@ -1007,29 +1070,59 @@ func readStatusRank(status string) int {
 	}
 }
 
-func matchesScopePositive(itemTopics []string, includeSet, excludeSet map[string]bool, match string) bool {
-	if len(includeSet) == 0 {
-		// Without an Include filter, positive membership means the item belongs to
-		// at least one non-excluded topic (used to detect overlap items dropped by Exclude).
-		for _, tid := range itemTopics {
-			if !excludeSet[tid] {
-				return true
-			}
+func effectiveSourceTags(ownTags, topicIDs []string, allTopics map[string]TopicRecord) []string {
+	var combined []string
+	if len(ownTags) > 0 {
+		combined = append(combined, ownTags...)
+	}
+	for _, tid := range topicIDs {
+		if t, ok := allTopics[tid]; ok && len(t.Tags) > 0 {
+			combined = append(combined, t.Tags...)
 		}
-		return false
+	}
+	return brain.NormalizeTags(combined)
+}
+
+func matchesScopePositive(
+	itemTopics, itemTags []string,
+	includeTopics, excludeTopics map[string]bool,
+	includeTags, excludeTags map[string]bool,
+	match string,
+) bool {
+	hasIncTopics := len(includeTopics) > 0
+	hasIncTags := len(includeTags) > 0
+	if !hasIncTopics && !hasIncTags {
+		if len(excludeTopics) > 0 {
+			// Without an Include filter, positive membership for topic exclusions means
+			// the item belongs to at least one non-excluded topic (or is untopiced when excluded by tag).
+			for _, tid := range itemTopics {
+				if !excludeTopics[tid] {
+					return true
+				}
+			}
+			return len(itemTopics) == 0 && len(excludeTags) > 0
+		}
+		return len(excludeTags) > 0
 	}
 
 	if match == MatchAll {
-		itemSet := toSet(itemTopics)
-		for tid := range includeSet {
-			if !itemSet[tid] {
-				return false
-			}
-		}
-		return true
+		return allInSet(includeTopics, itemTopics) && allInSet(includeTags, itemTags)
 	}
 
-	return anyInSet(itemTopics, includeSet)
+	return anyInSet(itemTopics, includeTopics) || anyInSet(itemTags, includeTags)
+}
+
+func allInSet(required map[string]bool, items []string) bool {
+	if len(required) == 0 {
+		return true
+	}
+	itemSet := toSet(items)
+	for k := range required {
+		if !itemSet[k] {
+			return false
+		}
+	}
+	return true
 }
 
 type factStatement struct {

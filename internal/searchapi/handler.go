@@ -236,6 +236,9 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 		maxLimit:       cfg.MaxLimit,
 	}
 	mux.Handle("GET /api/brain/topics", signIn.api(brainAPI.topics))
+	mux.Handle("GET /api/brain/tags", signIn.api(brainAPI.tags))
+	mux.Handle("PUT /api/brain/topics/{id}/tags", signIn.api(brainAPI.setTopicTags))
+	mux.Handle("PUT /api/brain/pages/tags", signIn.api(brainAPI.setPageTags))
 	mux.Handle("POST /api/brain/scope/preview", signIn.api(brainAPI.previewScope))
 	mux.Handle("POST /api/brain/ask", signIn.api(brainAPI.ask))
 	mux.Handle("POST /api/brain/search", signIn.api(brainAPI.search))

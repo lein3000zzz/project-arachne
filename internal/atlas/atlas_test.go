@@ -458,3 +458,78 @@ func TestServiceValidatesFilter(t *testing.T) {
 		t.Fatalf("unexpected graph result: filter=%+v stats=%+v", g.Filter, g.Stats)
 	}
 }
+
+func TestBuildAtlasTagsAndTriStateTagScope(t *testing.T) {
+	snap := sampleSnapshot()
+	snap.Topics[0].Tags = []string{"#AI", "ML"}
+	snap.Topics[1].Tags = []string{"bio"}
+	snap.Topics[2].Tags = []string{"policy"}
+	// Give the bio-only source a direct page tag #ml, and the undated AI source a direct page tag #draft.
+	snap.Sources[2].Tags = []string{"#ML"}
+	snap.Sources[5].Tags = []string{"draft"}
+
+	// 1. Unfiltered graph attaches topic tags and effective source tags (own ∪ topics).
+	whole := BuildAtlas(snap, AtlasFilter{})
+	nodeByID := make(map[string]AtlasNode, len(whole.Nodes))
+	for _, n := range whole.Nodes {
+		nodeByID[n.ID] = n
+	}
+	if !slices.Equal(nodeByID["topic:"+topicAI].Tags, []string{"ai", "ml"}) {
+		t.Fatalf("topicAI tags = %v, want [ai ml]", nodeByID["topic:"+topicAI].Tags)
+	}
+	if !slices.Equal(nodeByID["source:https://nature.com/articles/bridge-fold-2024"].Tags, []string{"ai", "bio", "ml"}) {
+		t.Fatalf("bridge source tags = %v, want [ai bio ml]", nodeByID["source:https://nature.com/articles/bridge-fold-2024"].Tags)
+	}
+	if !slices.Equal(nodeByID["source:https://bio.example.org/wetlab-2025"].Tags, []string{"bio", "ml"}) {
+		t.Fatalf("wetlab source tags = %v, want [bio ml]", nodeByID["source:https://bio.example.org/wetlab-2025"].Tags)
+	}
+
+	// 2. IncludeTags:["ml"], ExcludeTags:["bio", "draft"] -> ExcludeTags ALWAYS wins and counts overlaps!
+	// Positive matches for #ml: arxiv(ai,ml), bridge(ai,bio,ml), wetlab(bio,ml), ai-act(ai,ml,policy), undated(ai,ml,draft) -> 5 sources.
+	// Excluded by #bio or #draft: bridge, wetlab, undated -> 3 overlap sources removed; 2 survive (arxiv, ai-act).
+	g := BuildAtlas(snap, AtlasFilter{
+		IncludeTags: []string{"#ML"},
+		ExcludeTags: []string{"#bio", "draft"},
+		Match:       MatchAny,
+	})
+	if g.Stats.TotalSources != 2 {
+		t.Fatalf("TotalSources = %d, want 2", g.Stats.TotalSources)
+	}
+	if g.Stats.ExcludedOverlapSources != 3 {
+		t.Fatalf("ExcludedOverlapSources = %d, want 3", g.Stats.ExcludedOverlapSources)
+	}
+	// Topic Bio has tag #bio so it must be excluded; AI (has #ml) and Policy (owns surviving ai-act) stay active.
+	if g.Stats.TotalTopics != 2 {
+		t.Fatalf("TotalTopics = %d, want 2 (AI and Policy)", g.Stats.TotalTopics)
+	}
+	for _, n := range g.Nodes {
+		if n.Kind == NodeTopic && n.TopicID == topicBio {
+			t.Fatalf("topicBio with excluded tag #bio must not survive")
+		}
+		if n.Kind == NodeSource && (n.URL == "https://nature.com/articles/bridge-fold-2024" ||
+			n.URL == "https://bio.example.org/wetlab-2025" ||
+			n.URL == "https://undated.example.org/notes") {
+			t.Fatalf("excluded source %s must not survive", n.URL)
+		}
+	}
+
+	// 3. MatchAll across IncludeTags:["ml", "bio"] -> only bridge and wetlab survive.
+	inter := BuildAtlas(snap, AtlasFilter{
+		IncludeTags: []string{"ml", "bio"},
+		Match:       MatchAll,
+	})
+	if inter.Stats.TotalSources != 2 {
+		t.Fatalf("MatchAll TotalSources = %d, want 2 (bridge + wetlab)", inter.Stats.TotalSources)
+	}
+	if inter.Stats.TotalTopics != 2 {
+		t.Fatalf("MatchAll TotalTopics = %d, want 2 (AI + Bio)", inter.Stats.TotalTopics)
+	}
+
+	// 4. ExcludeTags alone ("draft") -> removes only undated source and increments ExcludedOverlapSources.
+	excOnly := BuildAtlas(snap, AtlasFilter{
+		ExcludeTags: []string{"draft"},
+	})
+	if excOnly.Stats.TotalSources != 5 || excOnly.Stats.ExcludedOverlapSources != 1 {
+		t.Fatalf("exclude-only stats = %+v, want 5 sources and 1 overlap", excOnly.Stats)
+	}
+}

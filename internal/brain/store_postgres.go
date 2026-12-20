@@ -3,6 +3,7 @@ package brain
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -29,7 +30,7 @@ func isInvalidUUID(err error) bool {
 
 const topicSummaryCTE = `
 	WITH user_labs AS (
-		SELECT id, name, slug, topic, intent_preset, custom_intent, updated_at
+		SELECT id, name, slug, topic, intent_preset, custom_intent, coalesce(tags, '{}') AS tags, updated_at
 		FROM labs
 		WHERE owner_id = $1
 	),
@@ -88,6 +89,7 @@ const topicSummaryCTE = `
 		ul.topic,
 		ul.intent_preset,
 		ul.custom_intent,
+		ul.tags,
 		coalesce(ls.page_count, 0)::int,
 		coalesce(ls.claim_count, 0)::int,
 		coalesce(ls.contested_count, 0)::int,
@@ -99,8 +101,9 @@ const topicSummaryCTE = `
 
 func scanTopicSummary(row pgx.CollectableRow) (TopicSummary, error) {
 	var (
-		t     TopicSummary
-		rawID string
+		t       TopicSummary
+		rawID   string
+		rawTags []string
 	)
 
 	err := row.Scan(
@@ -110,6 +113,7 @@ func scanTopicSummary(row pgx.CollectableRow) (TopicSummary, error) {
 		&t.Description,
 		&t.IntentPreset,
 		&t.CustomIntent,
+		&rawTags,
 		&t.PageCount,
 		&t.ClaimCount,
 		&t.ContestedCount,
@@ -124,6 +128,7 @@ func scanTopicSummary(row pgx.CollectableRow) (TopicSummary, error) {
 	if err != nil {
 		return TopicSummary{}, err
 	}
+	t.Tags = NormalizeTags(rawTags)
 
 	return t, nil
 }
@@ -280,4 +285,121 @@ func (s *PostgresStore) TopicsForPage(ctx context.Context, ownerID string, pageU
 	}
 
 	return pgx.CollectRows(rows, scanTopicSummary)
+}
+
+func (s *PostgresStore) TopicTags(ctx context.Context, ownerID string) (map[uuid.UUID][]string, error) {
+	out := make(map[uuid.UUID][]string)
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, coalesce(tags, '{}')
+		FROM labs
+		WHERE owner_id = $1 AND cardinality(tags) > 0
+		ORDER BY id`, ownerID)
+	if isInvalidUUID(err) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			rawID   string
+			rawTags []string
+		)
+		if err := rows.Scan(&rawID, &rawTags); err != nil {
+			return nil, err
+		}
+
+		id, err := uuid.Parse(rawID)
+		if err != nil {
+			return nil, err
+		}
+
+		if norm := NormalizeTags(rawTags); len(norm) > 0 {
+			out[id] = norm
+		}
+	}
+
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) PageTags(ctx context.Context, ownerID string) (map[string][]string, error) {
+	out := make(map[string][]string)
+	rows, err := s.pool.Query(ctx, `
+		SELECT page_url, tag
+		FROM page_tags
+		WHERE owner_id = $1
+		ORDER BY page_url, tag`, ownerID)
+	if isInvalidUUID(err) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var pageURL, tag string
+		if err := rows.Scan(&pageURL, &tag); err != nil {
+			return nil, err
+		}
+		if norm := NormalizeTag(tag); norm != "" {
+			out[pageURL] = append(out[pageURL], norm)
+		}
+	}
+
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) SetTopicTags(ctx context.Context, ownerID string, topicID uuid.UUID, tags []string) error {
+	norm := NormalizeTags(tags)
+	if norm == nil {
+		norm = []string{}
+	}
+
+	var id string
+	err := s.pool.QueryRow(ctx, `
+		UPDATE labs
+		SET tags = $3, updated_at = now()
+		WHERE id = $1 AND owner_id = $2
+		RETURNING id::text`,
+		topicID.String(), ownerID, norm).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+		return ErrNotFound
+	}
+
+	return err
+}
+
+func (s *PostgresStore) SetPageTags(ctx context.Context, ownerID string, pageURL string, tags []string) error {
+	norm := NormalizeTags(tags)
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `DELETE FROM page_tags WHERE owner_id = $1 AND page_url = $2`, ownerID, pageURL); err != nil {
+		if isInvalidUUID(err) {
+			return fmt.Errorf("%w: invalid owner_id", ErrInvalid)
+		}
+		return err
+	}
+
+	if len(norm) > 0 {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO page_tags (owner_id, page_url, tag)
+			SELECT $1::uuid, $2::text, unnest($3::text[])
+			ON CONFLICT (owner_id, page_url, tag) DO NOTHING`,
+			ownerID, pageURL, norm); err != nil {
+			if isInvalidUUID(err) {
+				return fmt.Errorf("%w: invalid owner_id", ErrInvalid)
+			}
+			return err
+		}
+	}
+
+	return tx.Commit(ctx)
 }

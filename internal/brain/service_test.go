@@ -21,6 +21,7 @@ type fakeTopic struct {
 
 type fakeStore struct {
 	topics      map[uuid.UUID]*fakeTopic
+	pageTags    map[string]map[string][]string // ownerID -> pageURL -> tags
 	claimCounts map[string]int
 	err         error
 
@@ -32,6 +33,7 @@ type fakeStore struct {
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		topics:      make(map[uuid.UUID]*fakeTopic),
+		pageTags:    make(map[string]map[string][]string),
 		claimCounts: make(map[string]int),
 	}
 }
@@ -179,6 +181,71 @@ func (f *fakeStore) TopicsForPage(_ context.Context, ownerID string, pageURL str
 	}
 
 	return out, nil
+}
+
+func (f *fakeStore) TopicTags(_ context.Context, ownerID string) (map[uuid.UUID][]string, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+
+	out := make(map[uuid.UUID][]string)
+	for id, ft := range f.topics {
+		if ft.ownerID != ownerID {
+			continue
+		}
+		if norm := NormalizeTags(ft.summary.Tags); len(norm) > 0 {
+			out[id] = norm
+		}
+	}
+
+	return out, nil
+}
+
+func (f *fakeStore) PageTags(_ context.Context, ownerID string) (map[string][]string, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+
+	out := make(map[string][]string)
+	for u, tags := range f.pageTags[ownerID] {
+		if norm := NormalizeTags(tags); len(norm) > 0 {
+			out[u] = norm
+		}
+	}
+
+	return out, nil
+}
+
+func (f *fakeStore) SetTopicTags(_ context.Context, ownerID string, topicID uuid.UUID, tags []string) error {
+	if f.err != nil {
+		return f.err
+	}
+
+	ft, ok := f.topics[topicID]
+	if !ok || ft.ownerID != ownerID {
+		return ErrNotFound
+	}
+
+	ft.summary.Tags = NormalizeTags(tags)
+	return nil
+}
+
+func (f *fakeStore) SetPageTags(_ context.Context, ownerID string, pageURL string, tags []string) error {
+	if f.err != nil {
+		return f.err
+	}
+
+	if f.pageTags[ownerID] == nil {
+		f.pageTags[ownerID] = make(map[string][]string)
+	}
+	norm := NormalizeTags(tags)
+	if len(norm) == 0 {
+		delete(f.pageTags[ownerID], pageURL)
+	} else {
+		f.pageTags[ownerID][pageURL] = norm
+	}
+
+	return nil
 }
 
 func TestServiceListTopicsAndOwnershipIsolation(t *testing.T) {
@@ -358,5 +425,118 @@ func TestServiceTagUntagAndTopicsForPage(t *testing.T) {
 	}
 	if _, err := svc.TopicsForPage(ctx, "alice", ""); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("TopicsForPage empty url: err = %v, want ErrInvalid", err)
+	}
+}
+
+func TestServiceTagsCRUDListAndScopedResolve(t *testing.T) {
+	store := newFakeStore()
+	tRust, tZig, tBob := testUUID(10), testUUID(11), testUUID(12)
+
+	store.addTopic("alice", TopicSummary{ID: tRust, Name: "Rust Systems"},
+		"https://rust.example/1", "https://shared.example/1")
+	store.addTopic("alice", TopicSummary{ID: tZig, Name: "Zig Compilers"},
+		"https://shared.example/1", "https://zig.example/1")
+	store.addTopic("bob", TopicSummary{ID: tBob, Name: "Bob Secret"},
+		"https://bob.example/1")
+
+	store.claimCounts["https://rust.example/1"] = 4
+	store.claimCounts["https://shared.example/1"] = 6
+	store.claimCounts["https://zig.example/1"] = 2
+
+	svc := NewService(store)
+	ctx := context.Background()
+
+	// SetTopicTags normalizes, deduplicates, and checks ownership.
+	saved, err := svc.SetTopicTags(ctx, "alice", tRust, []string{"#Rust", "Systems Prog", "#rust", "###"})
+	if err != nil {
+		t.Fatalf("SetTopicTags tRust: %v", err)
+	}
+	if !slices.Equal(saved, []string{"rust", "systems-prog"}) {
+		t.Fatalf("SetTopicTags saved = %v, want [rust systems-prog]", saved)
+	}
+	if _, err := svc.SetTopicTags(ctx, "alice", tZig, []string{"zig", "systems-prog"}); err != nil {
+		t.Fatalf("SetTopicTags tZig: %v", err)
+	}
+	if _, err := svc.SetTopicTags(ctx, "alice", tBob, []string{"leak"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SetTopicTags bob's topic: err = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.SetTopicTags(ctx, "bob", tBob, []string{"bob-only"}); err != nil {
+		t.Fatalf("SetTopicTags bob: %v", err)
+	}
+
+	// SetPageTags adds direct page tags and replaces them on subsequent calls.
+	pTags, err := svc.SetPageTags(ctx, "alice", "https://zig.example/1", []string{"#Rust", "favorite"})
+	if err != nil {
+		t.Fatalf("SetPageTags: %v", err)
+	}
+	if !slices.Equal(pTags, []string{"favorite", "rust"}) {
+		t.Fatalf("SetPageTags saved = %v, want [favorite rust]", pTags)
+	}
+
+	// ListTags returns owner-isolated union of topic + page tags with inherited page counts.
+	tags, err := svc.ListTags(ctx, "alice")
+	if err != nil {
+		t.Fatalf("ListTags: %v", err)
+	}
+	tagMap := make(map[string]TagSummary, len(tags))
+	for _, ts := range tags {
+		tagMap[ts.Tag] = ts
+	}
+	if _, leaked := tagMap["bob-only"]; leaked {
+		t.Fatalf("alice ListTags leaked bob's tag: %+v", tags)
+	}
+	// systems-prog: 2 topics (tRust, tZig), 3 unique pages (rust, shared, zig).
+	if got := tagMap["systems-prog"]; got.TopicCount != 2 || got.PageCount != 3 {
+		t.Fatalf("systems-prog summary = %+v, want topic=2 page=3", got)
+	}
+	// rust: 1 topic (tRust -> rust, shared) + direct page tag on zig -> 3 unique pages.
+	if got := tagMap["rust"]; got.TopicCount != 1 || got.PageCount != 3 {
+		t.Fatalf("rust summary = %+v, want topic=1 page=3", got)
+	}
+	// favorite: 0 topics, 1 page (zig).
+	if got := tagMap["favorite"]; got.TopicCount != 0 || got.PageCount != 1 {
+		t.Fatalf("favorite summary = %+v, want topic=0 page=1", got)
+	}
+
+	// Resolve with topic Include + ExcludeTags: tRust includes rust.example/1 + shared.example/1;
+	// shared.example/1 inherits #zig from tZig so ExcludeTags:["zig"] MUST remove it even though tZig is not in Include/Exclude!
+	res, err := svc.Resolve(ctx, "alice", ScopeFilter{
+		Include:     []uuid.UUID{tRust},
+		ExcludeTags: []string{"#Zig"},
+	})
+	if err != nil {
+		t.Fatalf("Resolve topic + exclude tag: %v", err)
+	}
+	if !slices.Equal(res.PageURLs, []string{"https://rust.example/1"}) {
+		t.Fatalf("PageURLs = %v, want [https://rust.example/1]", res.PageURLs)
+	}
+	if res.ExcludedOverlapPages != 1 || res.MatchingClaims != 4 {
+		t.Fatalf("overlap=%d claims=%d, want 1 and 4", res.ExcludedOverlapPages, res.MatchingClaims)
+	}
+
+	// Clearing tags via SetPageTags returns empty non-nil slice and removes tag from ListTags.
+	cleared, err := svc.SetPageTags(ctx, "alice", "https://zig.example/1", nil)
+	if err != nil || cleared == nil || len(cleared) != 0 {
+		t.Fatalf("clear page tags = %#v err=%v", cleared, err)
+	}
+	tagsAfter, err := svc.ListTags(ctx, "alice")
+	if err != nil {
+		t.Fatalf("ListTags after clear: %v", err)
+	}
+	for _, ts := range tagsAfter {
+		if ts.Tag == "favorite" {
+			t.Fatalf("expected favorite tag to be gone after clear, got %+v", tagsAfter)
+		}
+	}
+
+	// Validation checks.
+	if _, err := svc.ListTags(ctx, ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("ListTags empty owner err = %v", err)
+	}
+	if _, err := svc.SetTopicTags(ctx, "alice", uuid.Nil, []string{"a"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("SetTopicTags nil id err = %v", err)
+	}
+	if _, err := svc.SetPageTags(ctx, "alice", "  ", []string{"a"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("SetPageTags empty url err = %v", err)
 	}
 }

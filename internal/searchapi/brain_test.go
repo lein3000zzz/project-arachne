@@ -23,6 +23,8 @@ var _ BrainService = (*brain.Service)(nil)
 
 type fakeBrainService struct {
 	topics      []brain.TopicSummary
+	tags        []brain.TagSummary
+	savedTags   []string
 	resolution  brain.ScopeResolution
 	err         error
 	tagErr      error
@@ -32,6 +34,7 @@ type fakeBrainService struct {
 	lastTopicID uuid.UUID
 	lastPageURL string
 	lastBy      string
+	lastTags    []string
 }
 
 func (f *fakeBrainService) ListTopics(_ context.Context, ownerID string) ([]brain.TopicSummary, error) {
@@ -40,6 +43,54 @@ func (f *fakeBrainService) ListTopics(_ context.Context, ownerID string) ([]brai
 		return nil, f.err
 	}
 	return f.topics, nil
+}
+
+func (f *fakeBrainService) ListTags(_ context.Context, ownerID string) ([]brain.TagSummary, error) {
+	f.lastOwner = ownerID
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.tags, nil
+}
+
+func (f *fakeBrainService) SetTopicTags(_ context.Context, ownerID string, topicID uuid.UUID, tags []string) ([]string, error) {
+	f.lastOwner = ownerID
+	f.lastTopicID = topicID
+	f.lastTags = slices.Clone(tags)
+	if f.tagErr != nil {
+		return nil, f.tagErr
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.savedTags != nil {
+		return f.savedTags, nil
+	}
+	norm := brain.NormalizeTags(tags)
+	if norm == nil {
+		return []string{}, nil
+	}
+	return norm, nil
+}
+
+func (f *fakeBrainService) SetPageTags(_ context.Context, ownerID string, pageURL string, tags []string) ([]string, error) {
+	f.lastOwner = ownerID
+	f.lastPageURL = pageURL
+	f.lastTags = slices.Clone(tags)
+	if f.tagErr != nil {
+		return nil, f.tagErr
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.savedTags != nil {
+		return f.savedTags, nil
+	}
+	norm := brain.NormalizeTags(tags)
+	if norm == nil {
+		return []string{}, nil
+	}
+	return norm, nil
 }
 
 func (f *fakeBrainService) Resolve(_ context.Context, ownerID string, filter brain.ScopeFilter) (brain.ScopeResolution, error) {
@@ -123,6 +174,9 @@ func newBrainTestMux(h *brainHandler) http.Handler {
 	mux := http.NewServeMux()
 	signIn := &authHandler{logger: zap.NewNop().Sugar(), auth: &fakeAuth{}}
 	mux.Handle("GET /api/brain/topics", signIn.api(h.topics))
+	mux.Handle("GET /api/brain/tags", signIn.api(h.tags))
+	mux.Handle("PUT /api/brain/topics/{id}/tags", signIn.api(h.setTopicTags))
+	mux.Handle("PUT /api/brain/pages/tags", signIn.api(h.setPageTags))
 	mux.Handle("POST /api/brain/scope/preview", signIn.api(h.previewScope))
 	mux.Handle("POST /api/brain/ask", signIn.api(h.ask))
 	mux.Handle("POST /api/brain/search", signIn.api(h.search))
@@ -521,5 +575,117 @@ func TestBrainTagAndUntagPage(t *testing.T) {
 	rec = do(mux, signedIn(httptest.NewRequest(http.MethodDelete, "/api/brain/topics/"+id1.String()+"/pages?page_url=https://doc.example/1", nil)))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unowned topic untag status = %d, want 404", rec.Code)
+	}
+}
+
+func TestBrainTagsEndpointsAndScopeTagForwarding(t *testing.T) {
+	id1 := uuid.MustParse(tid(51))
+	svc := &fakeBrainService{
+		tags: []brain.TagSummary{
+			{Tag: "rust", TopicCount: 1, PageCount: 4},
+			{Tag: "zig", TopicCount: 1, PageCount: 2},
+		},
+		resolution: brain.ScopeResolution{
+			PageURLs:             []string{"https://rust.example/1"},
+			Scoped:               true,
+			IncludeCount:         1,
+			ExcludeCount:         1,
+			Match:                brain.MatchAny,
+			MatchingPages:        1,
+			ExcludedOverlapPages: 1,
+			Summary:              "#rust, -#zig (1 overlapping removed) · 1 source",
+		},
+	}
+	ans := &fakeBrainAnswerer{res: answer.Result{Answer: "Scoped answer [1]."}}
+	searcher := &fakeBrainSearcher{results: []retrieval.Result{{URL: "https://rust.example/1"}}}
+	mux := newBrainTestMux(&brainHandler{service: svc, answerer: ans, searcher: searcher})
+
+	// GET /api/brain/tags
+	rec := do(mux, signedIn(httptest.NewRequest(http.MethodGet, "/api/brain/tags", nil)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET tags status = %d: %s", rec.Code, rec.Body)
+	}
+	var tagsResp struct {
+		Tags []brain.TagSummary `json:"tags"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &tagsResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(tagsResp.Tags) != 2 || tagsResp.Tags[0].Tag != "rust" || tagsResp.Tags[0].PageCount != 4 {
+		t.Fatalf("unexpected tags response: %+v", tagsResp.Tags)
+	}
+
+	// PUT /api/brain/topics/{id}/tags
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodPut, "/api/brain/topics/"+id1.String()+"/tags",
+		strings.NewReader(`{"tags":["#Rust","Systems Prog"]}`))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT topic tags status = %d: %s", rec.Code, rec.Body)
+	}
+	var topicTagsResp struct {
+		TopicID uuid.UUID `json:"topic_id"`
+		Tags    []string  `json:"tags"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &topicTagsResp); err != nil {
+		t.Fatal(err)
+	}
+	if topicTagsResp.TopicID != id1 || !slices.Equal(topicTagsResp.Tags, []string{"rust", "systems-prog"}) {
+		t.Fatalf("unexpected setTopicTags response: %+v", topicTagsResp)
+	}
+
+	// PUT /api/brain/pages/tags
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodPut, "/api/brain/pages/tags",
+		strings.NewReader(`{"page_url":"https://rust.example/1","tags":["#Async","favorite"]}`))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT page tags status = %d: %s", rec.Code, rec.Body)
+	}
+	var pageTagsResp struct {
+		PageURL string   `json:"page_url"`
+		Tags    []string `json:"tags"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &pageTagsResp); err != nil {
+		t.Fatal(err)
+	}
+	if pageTagsResp.PageURL != "https://rust.example/1" || !slices.Equal(pageTagsResp.Tags, []string{"async", "favorite"}) {
+		t.Fatalf("unexpected setPageTags response: %+v", pageTagsResp)
+	}
+
+	// Empty page_url -> 400; malformed topic UUID -> 404.
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodPut, "/api/brain/pages/tags", strings.NewReader(`{"page_url":" ","tags":["a"]}`))))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty page_url status = %d, want 400", rec.Code)
+	}
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodPut, "/api/brain/topics/bad-id/tags", strings.NewReader(`{"tags":["a"]}`))))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("bad topic id status = %d, want 404", rec.Code)
+	}
+
+	// previewScope forwards include_tags and exclude_tags.
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodPost, "/api/brain/scope/preview",
+		strings.NewReader(`{"include_tags":["#Rust"],"exclude_tags":["#Zig"],"match":"all"}`))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("previewScope status = %d: %s", rec.Code, rec.Body)
+	}
+	if !slices.Equal(svc.lastFilter.IncludeTags, []string{"rust"}) || !slices.Equal(svc.lastFilter.ExcludeTags, []string{"zig"}) || svc.lastFilter.Match != brain.MatchAll {
+		t.Fatalf("previewScope filter = %+v", svc.lastFilter)
+	}
+
+	// ask forwards include_tags and exclude_tags.
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodPost, "/api/brain/ask",
+		strings.NewReader(`{"question":"Compare?","include_tags":["rust"],"exclude_tags":["zig"]}`))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ask status = %d: %s", rec.Code, rec.Body)
+	}
+	if !slices.Equal(svc.lastFilter.IncludeTags, []string{"rust"}) || !slices.Equal(svc.lastFilter.ExcludeTags, []string{"zig"}) {
+		t.Fatalf("ask filter = %+v", svc.lastFilter)
+	}
+
+	// search forwards include_tags and exclude_tags.
+	rec = do(mux, signedIn(httptest.NewRequest(http.MethodPost, "/api/brain/search",
+		strings.NewReader(`{"q":"borrow checker","include_tags":["rust"],"exclude_tags":["zig"]}`))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("search status = %d: %s", rec.Code, rec.Body)
+	}
+	if !slices.Equal(svc.lastFilter.IncludeTags, []string{"rust"}) || !slices.Equal(svc.lastFilter.ExcludeTags, []string{"zig"}) {
+		t.Fatalf("search filter = %+v", svc.lastFilter)
 	}
 }

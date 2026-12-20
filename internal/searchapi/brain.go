@@ -24,6 +24,7 @@ const (
 	maxBrainSearchLimit       = 50
 	maxBrainBodyBytes         = 32 << 10
 	maxBrainScopeTopics       = 100
+	maxBrainScopeTags         = 100
 
 	brainAskModeAnswer    = "answer"
 	brainAskModeCompare   = "compare"
@@ -33,6 +34,9 @@ const (
 // BrainService is implemented directly by *brain.Service.
 type BrainService interface {
 	ListTopics(ctx context.Context, ownerID string) ([]brain.TopicSummary, error)
+	ListTags(ctx context.Context, ownerID string) ([]brain.TagSummary, error)
+	SetTopicTags(ctx context.Context, ownerID string, topicID uuid.UUID, tags []string) ([]string, error)
+	SetPageTags(ctx context.Context, ownerID string, pageURL string, tags []string) ([]string, error)
 	Resolve(ctx context.Context, ownerID string, filter brain.ScopeFilter) (brain.ScopeResolution, error)
 	TagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL, assignedBy string) error
 	UntagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL string) error
@@ -53,17 +57,21 @@ type brainHandler struct {
 }
 
 type brainScopeRequest struct {
-	Include []uuid.UUID `json:"include,omitempty"`
-	Exclude []uuid.UUID `json:"exclude,omitempty"`
-	Match   string      `json:"match,omitempty"`
+	Include     []uuid.UUID `json:"include,omitempty"`
+	Exclude     []uuid.UUID `json:"exclude,omitempty"`
+	IncludeTags []string    `json:"include_tags,omitempty"`
+	ExcludeTags []string    `json:"exclude_tags,omitempty"`
+	Match       string      `json:"match,omitempty"`
 }
 
 type brainAskRequest struct {
-	Question string      `json:"question"`
-	Include  []uuid.UUID `json:"include,omitempty"`
-	Exclude  []uuid.UUID `json:"exclude,omitempty"`
-	Match    string      `json:"match,omitempty"`
-	Mode     string      `json:"mode,omitempty"`
+	Question    string      `json:"question"`
+	Include     []uuid.UUID `json:"include,omitempty"`
+	Exclude     []uuid.UUID `json:"exclude,omitempty"`
+	IncludeTags []string    `json:"include_tags,omitempty"`
+	ExcludeTags []string    `json:"exclude_tags,omitempty"`
+	Match       string      `json:"match,omitempty"`
+	Mode        string      `json:"mode,omitempty"`
 }
 
 type brainAskResponse struct {
@@ -75,11 +83,13 @@ type brainAskResponse struct {
 }
 
 type brainSearchRequest struct {
-	Q       string      `json:"q"`
-	Include []uuid.UUID `json:"include,omitempty"`
-	Exclude []uuid.UUID `json:"exclude,omitempty"`
-	Match   string      `json:"match,omitempty"`
-	Limit   int         `json:"limit,omitempty"`
+	Q           string      `json:"q"`
+	Include     []uuid.UUID `json:"include,omitempty"`
+	Exclude     []uuid.UUID `json:"exclude,omitempty"`
+	IncludeTags []string    `json:"include_tags,omitempty"`
+	ExcludeTags []string    `json:"exclude_tags,omitempty"`
+	Match       string      `json:"match,omitempty"`
+	Limit       int         `json:"limit,omitempty"`
 }
 
 type brainSearchResponse struct {
@@ -94,6 +104,15 @@ type brainTagPageRequest struct {
 
 type brainUntagPageRequest struct {
 	PageURL string `json:"page_url"`
+}
+
+type brainSetTopicTagsRequest struct {
+	Tags []string `json:"tags"`
+}
+
+type brainSetPageTagsRequest struct {
+	PageURL string   `json:"page_url"`
+	Tags    []string `json:"tags"`
 }
 
 func (h *brainHandler) topics(w http.ResponseWriter, r *http.Request) {
@@ -121,6 +140,109 @@ func (h *brainHandler) topics(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"topics": list})
 }
 
+func (h *brainHandler) tags(w http.ResponseWriter, r *http.Request) {
+	if h.service == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "brain is not available"})
+		return
+	}
+
+	user, _ := auth.UserFrom(r.Context())
+
+	ctx, cancel := context.WithTimeout(r.Context(), h.reqTimeout())
+	defer cancel()
+
+	list, err := h.service.ListTags(ctx, user.ID)
+	if err != nil {
+		status, message := h.brainFailure(err)
+		writeJSON(w, status, errorResponse{Error: message})
+		return
+	}
+
+	if list == nil {
+		list = []brain.TagSummary{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"tags": list})
+}
+
+func (h *brainHandler) setTopicTags(w http.ResponseWriter, r *http.Request) {
+	if h.service == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "brain is not available"})
+		return
+	}
+
+	topicID, ok := parseTopicUUID(r.PathValue("id"))
+	if !ok {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: brain.ErrNotFound.Error()})
+		return
+	}
+
+	var body brainSetTopicTagsRequest
+	if !decodeBodyLimit(w, r, &body, "body must be JSON: {tags}", maxBrainBodyBytes) {
+		return
+	}
+
+	user, _ := auth.UserFrom(r.Context())
+
+	ctx, cancel := context.WithTimeout(r.Context(), h.reqTimeout())
+	defer cancel()
+
+	tags, err := h.service.SetTopicTags(ctx, user.ID, topicID, body.Tags)
+	if err != nil {
+		status, message := h.brainFailure(err)
+		writeJSON(w, status, errorResponse{Error: message})
+		return
+	}
+
+	if tags == nil {
+		tags = []string{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"topic_id": topicID,
+		"tags":     tags,
+	})
+}
+
+func (h *brainHandler) setPageTags(w http.ResponseWriter, r *http.Request) {
+	if h.service == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "brain is not available"})
+		return
+	}
+
+	var body brainSetPageTagsRequest
+	if !decodeBodyLimit(w, r, &body, "body must be JSON: {page_url, tags}", maxBrainBodyBytes) {
+		return
+	}
+
+	pageURL := strings.TrimSpace(body.PageURL)
+	if pageURL == "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "page_url is required"})
+		return
+	}
+
+	user, _ := auth.UserFrom(r.Context())
+
+	ctx, cancel := context.WithTimeout(r.Context(), h.reqTimeout())
+	defer cancel()
+
+	tags, err := h.service.SetPageTags(ctx, user.ID, pageURL, body.Tags)
+	if err != nil {
+		status, message := h.brainFailure(err)
+		writeJSON(w, status, errorResponse{Error: message})
+		return
+	}
+
+	if tags == nil {
+		tags = []string{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"page_url": pageURL,
+		"tags":     tags,
+	})
+}
+
 func (h *brainHandler) previewScope(w http.ResponseWriter, r *http.Request) {
 	if h.service == nil {
 		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "brain is not available"})
@@ -128,11 +250,11 @@ func (h *brainHandler) previewScope(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body brainScopeRequest
-	if !decodeBodyLimit(w, r, &body, "body must be JSON: {include?, exclude?, match?}", maxBrainBodyBytes) {
+	if !decodeBodyLimit(w, r, &body, "body must be JSON: {include?, exclude?, include_tags?, exclude_tags?, match?}", maxBrainBodyBytes) {
 		return
 	}
 
-	filter, err := scopeFilterFrom(body.Include, body.Exclude, body.Match)
+	filter, err := scopeFilterWithTags(body.Include, body.Exclude, body.IncludeTags, body.ExcludeTags, body.Match)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 		return
@@ -160,7 +282,7 @@ func (h *brainHandler) ask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body brainAskRequest
-	if !decodeBodyLimit(w, r, &body, "body must be JSON: {question, include?, exclude?, match?, mode?}", maxBrainBodyBytes) {
+	if !decodeBodyLimit(w, r, &body, "body must be JSON: {question, include?, exclude?, include_tags?, exclude_tags?, match?, mode?}", maxBrainBodyBytes) {
 		return
 	}
 
@@ -176,7 +298,7 @@ func (h *brainHandler) ask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter, err := scopeFilterFrom(body.Include, body.Exclude, body.Match)
+	filter, err := scopeFilterWithTags(body.Include, body.Exclude, body.IncludeTags, body.ExcludeTags, body.Match)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 		return
@@ -219,7 +341,7 @@ func (h *brainHandler) ask(w http.ResponseWriter, r *http.Request) {
 	// Preserve auth user on r.Context() so per-user endpoints resolve cleanly.
 	defer h.hold(r.Context())()
 
-	if len(filter.Include) == 1 && len(filter.Exclude) == 0 {
+	if len(filter.Include) == 1 && len(filter.Exclude) == 0 && len(filter.IncludeTags) == 0 && len(filter.ExcludeTags) == 0 {
 		ctx = llm.WithUsageScope(ctx, "", filter.Include[0].String())
 	}
 
@@ -265,7 +387,7 @@ func (h *brainHandler) search(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body brainSearchRequest
-	if !decodeBodyLimit(w, r, &body, "body must be JSON: {q, include?, exclude?, match?, limit?}", maxBrainBodyBytes) {
+	if !decodeBodyLimit(w, r, &body, "body must be JSON: {q, include?, exclude?, include_tags?, exclude_tags?, match?, limit?}", maxBrainBodyBytes) {
 		return
 	}
 
@@ -281,7 +403,7 @@ func (h *brainHandler) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filter, err := scopeFilterFrom(body.Include, body.Exclude, body.Match)
+	filter, err := scopeFilterWithTags(body.Include, body.Exclude, body.IncludeTags, body.ExcludeTags, body.Match)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: err.Error()})
 		return
@@ -421,8 +543,15 @@ func (h *brainHandler) untagPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func scopeFilterFrom(include, exclude []uuid.UUID, match string) (brain.ScopeFilter, error) {
+	return scopeFilterWithTags(include, exclude, nil, nil, match)
+}
+
+func scopeFilterWithTags(include, exclude []uuid.UUID, includeTags, excludeTags []string, match string) (brain.ScopeFilter, error) {
 	if len(include)+len(exclude) > maxBrainScopeTopics {
 		return brain.ScopeFilter{}, fmt.Errorf("at most %d topics per scope request", maxBrainScopeTopics)
+	}
+	if len(includeTags)+len(excludeTags) > maxBrainScopeTags {
+		return brain.ScopeFilter{}, fmt.Errorf("at most %d tags per scope request", maxBrainScopeTags)
 	}
 
 	if err := brain.ValidateMatch(match); err != nil {
@@ -430,9 +559,11 @@ func scopeFilterFrom(include, exclude []uuid.UUID, match string) (brain.ScopeFil
 	}
 
 	return brain.ScopeFilter{
-		Include: include,
-		Exclude: exclude,
-		Match:   brain.NormalizeMatch(match),
+		Include:     include,
+		Exclude:     exclude,
+		IncludeTags: brain.NormalizeTags(includeTags),
+		ExcludeTags: brain.NormalizeTags(excludeTags),
+		Match:       brain.NormalizeMatch(match),
 	}, nil
 }
 
