@@ -33,6 +33,9 @@
   </div>
 
   <div class="v2-topbar-right">
+    <button type="button" class="v2-top-icon-btn" id="topCmdkBtn" data-cmdk-open title="Command palette (⌘K / Ctrl+K)" aria-label="Open command palette">⌘K</button>
+    <button type="button" class="v2-top-icon-btn" id="topSavedBtn" data-bookmarks-open title="Saved bookmarks" aria-label="Open saved bookmarks">★</button>
+
     <div class="v2-usage-pill" id="usagePill" hidden>
       <span id="usageText">0 calls</span>
       <button type="button" class="v2-usage-toggle" id="usageBgBtn" aria-pressed="false">Pause</button>
@@ -120,6 +123,7 @@
 
 <script src="/static/theme.js"></script>
 <script src="/static/common.js"></script>
+<script src="/static/cmdk.js"></script>
 <script src="/static/cytoscape.min.js"></script>
 <script>
 (function () {
@@ -136,6 +140,10 @@
   let onlyContradictions = false;
   let selectedNodeID = "";
   let usagePaused = false;
+
+  function bmBtn(item, opts) {
+    return window.ArachneBookmarks ? window.ArachneBookmarks.makeButton(item, opts) : null;
+  }
 
   function normalizeTag(raw) {
     return String(raw || "")
@@ -626,6 +634,16 @@
         },
       },
       {
+        selector: 'edge[kind = "semantic_bridge"]',
+        style: {
+          "width": 1.25,
+          "line-style": "dashed",
+          "line-dash-pattern": [5, 5],
+          "line-color": c.muted,
+          "opacity": 0.48,
+        },
+      },
+      {
         selector: 'edge[kind = "cites"]',
         style: {
           "target-arrow-shape": "triangle",
@@ -656,6 +674,16 @@
           "width": 1.6,
           "line-color": c.lineStrong,
           "target-arrow-color": c.lineStrong,
+        },
+      },
+      {
+        selector: 'edge[kind = "semantic_bridge"].is-focus',
+        style: {
+          "line-style": "dashed",
+          "line-dash-pattern": [5, 5],
+          "line-color": c.fg,
+          "width": 1.6,
+          "opacity": 0.85,
         },
       },
       {
@@ -1027,66 +1055,81 @@
     $("atlasTimeline").replaceChildren(...laneNodes);
   }
 
-  // ---- Inline #tag Editor Helper for Inspector ----
-  function buildInspectorTagEditor(initialTags, onSave) {
-    let curTags = Array.isArray(initialTags) ? [...initialTags] : [];
+  // ---- Agent-Owned #tags Inspector Helpers (no manual + tag input) ----
+  function buildTopicAgentTagsCard(topicNode) {
+    let curTags = Array.isArray(topicNode.tags) ? [...topicNode.tags] : [];
     const status = el("span", { class: "v2-inline-status" }, "");
     const chipsHost = el("div", { class: "v2-inline-tags" });
-    const input = el("input", {
-      type: "text",
-      class: "v2-tag-inline-input",
-      list: "atlasTagSuggestions",
-      placeholder: "+ tag",
-      autocomplete: "off",
-      "aria-label": "Add tag",
-    });
-
-    async function persist(nextTags) {
-      status.className = "v2-inline-status";
-      status.textContent = "Saving…";
-      try {
-        const saved = await onSave(nextTags);
-        curTags = Array.isArray(saved) ? saved : nextTags;
-        status.textContent = "";
-        renderChips();
-        await Promise.all([loadTags(), loadGraph()]);
-      } catch (err) {
-        status.className = "v2-inline-status error";
-        status.textContent = err.message || "Failed";
-      }
-    }
 
     function renderChips() {
-      chipsHost.replaceChildren(
-        ...curTags.map((tg) => el("span", { class: "v2-inline-tag" },
-          "#" + tg,
-          el("button", {
-            type: "button",
-            class: "v2-inline-tag-x",
-            "aria-label": "Remove tag " + tg,
-            onclick: () => persist(curTags.filter((x) => x !== tg)),
-          }, "×"))),
-        input);
+      if (!curTags.length) {
+        chipsHost.replaceChildren(el("span", { class: "v2-muted v2-mono" }, "No tags derived yet"));
+        return;
+      }
+      chipsHost.replaceChildren(...curTags.map((tg) => el("span", { class: "v2-inline-tag" },
+        "#" + tg,
+        el("button", {
+          type: "button",
+          class: "v2-inline-tag-x",
+          title: "Dismiss wrong tag",
+          "aria-label": "Dismiss tag " + tg,
+          onclick: async () => {
+            status.className = "v2-inline-status";
+            status.textContent = "Dismissing…";
+            try {
+              const res = await send("DELETE", `/api/brain/topics/${topicNode.topic_id}/tags/${encodeURIComponent(tg)}`);
+              curTags = (res && Array.isArray(res.tags)) ? res.tags : curTags.filter((x) => x !== tg);
+              topicNode.tags = curTags;
+              status.textContent = "";
+              renderChips();
+              await Promise.all([loadTags(), loadGraph()]);
+            } catch (err) {
+              status.className = "v2-inline-status error";
+              status.textContent = err.message || "Failed";
+            }
+          },
+        }, "×"))));
     }
 
-    input.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter" && e.key !== ",") return;
-      e.preventDefault();
-      const added = input.value.split(/[\s,]+/).map(normalizeTag).filter(Boolean);
-      if (!added.length) return;
-      input.value = "";
-      const next = [...curTags];
-      for (const tg of added) {
-        if (!next.includes(tg)) next.push(tg);
-      }
-      persist(next);
-    });
+    const retagBtn = el("button", {
+      type: "button",
+      class: "v2-btn subtle xs",
+      title: "Recompute tags from sources",
+      onclick: async () => {
+        retagBtn.disabled = true;
+        status.className = "v2-inline-status";
+        status.textContent = "Recomputing…";
+        try {
+          const res = await send("POST", `/api/brain/topics/${topicNode.topic_id}/retag`);
+          curTags = (res && Array.isArray(res.tags)) ? res.tags : curTags;
+          topicNode.tags = curTags;
+          status.textContent = "";
+          renderChips();
+          await Promise.all([loadTags(), loadGraph()]);
+        } catch (err) {
+          status.className = "v2-inline-status error";
+          status.textContent = err.message || "Re-tag failed";
+        } finally {
+          retagBtn.disabled = false;
+        }
+      },
+    }, "↻ Re-tag");
 
     renderChips();
     return el("div", { class: "v2-card" },
-      el("h4", { class: "v2-card-title" }, "Tags"),
+      el("div", { class: "v2-inspector-head" },
+        el("h4", { class: "v2-card-title" }, "Tags"),
+        retagBtn),
       chipsHost,
       status);
+  }
+
+  function buildReadOnlyTagsCard(tags) {
+    const list = Array.isArray(tags) ? tags : [];
+    if (!list.length) return null;
+    return el("div", { class: "v2-card" },
+      el("h4", { class: "v2-card-title" }, "Tags"),
+      el("div", { class: "v2-inline-tags" }, ...list.map((tg) => el("span", { class: "v2-inline-tag" }, "#" + tg))));
   }
 
   // ---- Interactive Side Inspector ----
@@ -1107,12 +1150,8 @@
     $("inspectorKind").textContent = (n.kind || "node").toUpperCase();
 
     if (n.kind === "topic") {
-      const bridgeEdges = (graph.edges || []).filter((e) => e.kind === "bridge" && (e.from === n.id || e.to === n.id));
-      const tagEditor = buildInspectorTagEditor(n.tags, async (nextTags) => {
-        const res = await send("PUT", `/api/brain/topics/${n.topic_id}/tags`, { tags: nextTags });
-        n.tags = (res && Array.isArray(res.tags)) ? res.tags : nextTags;
-        return n.tags;
-      });
+      const bridgeEdges = (graph.edges || []).filter((e) => (e.kind === "bridge" || e.kind === "semantic_bridge") && (e.from === n.id || e.to === n.id));
+      const tagCard = buildTopicAgentTagsCard(n);
 
       const nodes = [
         el("h3", {}, n.label),
@@ -1121,8 +1160,9 @@
           el("span", { class: "v2-pill" }, `${n.claim_count || 0} claims`),
           n.contested_count > 0 ? el("span", { class: "v2-pill red" }, `${n.contested_count} contested`) : null),
         el("div", { class: "v2-form-row" },
-          el("a", { class: "v2-btn primary sm", href: "/topics/" + n.topic_id }, "Open Topic →")),
-        tagEditor,
+          el("a", { class: "v2-btn primary sm", href: "/topics/" + n.topic_id }, "Open Topic →"),
+          n.topic_id ? bmBtn({ kind: "topic", target_id: n.topic_id, title: n.label, url: "/topics/" + n.topic_id }, { ariaLabel: "Bookmark topic" }) : null),
+        tagCard,
       ];
 
       if (bridgeEdges.length) {
@@ -1135,11 +1175,14 @@
               e.shared_sources ? `${e.shared_sources} shared sources` : null,
               e.shared_citations ? `${e.shared_citations} citations` : null,
               e.shared_claims ? `${e.shared_claims} shared claims` : null,
+              (e.shared_tags && e.shared_tags.length) ? e.shared_tags.map((t) => "#" + t).join(" ") : null,
+              (e.shared_subjects && e.shared_subjects.length) ? `subjects: ${e.shared_subjects.slice(0, 3).join(", ")}` : null,
+              (e.shared_domains && e.shared_domains.length) ? `domains: ${e.shared_domains.slice(0, 2).join(", ")}` : null,
             ].filter(Boolean).join(" · ");
             return el("div", { class: "v2-source-card" },
               el("div", { class: "v2-source-main" },
                 el("strong", {}, other ? other.label : otherID),
-                el("div", { class: "v2-source-meta" }, parts || "bridged")),
+                el("div", { class: "v2-source-meta" }, parts || (e.kind === "semantic_bridge" ? "semantic bridge" : "bridged"))),
               other && other.topic_id ? el("a", { class: "v2-btn subtle xs", href: "/topics/" + other.topic_id }, "Open") : null);
           })));
       }
@@ -1149,11 +1192,7 @@
     }
 
     if (n.kind === "source") {
-      const tagEditor = n.url ? buildInspectorTagEditor(n.tags, async (nextTags) => {
-        const res = await send("PUT", "/api/brain/pages/tags", { page_url: n.url, tags: nextTags });
-        n.tags = (res && Array.isArray(res.tags)) ? res.tags : nextTags;
-        return n.tags;
-      }) : null;
+      const tagCard = buildReadOnlyTagsCard(n.tags);
 
       $("inspectorBody").replaceChildren(
         el("h3", {}, n.title || n.label || n.url),
@@ -1164,14 +1203,16 @@
           n.is_bridge ? el("span", { class: "v2-pill solid" }, "bridge") : null),
         n.doi ? el("p", { class: "v2-mono v2-muted" }, "DOI: " + n.doi) : null,
         n.url ? el("div", { class: "v2-form-row" },
-          el("a", { class: "v2-btn primary sm", href: pageHref(n.url), target: "_blank", rel: "noopener noreferrer" }, "Open URL ↗")) : null,
-        tagEditor);
+          el("a", { class: "v2-btn primary sm", href: pageHref(n.url), target: "_blank", rel: "noopener noreferrer" }, "Open URL ↗"),
+          bmBtn({ kind: "source", target_id: n.url, title: n.title || n.label || n.url, url: n.url }, { ariaLabel: "Bookmark source" })) : null,
+        tagCard);
       return;
     }
 
     if (n.kind === "claim") {
       const contraEdges = (graph.edges || []).filter((e) => e.kind === "contradicts" && (e.from === n.id || e.to === n.id));
       const primaryTopic = (n.topic_ids && n.topic_ids[0]) || "";
+      const claimTarget = n.fact_id || n.id || n.text || n.label;
       const nodes = [
         el("div", { class: "v2-form-row" },
           el("span", { class: "v2-pill" }, `${n.independent_texts || 1} independent`),
@@ -1180,12 +1221,13 @@
         n.subject ? el("span", { class: "v2-field-label" }, n.subject) : null,
         el("p", {}, n.text || n.label),
         n.quote ? el("blockquote", { class: "v2-conflict-quote" }, `“${n.quote}”`) : null,
-        primaryTopic && n.fact_id ? el("div", { class: "v2-form-row" },
-          el("button", {
+        el("div", { class: "v2-form-row" },
+          primaryTopic && n.fact_id ? el("button", {
             type: "button",
             class: "v2-btn primary sm",
             onclick: () => openProvenance(primaryTopic, { fact_id: n.fact_id }),
-          }, "⟐ Provenance Chain")) : null,
+          }, "⟐ Provenance Chain") : null,
+          claimTarget ? bmBtn({ kind: "claim", target_id: claimTarget, title: n.text || n.label || claimTarget }, { ariaLabel: "Bookmark claim" }) : null),
       ];
 
       if (contraEdges.length) {
@@ -1246,12 +1288,14 @@
       const ep = chain.epistemic_status || {};
       const epCls = ep.status === "contested" || ep.status === "superseded" ? "v2-pill red"
         : ep.status === "corroborated_cross_lang" || ep.status === "corroborated" ? "v2-pill ok" : "v2-pill";
+      const claimTarget = c.fact_id || c.group_id || c.claim || "";
       const nodes = [
         el("div", { class: "v2-card" },
           el("div", { class: "v2-form-row" },
             el("span", { class: epCls }, (ep.status || "unknown").replaceAll("_", " ")),
             el("span", { class: "v2-pill" }, `${c.independent_texts || 0} independent`),
-            c.cross_language ? el("span", { class: "v2-pill ok" }, "cross-language") : null),
+            c.cross_language ? el("span", { class: "v2-pill ok" }, "cross-language") : null,
+            claimTarget ? bmBtn({ kind: "claim", target_id: claimTarget, title: c.claim || claimTarget, url: query.url || "" }, { size: "xs", ariaLabel: "Bookmark claim" }) : null),
           el("p", {}, c.claim || "—"),
           ep.explanation ? el("p", { class: "v2-muted" }, ep.explanation) : null),
       ];

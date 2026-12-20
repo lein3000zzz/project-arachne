@@ -33,6 +33,9 @@
   </div>
 
   <div class="v2-topbar-right">
+    <button type="button" class="v2-top-icon-btn" id="topCmdkBtn" data-cmdk-open title="Command palette (⌘K / Ctrl+K)" aria-label="Open command palette">⌘K</button>
+    <button type="button" class="v2-top-icon-btn" id="topSavedBtn" data-bookmarks-open title="Saved bookmarks" aria-label="Open saved bookmarks">★</button>
+
     <div class="v2-usage-pill" id="usagePill" hidden>
       <span id="usageText">0 calls</span>
       <button type="button" class="v2-usage-toggle" id="usageBgBtn" aria-pressed="false">Pause</button>
@@ -89,6 +92,7 @@
         <span class="v2-pill" id="threadScopePill">All knowledge</span>
       </div>
       <div class="v2-thread-header-actions">
+        <span id="threadBookmarkSlot"></span>
         <button type="button" class="v2-btn sm" id="threadPromoteBtn">📌 Save as Topic</button>
         <a class="v2-btn sm" id="threadTopicLink" href="/" hidden>Open Topic →</a>
         <button type="button" class="v2-btn subtle sm" id="evidenceToggleBtn" aria-pressed="false">Evidence (0)</button>
@@ -100,8 +104,8 @@
     <section class="v2-turns-stream" id="turnsStream" hidden aria-live="polite"></section>
 
     <!-- Fresh Landing Hero Heading -->
-    <section class="v2-hero-intro" id="heroIntro" aria-label="Ask">
-      <h1 class="v2-hero-title">Ask.</h1>
+    <section class="v2-hero-intro" id="heroIntro" aria-label="Arachne">
+      <h1 class="v2-hero-title">Arachne.</h1>
     </section>
 
     <!-- Unified Single-Box Composer + #tag Scope Bar (Landing center / Pinned bottom in active thread) -->
@@ -109,20 +113,23 @@
       <div class="v2-composer-inner">
         <form id="omniboxForm" class="v2-omnibox" role="search">
           <div class="v2-omnibox-row">
-            <input id="brainQuery" class="v2-omnibox-input" type="search" placeholder="Ask a question or follow up… (supports #tag / -#tag)" autocomplete="off" autofocus required aria-label="Ask a question or follow up">
+            <input id="brainQuery" class="v2-omnibox-input" type="search" placeholder="Ask a question, paste a URL / DOI / arXiv / BibTeX, or drop a file…" autocomplete="off" autofocus required aria-label="Ask a question or capture a source">
             <button type="button" class="v2-search-toggle" id="searchOnlyBtn" title="Raw chunk search only" aria-pressed="false" aria-label="Raw chunk search only">⌕</button>
             <button type="submit" class="v2-btn primary" id="brainGo">Ask</button>
           </div>
         </form>
 
-        <!-- User-Written #tag Scope Filter Bar -->
+        <!-- Drop-Anywhere / Paste Quick Capture Bar -->
+        <div class="v2-capture-bar" id="captureBar" hidden aria-live="polite"></div>
+
+        <!-- Agent-Assigned #tag Scope Filter Bar (filtering only) -->
         <div class="v2-tagbar" id="scopeSection">
           <div class="v2-tagbar-row">
             <input id="tagFilterInput" class="v2-tag-input" type="text" list="tagSuggestions" placeholder="Type #tag or -#tag…" autocomplete="off" aria-label="Filter by tag">
             <datalist id="tagSuggestions"></datalist>
             <div class="v2-scope-pills" id="tagPills" role="group" aria-label="Tag filters"></div>
           </div>
-          <p class="v2-tag-hint" id="tagEmptyHint" hidden>Tag topics to filter with #tag / -#tag</p>
+          <p class="v2-tag-hint" id="tagEmptyHint" hidden>Agent-assigned #tags will appear here once topics have sources.</p>
           <div class="v2-scope-meta">
             <div class="v2-scope-meta-left">
               <div class="v2-match-toggle" id="scopeMatchWrap" hidden role="group" aria-label="Tag match mode">
@@ -196,13 +203,7 @@
       <textarea id="ntTopic" class="v2-textarea" placeholder="What should this topic track, verify, and synthesize?" maxlength="1000" required></textarea>
     </div>
 
-    <div class="v2-field">
-      <label class="v2-field-label" for="ntTagInput">Tags (optional)</label>
-      <div class="v2-inline-tags" id="ntTagBar">
-        <div class="v2-inline-tags" id="ntTagChips"></div>
-        <input id="ntTagInput" class="v2-tag-inline-input" type="text" list="tagSuggestions" placeholder="+ tag" autocomplete="off" aria-label="Add topic tag">
-      </div>
-    </div>
+    <p class="v2-field-hint">Tags are assigned automatically from sources.</p>
 
     <div class="v2-field">
       <span class="v2-field-label">Topic Agent Intent</span>
@@ -244,6 +245,7 @@
 
 <script src="/static/theme.js"></script>
 <script src="/static/common.js"></script>
+<script src="/static/cmdk.js"></script>
 <script>
 (function () {
   const FALLBACK_INTENTS = [
@@ -292,18 +294,31 @@
   let searchOnly = false;
   let matchMode = "any";
   const tagState = new Map(); // normalizedTag -> "include" | "exclude"
-  let newTopicTags = [];
   let selectedIntent = "default";
   let scopeReqSeq = 0;
   let usagePaused = false;
   let isSubmitting = false;
-  let pendingTurn = null; // { question, searchOnly }
+  let pendingTurn = null; // { question, searchOnly, stage, detail, completedStages: Set, streamText }
   let threadErrorMsg = "";
   let evidenceOpen = false;
   let evidenceUserClosed = false;
   let threadsCollapsed = false;
   let mobileThreadsOpen = false;
+  let captureDraft = null; // { mode: "sniff"|"files", kind, label, rawText, urls, files }
+  let dragDepth = 0;
   const expandedCompareTurns = new Set();
+
+  const STAGE_ORDER = [
+    { id: "contextualizing", label: "Contextualizing" },
+    { id: "retrieving", label: "Retrieving" },
+    { id: "decomposing", label: "Decomposing", optional: true },
+    { id: "answering", label: "Answering" },
+    { id: "verifying", label: "Verifying" },
+  ];
+
+  function bmBtn(item, opts) {
+    return window.ArachneBookmarks ? window.ArachneBookmarks.makeButton(item, opts) : null;
+  }
 
   try {
     threadsCollapsed = localStorage.getItem(RAIL_STORAGE_KEY) === "1";
@@ -883,12 +898,11 @@
         const n = Number(tok.slice(1, -1));
         const src = sourceByN ? sourceByN.get(n) : null;
         if (src && src.url) {
-          nodes.push(el("a", {
+          nodes.push(el("button", {
+            type: "button",
             class: "v2-cite",
-            href: pageHref(src.url),
-            target: "_blank",
-            rel: "noopener noreferrer",
-            title: src.title || src.url,
+            title: `Inspect provenance: ${src.title || src.url}`,
+            onclick: () => openBrainProvenance({ url: src.url, title: src.title || "" }),
           }, tok));
         } else {
           nodes.push(el("span", { class: "v2-cite" }, tok));
@@ -972,7 +986,7 @@
             el("p", { class: "v2-conflict-quote" }, `“${c.quote_b || ""}”`))))));
   }
 
-  function renderCompactSources(sources, topicID) {
+  function renderCompactSources(sources) {
     const list = sources || [];
     if (!list.length) return null;
     return el("div", { class: "v2-turn-sources" },
@@ -989,12 +1003,13 @@
           }, `[${s.n}] ${s.title || dom || s.url}`),
           el("span", { class: "v2-turn-source-meta" },
             meta,
-            topicID && s.url ? " · " : null,
-            topicID && s.url ? el("button", {
+            s.url ? " · " : null,
+            s.url ? el("button", {
               type: "button",
               class: "v2-link-btn",
-              onclick: () => openProvenance(topicID, { url: s.url }),
-            }, "Chain") : null));
+              onclick: () => openBrainProvenance({ url: s.url, title: s.title || dom || "" }),
+            }, "⟐ Chain") : null,
+            s.url ? bmBtn({ kind: "source", target_id: s.url, title: s.title || dom || s.url, url: s.url }, { size: "xs", ariaLabel: "Bookmark source" }) : null));
       })));
   }
 
@@ -1099,7 +1114,7 @@
       verifyStrip,
       renderMarkdown(arm.answer, arm.sources),
       isHarness ? renderConflictsBlock(arm.conflicts) : null,
-      renderCompactSources(arm.sources, ""));
+      renderCompactSources(arm.sources));
   }
 
   function renderComparePanel(cmp) {
@@ -1129,72 +1144,16 @@
         renderCompareArm(h, "Arachne Harness", true)));
   }
 
-  // ---- Explicit-Choice Actionable Gap Card (NEVER auto-fetches!) ----
+  // ---- Explicit-Choice Actionable Gap Card (NEVER auto-fetches; backend assigns #tags from fetched sources) ----
   function renderGapCard(turn) {
     const queryText = (turn.resolved_query || turn.question || "").trim();
-    const initialTags = [];
-    const seed = (Array.isArray(turn.suggested_tags) && turn.suggested_tags.length)
-      ? turn.suggested_tags
-      : (activeThread && Array.isArray(activeThread.include_tags) ? activeThread.include_tags : []);
-    for (const t of seed) {
-      const clean = normalizeTag(t);
-      if (clean && !initialTags.includes(clean)) initialTags.push(clean);
-    }
-
-    let draftTags = initialTags.slice();
-    const chipsWrap = el("div", { class: "v2-inline-tags" });
-    const tagInput = el("input", {
-      type: "text",
-      class: "v2-tag-inline-input",
-      list: "tagSuggestions",
-      placeholder: "+ #tag",
-      autocomplete: "off",
-      "aria-label": "Add tag for fetched sources",
-    });
     const statusEl = el("span", { class: "v2-inline-status", "aria-live": "polite" });
-
-    function renderChips() {
-      chipsWrap.replaceChildren(...draftTags.map((tg) => el("span", { class: "v2-inline-tag" },
-        "#" + tg,
-        el("button", {
-          type: "button",
-          class: "v2-inline-tag-x",
-          "aria-label": "Remove tag " + tg,
-          onclick: () => {
-            draftTags = draftTags.filter((x) => x !== tg);
-            renderChips();
-          },
-        }, "×"))));
-    }
-
-    function commitTagInput() {
-      const parts = tagInput.value.split(/[\s,]+/).map(normalizeTag).filter(Boolean);
-      if (!parts.length) return;
-      for (const p of parts) {
-        if (!draftTags.includes(p)) draftTags.push(p);
-      }
-      tagInput.value = "";
-      renderChips();
-    }
-
-    tagInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === ",") {
-        e.preventDefault();
-        commitTagInput();
-      } else if (e.key === "Backspace" && !tagInput.value && draftTags.length) {
-        draftTags.pop();
-        renderChips();
-      }
-    });
-    tagInput.addEventListener("blur", commitTagInput);
-    renderChips();
 
     const fetchBtn = el("button", {
       type: "button",
       class: "v2-btn primary sm",
       onclick: async () => {
         if (!activeThread) return;
-        commitTagInput();
         fetchBtn.disabled = true;
         fetchBtn.textContent = "Searching & digesting…";
         statusEl.className = "v2-inline-status";
@@ -1203,7 +1162,6 @@
           await send("POST", `/api/threads/${activeThread.id}/fetch`, {
             question: queryText,
             turn_id: turn.id,
-            tags: draftTags,
           });
           await refreshActiveThreadAndScroll();
           loadTags();
@@ -1221,11 +1179,9 @@
       type: "button",
       class: "v2-btn sm",
       onclick: () => {
-        commitTagInput();
         openNewTopicModal({
           name: deriveTopicName(queryText),
           topic: queryText,
-          tags: draftTags,
           intent: "frontier",
         });
       },
@@ -1275,10 +1231,6 @@
         el("span", {}, "▲ Evidence Gap")),
       el("p", { class: "v2-gap-msg" },
         "Your knowledge base doesn't have enough grounded evidence on this yet. What would you like to do?"),
-      el("div", { class: "v2-gap-tags-row" },
-        el("span", { class: "v2-gap-tags-lbl" }, "Tag new sources:"),
-        chipsWrap,
-        tagInput),
       el("div", { class: "v2-gap-actions" },
         fetchBtn,
         topicBtn,
@@ -1384,15 +1336,9 @@
       type: "button",
       class: "v2-turn-act-btn",
       onclick: () => {
-        const mergedTags = [];
-        for (const t of [...(activeThread ? activeThread.include_tags || [] : []), ...(turn.suggested_tags || [])]) {
-          const clean = normalizeTag(t);
-          if (clean && !mergedTags.includes(clean)) mergedTags.push(clean);
-        }
         openNewTopicModal({
           name: deriveTopicName(queryText),
           topic: queryText,
-          tags: mergedTags,
           intent: "default",
         });
       },
@@ -1460,7 +1406,7 @@
         ? turn.conflicts
         : (turn.verification && Array.isArray(turn.verification.conflicts) ? turn.verification.conflicts : []);
       if (conflicts.length) bodyNodes.push(renderConflictsBlock(conflicts));
-      const sourcesNode = renderCompactSources(turn.sources, activeThread && activeThread.topic_id ? activeThread.topic_id : "");
+      const sourcesNode = renderCompactSources(turn.sources);
       if (sourcesNode) bodyNodes.push(sourcesNode);
     }
 
@@ -1490,6 +1436,14 @@
     $("threadTitle").title = title;
     updateThreadScopePill();
 
+    const thBm = bmBtn({
+      kind: "thread",
+      target_id: activeThread.id,
+      title,
+      url: "/?thread=" + encodeURIComponent(activeThread.id),
+    }, { ariaLabel: "Bookmark thread" });
+    $("threadBookmarkSlot").replaceChildren(...(thBm ? [thBm] : []));
+
     const hasTopic = Boolean(activeThread.topic_id);
     $("threadPromoteBtn").hidden = hasTopic;
     $("threadTopicLink").hidden = !hasTopic;
@@ -1506,14 +1460,7 @@
     }
 
     if (pendingTurn) {
-      nodes.push(el("article", { class: "v2-turn is-pending" },
-        el("div", { class: "v2-turn-head" },
-          el("div", { class: "v2-turn-q-row" },
-            el("span", { class: "v2-turn-seq" }, String(turns.length + 1).padStart(2, "0")),
-            el("h2", { class: "v2-turn-q" }, pendingTurn.question)),
-          el("div", { class: "v2-turn-meta" },
-            el("span", { class: "v2-dot pulse", "aria-hidden": "true" }),
-            el("span", {}, pendingTurn.searchOnly ? "Searching raw chunks…" : "Investigating & verifying…")))));
+      nodes.push(renderPendingStreamTurn(turns.length + 1));
     }
 
     if (threadErrorMsg) {
@@ -1571,13 +1518,6 @@
         value: (activeThread.title || "").trim(),
         "aria-label": "Topic name",
       });
-      const tagsInput = el("input", {
-        type: "text",
-        class: "v2-promote-input",
-        placeholder: "#tags (comma or space separated)",
-        value: (activeThread.include_tags || []).map((t) => "#" + t).join(" "),
-        "aria-label": "Topic tags",
-      });
       const intentSelect = el("select", { class: "v2-promote-select", "aria-label": "Topic intent" },
         intents.filter((i) => i.id !== "custom").map((i) => el("option", { value: i.id }, i.label || i.id)));
       const promoteStatus = el("span", { class: "v2-inline-status", "aria-live": "polite" });
@@ -1592,7 +1532,6 @@
             nameInput.focus();
             return;
           }
-          const tags = tagsInput.value.split(/[\s,]+/).map(normalizeTag).filter(Boolean);
           promoteBtn.disabled = true;
           promoteStatus.className = "v2-inline-status";
           promoteStatus.textContent = "Promoting thread…";
@@ -1601,7 +1540,6 @@
             const res = await send("POST", `/api/threads/${activeThread.id}/promote`, {
               name,
               description: firstQ,
-              tags,
               intent_preset: intentSelect.value || "default",
             });
             activeThread.topic_id = res.topic_id;
@@ -1615,7 +1553,7 @@
             promoteStatus.textContent = err.message || "Promotion failed.";
           }
         },
-      }, nameInput, tagsInput, intentSelect, el("div", { class: "v2-form-row" }, promoteBtn, promoteStatus));
+      }, nameInput, intentSelect, el("p", { class: "v2-field-hint" }, "Tags are assigned automatically from sources."), el("div", { class: "v2-form-row" }, promoteBtn, promoteStatus));
 
       nodes.push(el("div", { class: "v2-promote-card" },
         el("h3", { class: "v2-promote-title" }, "📌 Save as Topic & Encyclopedia"),
@@ -1647,7 +1585,13 @@
               el("span", {}, [dom, date].filter(Boolean).join(" · ")),
               el("span", { class: "v2-evidence-turns" },
                 citedTurns.map((n) => el("span", { class: "v2-turn-badge" }, `T${n}`)),
-                s.verified_count > 0 ? el("span", { class: "v2-pill ok" }, `✓${s.verified_count}`) : null)));
+                s.verified_count > 0 ? el("span", { class: "v2-pill ok" }, `✓${s.verified_count}`) : null,
+                s.url ? el("button", {
+                  type: "button",
+                  class: "v2-link-btn",
+                  onclick: () => openBrainProvenance({ url: s.url, title: s.title || dom || "" }),
+                }, "⟐") : null,
+                s.url ? bmBtn({ kind: "source", target_id: s.url, title: s.title || dom || s.url, url: s.url }, { size: "xs", ariaLabel: "Bookmark source" }) : null)));
         }))
         : el("p", { class: "v2-muted" }, "Grounded sources cited across turns will accumulate here.")));
 
@@ -1705,12 +1649,161 @@
     if (lastTurn) lastTurn.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  // ---- Composer Submit (creates thread if needed, posts turn) ----
+  // ---- Streaming SSE Turn Renderer & Parser ----
+  function renderStagePillsNodes(pt) {
+    const visibleStages = STAGE_ORDER.filter((s) => !s.optional || pt.stage === s.id || pt.completedStages.has(s.id));
+    return visibleStages.map((s) => {
+      const isActive = pt.stage === s.id;
+      const isDone = pt.completedStages.has(s.id) && !isActive;
+      const cls = "v2-stage-pill" + (isActive ? " is-active" : isDone ? " is-done" : "");
+      return el("span", { class: cls },
+        isDone ? "✓ " : isActive ? "● " : "",
+        s.label);
+    });
+  }
+
+  function renderPendingStreamTurn(seqNum) {
+    const pt = pendingTurn;
+    return el("article", { class: "v2-turn is-pending", id: "pendingStreamTurn" },
+      el("div", { class: "v2-turn-head" },
+        el("div", { class: "v2-turn-q-row" },
+          el("span", { class: "v2-turn-seq" }, String(seqNum).padStart(2, "0")),
+          el("h2", { class: "v2-turn-q" }, pt.question)),
+        el("div", { class: "v2-turn-meta" },
+          el("span", { class: "v2-dot pulse", "aria-hidden": "true" }),
+          el("span", { id: "pendingStreamDetail" }, pt.detail || (pt.searchOnly ? "Searching raw chunks…" : "Investigating & verifying…"))),
+        !pt.searchOnly ? el("div", { class: "v2-stage-strip", id: "pendingStreamStages" }, ...renderStagePillsNodes(pt)) : null),
+      el("div", { class: "v2-stream-body", id: "pendingStreamBody", hidden: !pt.streamText },
+        el("span", { id: "pendingStreamText" }, pt.streamText || ""),
+        el("span", { class: "v2-stream-cursor", "aria-hidden": "true" })));
+  }
+
+  function updatePendingStreamUI() {
+    if (!pendingTurn) return;
+    const det = $("pendingStreamDetail");
+    if (det) det.textContent = pendingTurn.detail || (pendingTurn.searchOnly ? "Searching raw chunks…" : "Investigating & verifying…");
+    const stagesEl = $("pendingStreamStages");
+    if (stagesEl && !pendingTurn.searchOnly) {
+      stagesEl.replaceChildren(...renderStagePillsNodes(pendingTurn));
+    }
+    const bodyEl = $("pendingStreamBody");
+    const textEl = $("pendingStreamText");
+    if (bodyEl && textEl) {
+      bodyEl.hidden = !pendingTurn.streamText;
+      textEl.textContent = pendingTurn.streamText || "";
+    }
+  }
+
+  async function askInThread(threadID, question, isSearchOnly) {
+    const payload = { question, search_only: isSearchOnly };
+    const res = await call(`/api/threads/${threadID}/turns/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    // Graceful fallback to non-streaming POST /api/threads/{id}/turns if SSE endpoint is unavailable
+    if (res.status === 404 || res.status === 405 || res.status === 503 || (!ct.includes("text/event-stream") && res.ok)) {
+      if (res.ok && ct.includes("application/json")) {
+        const turn = await res.json().catch(() => null);
+        return { turn, evidence: null };
+      }
+      const turn = await send("POST", `/api/threads/${threadID}/turns`, payload);
+      return { turn, evidence: null };
+    }
+
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error((body && body.error) || res.statusText || "Request failed");
+    }
+
+    if (!res.body || typeof res.body.getReader !== "function") {
+      const turn = await send("POST", `/api/threads/${threadID}/turns`, payload);
+      return { turn, evidence: null };
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalTurn = null;
+    let finalEvidence = null;
+
+    const handleBlock = (rawBlock) => {
+      const block = rawBlock.trim();
+      if (!block) return;
+      let evName = "";
+      const dataLines = [];
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith(":")) continue;
+        if (line.startsWith("event:")) evName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+      }
+      if (!dataLines.length) return;
+      let ev;
+      try {
+        ev = JSON.parse(dataLines.join("\n"));
+      } catch (_) {
+        return;
+      }
+      const type = ev.type || evName;
+      if (type === "stage") {
+        if (pendingTurn) {
+          if (pendingTurn.stage && pendingTurn.stage !== ev.stage) {
+            pendingTurn.completedStages.add(pendingTurn.stage);
+          }
+          pendingTurn.stage = ev.stage || "";
+          pendingTurn.detail = ev.detail || ev.stage || "";
+          updatePendingStreamUI();
+        }
+      } else if (type === "token") {
+        if (pendingTurn && ev.text) {
+          if (pendingTurn.stage && pendingTurn.stage !== "answering") {
+            pendingTurn.completedStages.add(pendingTurn.stage);
+            pendingTurn.stage = "answering";
+          }
+          pendingTurn.streamText += ev.text;
+          updatePendingStreamUI();
+        }
+      } else if (type === "turn") {
+        if (ev.turn) finalTurn = ev.turn;
+        if (ev.evidence) finalEvidence = ev.evidence;
+      } else if (type === "error") {
+        throw new Error(ev.error || "Streaming turn failed");
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value) {
+        buffer += decoder.decode(value, { stream: !done });
+        let sep;
+        while ((sep = buffer.indexOf("\n\n")) !== -1) {
+          const chunk = buffer.slice(0, sep);
+          buffer = buffer.slice(sep + 2);
+          handleBlock(chunk);
+        }
+      }
+      if (done) {
+        if (buffer.trim()) handleBlock(buffer);
+        break;
+      }
+    }
+
+    return { turn: finalTurn, evidence: finalEvidence };
+  }
+
+  // ---- Composer Submit (creates thread if needed, streams SSE turn) ----
   $("omniboxForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (isSubmitting) return;
     const rawQ = $("brainQuery").value.trim();
     if (!rawQ) return;
+
+    clearCaptureBar();
 
     const extracted = extractInlineQueryTags(rawQ);
     if (extracted.include.length || extracted.exclude.length) {
@@ -1750,19 +1843,44 @@
         await syncActiveThreadScope();
       }
 
-      pendingTurn = { question: q, searchOnly };
+      pendingTurn = {
+        question: q,
+        searchOnly,
+        stage: searchOnly ? "retrieving" : "",
+        detail: searchOnly ? "Searching raw chunks…" : "Starting investigation…",
+        completedStages: new Set(),
+        streamText: "",
+      };
       renderActiveThread();
       syncWorkspaceLayout();
       const pendingNode = $("turnsStream").lastElementChild;
       if (pendingNode) pendingNode.scrollIntoView({ behavior: "smooth", block: "nearest" });
 
-      await send("POST", `/api/threads/${activeThread.id}/turns`, {
-        question: q,
-        search_only: searchOnly,
-      });
-
+      const streamed = await askInThread(activeThread.id, q, searchOnly);
       pendingTurn = null;
-      await refreshActiveThreadAndScroll();
+
+      if (streamed && streamed.turn) {
+        if (!Array.isArray(activeThread.turns)) activeThread.turns = [];
+        activeThread.turns.push(streamed.turn);
+        if (streamed.evidence) activeThread.evidence = streamed.evidence;
+        if (!activeThread.title || activeThread.title === "New Research Thread") {
+          activeThread.title = deriveTopicName(q);
+        }
+        const ev = activeThread.evidence || {};
+        const hasEvidenceData = (ev.sources && ev.sources.length > 0) ||
+          (ev.conflicts && ev.conflicts.length > 0) ||
+          (ev.counters && ev.counters.length > 0);
+        if (hasEvidenceData && !evidenceUserClosed && !isNarrowEvidenceViewport()) {
+          evidenceOpen = true;
+        }
+        renderActiveThread();
+        syncWorkspaceLayout();
+        loadThreads();
+        const lastTurn = $("turnsStream").lastElementChild;
+        if (lastTurn) lastTurn.scrollIntoView({ behavior: "smooth", block: "start" });
+      } else {
+        await refreshActiveThreadAndScroll();
+      }
       if (!searchOnly) loadUsage();
     } catch (err) {
       pendingTurn = null;
@@ -1776,6 +1894,204 @@
       $("brainGo").disabled = false;
       $("brainQuery").focus();
     }
+  });
+
+  // ---- Drop-Anywhere Quick Capture (Paste Sniffer & File Drop) ----
+  function clearCaptureBar() {
+    captureDraft = null;
+    $("captureBar").hidden = true;
+    $("captureBar").replaceChildren();
+  }
+
+  function looksCapturablePaste(text) {
+    const s = String(text || "").trim();
+    if (!s || s.length < 5) return false;
+    if (/^https?:\/\//i.test(s)) return true;
+    if (/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)?10\.\d{4,9}\//i.test(s)) return true;
+    if (/^(?:arxiv:\s*)?\d{4}\.\d{4,5}(?:v\d+)?$/i.test(s)) return true;
+    if (/^arxiv:\s*[a-z-]+(?:\.[a-z-]+)?\/\d{7}/i.test(s)) return true;
+    if (/^@[a-z]+\s*\{/im.test(s)) return true;
+    if ((s.startsWith("[") || s.startsWith("{")) && /"(?:title|items|DOI|URL)"/i.test(s)) return true;
+    const lines = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length > 1 && lines.every((l) => /^(?:[-*•]\s*)?(?:https?:\/\/|doi:|arxiv:|10\.\d{4,9}\/|\d{4}\.\d{4,5})/i.test(l))) {
+      return true;
+    }
+    return false;
+  }
+
+  function isBibOrJsonFile(file) {
+    const name = (file && file.name ? file.name : "").toLowerCase();
+    return name.endsWith(".bib") || name.endsWith(".bibtex") || name.endsWith(".json") || name.endsWith(".csljson");
+  }
+
+  function renderCaptureBar() {
+    const bar = $("captureBar");
+    if (!captureDraft) {
+      bar.hidden = true;
+      bar.replaceChildren();
+      return;
+    }
+    bar.hidden = false;
+
+    const statusEl = el("span", { class: "v2-inline-status", "aria-live": "polite" }, "");
+    const topicSelect = el("select", { class: "v2-select", "aria-label": "Target topic for quick capture" },
+      topics.length
+        ? topics.map((t) => el("option", { value: t.id }, t.name || t.id))
+        : [el("option", { value: "" }, "No topics yet")]);
+
+    const addBtn = el("button", {
+      type: "button",
+      class: "v2-btn primary xs",
+      disabled: !topics.length,
+      onclick: async () => {
+        const targetTopicID = topicSelect.value;
+        if (!targetTopicID) return;
+        addBtn.disabled = true;
+        statusEl.className = "v2-inline-status";
+        statusEl.textContent = "Ingesting…";
+        try {
+          if (captureDraft.mode === "sniff") {
+            if (captureDraft.kind === "bibtex" || captureDraft.kind === "csljson") {
+              const res = await send("POST", `/api/topics/${targetTopicID}/import/zotero`, { content: captureDraft.rawText });
+              statusEl.replaceChildren(
+                `Imported ${res.imported || 0} (${res.skipped || 0} skipped) · `,
+                el("a", { class: "v2-link-btn", href: "/topics/" + targetTopicID }, "Open Topic →"));
+            } else {
+              const urls = (captureDraft.urls || []).filter(Boolean);
+              if (!urls.length) throw new Error("No resolvable URLs detected.");
+              await send("POST", `/api/labs/${targetTopicID}/sources`, {
+                sources: urls.map((url) => ({ url, scope: "page" })),
+              });
+              statusEl.replaceChildren(
+                `Added ${urls.length} ${urls.length === 1 ? "source" : "sources"} · `,
+                el("a", { class: "v2-link-btn", href: "/topics/" + targetTopicID }, "Open Topic →"));
+            }
+          } else if (captureDraft.mode === "files") {
+            const files = captureDraft.files || [];
+            const bibFiles = files.filter(isBibOrJsonFile);
+            const docFiles = files.filter((f) => !isBibOrJsonFile(f));
+            const parts = [];
+            if (docFiles.length) {
+              const oversize = tooBig(docFiles);
+              if (oversize.length) throw new Error(`File too large (>32 MiB): ${oversize.join(", ")}`);
+              await uploadFiles(targetTopicID, docFiles);
+              parts.push(`Uploaded ${docFiles.length} ${docFiles.length === 1 ? "file" : "files"}`);
+            }
+            for (const bf of bibFiles) {
+              const text = await bf.text();
+              const res = await send("POST", `/api/topics/${targetTopicID}/import/zotero`, { content: text });
+              parts.push(`Imported ${res.imported || 0} from ${bf.name}`);
+            }
+            statusEl.replaceChildren(
+              (parts.join(" · ") || "Done") + " · ",
+              el("a", { class: "v2-link-btn", href: "/topics/" + targetTopicID }, "Open Topic →"));
+          }
+          $("brainQuery").value = "";
+          loadTopics();
+        } catch (err) {
+          addBtn.disabled = false;
+          statusEl.className = "v2-inline-status error";
+          statusEl.textContent = err.message || "Capture failed.";
+        }
+      },
+    }, "Add to Topic");
+
+    const newTopicBtn = el("button", {
+      type: "button",
+      class: "v2-btn xs",
+      onclick: () => {
+        const urls = captureDraft && Array.isArray(captureDraft.urls) ? captureDraft.urls : [];
+        const label = (captureDraft && captureDraft.label) || "";
+        clearCaptureBar();
+        $("brainQuery").value = "";
+        openNewTopicModal({
+          name: label ? deriveTopicName(label) : "",
+          urls,
+          intent: "default",
+        });
+      },
+    }, "+ Create New Topic");
+
+    const kindBadge = captureDraft.mode === "files"
+      ? "FILE"
+      : String(captureDraft.kind || "capture").toUpperCase();
+
+    bar.replaceChildren(
+      el("div", { class: "v2-capture-head" },
+        el("span", { class: "v2-capture-label" },
+          el("span", { class: "v2-pill solid" }, kindBadge),
+          el("span", {}, `Detected ${captureDraft.label || "source"}`)),
+        el("button", {
+          type: "button",
+          class: "v2-inline-tag-x",
+          "aria-label": "Dismiss quick capture",
+          title: "Dismiss",
+          onclick: clearCaptureBar,
+        }, "×")),
+      el("div", { class: "v2-capture-controls" },
+        topicSelect,
+        addBtn,
+        newTopicBtn,
+        statusEl));
+  }
+
+  $("brainQuery").addEventListener("paste", (e) => {
+    const pasted = (e.clipboardData && e.clipboardData.getData("text")) || "";
+    if (!looksCapturablePaste(pasted)) return;
+    setTimeout(async () => {
+      try {
+        const sniff = await send("POST", "/api/capture/sniff", { input: pasted });
+        if (sniff && sniff.kind && sniff.kind !== "question") {
+          captureDraft = {
+            mode: "sniff",
+            kind: sniff.kind,
+            label: sniff.label || sniff.kind,
+            rawText: pasted,
+            urls: Array.isArray(sniff.urls) ? sniff.urls : [],
+            files: [],
+          };
+          renderCaptureBar();
+        }
+      } catch (_) {}
+    }, 0);
+  });
+
+  const wsMain = $("main");
+  wsMain.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+    e.preventDefault();
+    dragDepth++;
+    wsMain.classList.add("is-dragover");
+  });
+  wsMain.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  wsMain.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) wsMain.classList.remove("is-dragover");
+  });
+  wsMain.addEventListener("drop", (e) => {
+    dragDepth = 0;
+    wsMain.classList.remove("is-dragover");
+    const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+    if (!files.length) return;
+    e.preventDefault();
+    const accepted = files.filter((f) => /\.(pdf|bib|bibtex|json|csljson|md|txt|html|docx)$/i.test(f.name || ""));
+    const picked = accepted.length ? accepted : files;
+    const label = picked.length === 1
+      ? picked[0].name
+      : `${picked.length} files (${picked.slice(0, 2).map((f) => f.name).join(", ")}${picked.length > 2 ? "…" : ""})`;
+    captureDraft = {
+      mode: "files",
+      kind: "file",
+      label,
+      rawText: "",
+      urls: [],
+      files: picked,
+    };
+    renderCaptureBar();
   });
 
   // ---- Compact 1-Line Unread Briefings Strip (hidden when 0 unread) ----
@@ -1885,11 +2201,13 @@
       return el("a", { class: "v2-topic-card", href: "/topics/" + t.id },
         el("div", { class: "v2-topic-card-top" },
           el("h3", { class: "v2-topic-card-title" }, t.name),
-          t.contested_count > 0 ? el("span", {
-            class: "v2-dot red",
-            title: `${t.contested_count} contested ${t.contested_count === 1 ? "claim" : "claims"}`,
-            "aria-label": `${t.contested_count} contested`,
-          }) : null),
+          el("div", { class: "v2-topic-card-right" },
+            t.contested_count > 0 ? el("span", {
+              class: "v2-dot red",
+              title: `${t.contested_count} contested ${t.contested_count === 1 ? "claim" : "claims"}`,
+              "aria-label": `${t.contested_count} contested`,
+            }) : null,
+            bmBtn({ kind: "topic", target_id: t.id, title: t.name, url: "/topics/" + t.id }, { size: "xs", ariaLabel: "Bookmark topic " + t.name }))),
         tags.length ? el("div", { class: "v2-topic-card-tags" },
           ...tags.map((tg) => el("span", { class: "v2-inline-tag" }, "#" + tg))) : null,
         el("div", { class: "v2-topic-card-foot" },
@@ -1899,43 +2217,7 @@
 
   $("shelfFilter").addEventListener("input", renderTopicsShelf);
 
-  // ---- + New Topic Modal (supports prefill from Gap Cards & Branch to Topic) ----
-  function renderNewTopicTags() {
-    $("ntTagChips").replaceChildren(...newTopicTags.map((tag) => el("span", { class: "v2-inline-tag" },
-      "#" + tag,
-      el("button", {
-        type: "button",
-        class: "v2-inline-tag-x",
-        "aria-label": "Remove tag " + tag,
-        onclick: () => {
-          newTopicTags = newTopicTags.filter((x) => x !== tag);
-          renderNewTopicTags();
-        },
-      }, "×"))));
-  }
-
-  function addDraftTagsFromInput() {
-    const raw = $("ntTagInput").value;
-    const parts = raw.split(/[\s,]+/).map(normalizeTag).filter(Boolean);
-    if (!parts.length) return;
-    for (const tg of parts) {
-      if (!newTopicTags.includes(tg)) newTopicTags.push(tg);
-    }
-    $("ntTagInput").value = "";
-    renderNewTopicTags();
-  }
-
-  $("ntTagInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === ",") {
-      e.preventDefault();
-      addDraftTagsFromInput();
-    } else if (e.key === "Backspace" && !$("ntTagInput").value && newTopicTags.length) {
-      newTopicTags.pop();
-      renderNewTopicTags();
-    }
-  });
-  $("ntTagInput").addEventListener("blur", addDraftTagsFromInput);
-
+  // ---- + New Topic Modal (supports prefill from Gap Cards, Branch to Topic & Quick Capture) ----
   function renderIntentSelector() {
     $("ntIntentGrid").replaceChildren(...intents.map((info) => el("button", {
       type: "button",
@@ -1957,21 +2239,14 @@
   function openNewTopicModal(prefill) {
     const opts = prefill && typeof prefill === "object" && !(prefill instanceof Event) ? prefill : {};
     selectedIntent = opts.intent && intents.some((i) => i.id === opts.intent) ? opts.intent : "default";
-    newTopicTags = [];
-    if (Array.isArray(opts.tags)) {
-      for (const tg of opts.tags) {
-        const clean = normalizeTag(tg);
-        if (clean && !newTopicTags.includes(clean)) newTopicTags.push(clean);
-      }
-    }
     $("newTopicForm").reset();
     if (opts.name) $("ntName").value = opts.name;
     if (opts.topic) $("ntTopic").value = opts.topic;
+    if (Array.isArray(opts.urls) && opts.urls.length) $("ntUrls").value = opts.urls.join("\n");
     $("ntLaunchAgent").checked = true;
     $("ntCustomWrap").hidden = selectedIntent !== "custom";
     $("ntStatus").textContent = "";
     $("ntStatus").className = "v2-inline-status";
-    renderNewTopicTags();
     renderIntentSelector();
     $("newTopicBackdrop").hidden = false;
     $("newTopicModal").hidden = false;
@@ -1990,7 +2265,6 @@
 
   $("newTopicForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    addDraftTagsFromInput();
     const name = $("ntName").value.trim();
     const topic = $("ntTopic").value.trim();
     const custom = $("ntCustom").value.trim();
@@ -2012,11 +2286,6 @@
       const created = await send("POST", "/api/labs", { name, topic, sources });
       const newID = (created && (created.id || (created.lab && created.lab.id))) || "";
       if (!newID) throw new Error("Server did not return topic ID.");
-
-      if (newTopicTags.length) {
-        $("ntStatus").textContent = "Saving tags…";
-        await send("PUT", `/api/brain/topics/${newID}/tags`, { tags: newTopicTags }).catch(() => {});
-      }
 
       if (selectedIntent !== "default" || custom) {
         $("ntStatus").textContent = "Saving intent…";
@@ -2041,7 +2310,7 @@
     }
   });
 
-  // ---- Provenance Chain Drawer ----
+  // ---- Brain-Wide Provenance Chain Drawer (GET /api/brain/provenance) ----
   function closeProvenance() {
     $("provBackdrop").hidden = true;
     $("provDrawer").hidden = true;
@@ -2049,7 +2318,7 @@
   $("provClose").addEventListener("click", closeProvenance);
   $("provBackdrop").addEventListener("click", closeProvenance);
 
-  async function openProvenance(topicID, query) {
+  async function openBrainProvenance(query) {
     $("provBackdrop").hidden = false;
     $("provDrawer").hidden = false;
     $("provBody").replaceChildren(el("p", { class: "v2-muted v2-mono" }, "Loading provenance chain…"));
@@ -2060,27 +2329,56 @@
     if (query.quote) params.set("quote", query.quote);
 
     try {
-      const chain = await api(`/api/labs/${topicID}/provenance?${params}`);
-      renderProvenanceChain(chain);
+      const res = await call(`/api/brain/provenance?${params}`);
+      if (res.status === 404) {
+        $("provBody").replaceChildren(el("div", { class: "v2-card" },
+          el("h3", { class: "v2-card-title" }, "No extracted Fact Ledger claims yet"),
+          el("p", { class: "v2-muted" }, "No extracted Fact Ledger claims for this source yet."),
+          query.url ? el("div", { class: "v2-form-row" },
+            el("a", {
+              class: "v2-btn primary sm",
+              href: pageHref(query.url),
+              target: "_blank",
+              rel: "noopener noreferrer",
+            }, "Open source ↗"),
+            bmBtn({ kind: "source", target_id: query.url, title: query.title || hostOf(query.url) || query.url, url: query.url }, { ariaLabel: "Bookmark source" })) : null));
+        return;
+      }
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error((body && body.error) || res.statusText);
+      renderProvenanceChain(body, query);
     } catch (err) {
       $("provBody").replaceChildren(el("div", { class: "v2-alert" },
         el("div", { class: "v2-alert-head" }, el("span", {}, "Provenance unavailable")),
-        el("p", {}, err.message || "Could not resolve claim provenance.")));
+        el("p", {}, err.message || "Could not resolve claim provenance."),
+        query.url ? el("a", {
+          class: "v2-link-btn",
+          href: pageHref(query.url),
+          target: "_blank",
+          rel: "noopener noreferrer",
+        }, "Open source ↗") : null));
     }
   }
 
-  function renderProvenanceChain(chain) {
+  function renderProvenanceChain(chain, query) {
     const c = chain.claim || {};
     const ep = chain.epistemic_status || {};
     const epCls = ep.status === "contested" || ep.status === "superseded" ? "v2-pill red"
       : ep.status === "corroborated_cross_lang" || ep.status === "corroborated" ? "v2-pill ok" : "v2-pill";
+    const claimTarget = c.fact_id || c.group_id || c.claim || "";
 
     const nodes = [
       el("div", { class: "v2-card" },
         el("div", { class: "v2-form-row" },
           el("span", { class: epCls }, (ep.status || "unknown").replaceAll("_", " ")),
           el("span", { class: "v2-pill" }, `${c.independent_texts || 0} independent`),
-          c.cross_language ? el("span", { class: "v2-pill ok" }, "cross-language") : null),
+          c.cross_language ? el("span", { class: "v2-pill ok" }, "cross-language") : null,
+          claimTarget ? bmBtn({
+            kind: "claim",
+            target_id: claimTarget,
+            title: c.claim || claimTarget,
+            url: (query && query.url) || "",
+          }, { size: "xs", ariaLabel: "Bookmark claim" }) : null),
         el("p", {}, c.claim || "—"),
         ep.explanation ? el("p", { class: "v2-muted" }, ep.explanation) : null),
     ];

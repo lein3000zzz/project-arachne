@@ -33,6 +33,9 @@
   </div>
 
   <div class="v2-topbar-right">
+    <button type="button" class="v2-top-icon-btn" id="topCmdkBtn" data-cmdk-open title="Command palette (⌘K / Ctrl+K)" aria-label="Open command palette">⌘K</button>
+    <button type="button" class="v2-top-icon-btn" id="topSavedBtn" data-bookmarks-open title="Saved bookmarks" aria-label="Open saved bookmarks">★</button>
+
     <div class="v2-usage-pill" id="usagePill" hidden>
       <span id="usageText">0 calls</span>
       <button type="button" class="v2-usage-toggle" id="usageBgBtn" aria-pressed="false">Pause</button>
@@ -63,19 +66,19 @@
 </header>
 
 <main id="main" class="v2-shell-wide">
-  <!-- Row 1: Back · Title · Inline #tags + "+ tag" · Agent & More menu -->
+  <!-- Row 1: Back · Title · Agent-Assigned #tags · Bookmark, Agent & More menu -->
   <section class="v2-topic-row1" aria-label="Topic header">
     <div class="v2-topic-row1-left">
       <a class="v2-back-btn" href="/" aria-label="Back to Home" title="Back to Home">←</a>
       <h1 class="v2-topic-title" id="topicTitle">Loading…</h1>
-      <div class="v2-inline-tags" id="topicTagsBar" aria-label="Topic tags">
+      <div class="v2-inline-tags" id="topicTagsBar" aria-label="Agent-assigned topic tags">
         <div class="v2-inline-tags" id="topicTagsChips"></div>
-        <input id="topicTagInput" class="v2-tag-inline-input" type="text" list="topicTagSuggestions" placeholder="+ tag" autocomplete="off" aria-label="Add topic tag">
-        <datalist id="topicTagSuggestions"></datalist>
+        <button type="button" class="v2-retag-btn" id="retagTopicBtn" title="Recompute tags from sources" aria-label="Recompute tags from sources">↻</button>
       </div>
     </div>
 
     <div class="v2-topic-head-actions">
+      <span id="topicBookmarkSlot"></span>
       <button type="button" class="v2-btn primary sm" id="toggleAgentBtn" aria-expanded="false" aria-controls="agentDrawer">✦ Agent</button>
       <div class="v2-popover-anchor">
         <details class="v2-dropdown icon-only" id="topicMoreMenu">
@@ -127,6 +130,9 @@
     <span class="v2-inline-status" id="topicGlobalStatus" aria-live="polite"></span>
   </nav>
 
+  <!-- Live Research & Agent Mission Progress Strip (shown only while running) -->
+  <div class="v2-live-bar" id="liveResearchBar" hidden aria-live="polite"></div>
+
   <!-- Workspace Grid (Active Lens + Collapsible Right-Hand Topic Assistant) -->
   <div class="v2-topic-grid-shell" id="topicWorkspace">
     <div class="v2-topic-main">
@@ -166,6 +172,12 @@
           <section class="v2-entry-subblock" id="entryWikilinksSection" hidden>
             <h2 class="v2-section-title">Related Topics</h2>
             <div id="entryWikilinksList" class="v2-wikilinks-strip"></div>
+          </section>
+
+          <!-- Zettelkasten Backlinks (GET /api/topics/{id}/backlinks — hidden when empty) -->
+          <section class="v2-entry-subblock" id="entryBacklinksSection" hidden>
+            <h2 class="v2-section-title">Related across your brain</h2>
+            <div id="entryBacklinksList" class="v2-backlinks-list"></div>
           </section>
         </div>
       </section>
@@ -346,13 +358,17 @@
   <div class="v2-drawer-body" id="auditBody"></div>
 </aside>
 
-<!-- ZOTERO IMPORT MODAL -->
+<!-- ZOTERO IMPORT & LIVE SYNC MODAL -->
 <div class="v2-backdrop" id="zoteroBackdrop" hidden></div>
 <div class="v2-modal" id="zoteroModal" role="dialog" aria-modal="true" aria-labelledby="zoteroTitle" hidden>
   <div class="v2-drawer-head">
-    <h2 class="v2-drawer-title" id="zoteroTitle">Import from Zotero</h2>
-    <button type="button" class="v2-btn subtle xs" id="closeZoteroBtn" aria-label="Close Zotero import">Esc ✕</button>
+    <h2 class="v2-drawer-title" id="zoteroTitle">Zotero Library</h2>
+    <button type="button" class="v2-btn subtle xs" id="closeZoteroBtn" aria-label="Close Zotero modal">Esc ✕</button>
   </div>
+  <nav class="v2-modal-tabs" id="zoteroModalTabs" role="tablist" aria-label="Zotero mode">
+    <button type="button" class="v2-drawer-tab" role="tab" data-zotero-tab="import" aria-selected="true">Import File / Paste</button>
+    <button type="button" class="v2-drawer-tab" role="tab" data-zotero-tab="sync" aria-selected="false">Sync from Zotero API</button>
+  </nav>
   <form id="zoteroForm" class="v2-modal-body">
     <p class="v2-muted">Paste BibTeX (<code>@article{...}</code>) or CSL-JSON exported from Zotero, or choose a <code>.bib</code> / <code>.json</code> file. URLs and DOIs will be resolved and queued for this topic.</p>
     <div class="v2-form-row">
@@ -373,10 +389,44 @@
     </div>
     <div id="zoteroResult"></div>
   </form>
+
+  <form id="zoteroSyncForm" class="v2-modal-body" hidden>
+    <p class="v2-muted">Pull items directly from a Zotero Web API v3 user or group library (or a single collection) into this topic.</p>
+    <div class="v2-form-grid-2">
+      <div class="v2-field">
+        <label class="v2-field-label" for="zoteroSyncLibType">Library Type</label>
+        <select id="zoteroSyncLibType" class="v2-select">
+          <option value="user">User ID</option>
+          <option value="group">Group ID</option>
+        </select>
+      </div>
+      <div class="v2-field">
+        <label class="v2-field-label" for="zoteroSyncLibId">User ID / Group ID</label>
+        <input id="zoteroSyncLibId" class="v2-input" type="text" placeholder="e.g. 1234567" autocomplete="off" required>
+      </div>
+    </div>
+    <div class="v2-form-grid-2">
+      <div class="v2-field">
+        <label class="v2-field-label" for="zoteroSyncCollection">Collection Key (optional)</label>
+        <input id="zoteroSyncCollection" class="v2-input" type="text" placeholder="e.g. ABCD1234" autocomplete="off">
+      </div>
+      <div class="v2-field">
+        <label class="v2-field-label" for="zoteroSyncApiKey">API Key (optional, private libraries)</label>
+        <input id="zoteroSyncApiKey" class="v2-input" type="password" placeholder="Zotero API key" autocomplete="off">
+      </div>
+    </div>
+    <div class="v2-form-row">
+      <button type="submit" class="v2-btn primary sm" id="zoteroSyncGo">Sync from Zotero API</button>
+      <button type="button" class="v2-btn subtle sm" id="zoteroSyncCancel">Cancel</button>
+      <span class="v2-inline-status" id="zoteroSyncStatus" aria-live="polite"></span>
+    </div>
+    <div id="zoteroSyncResult"></div>
+  </form>
 </div>
 
 <script src="/static/theme.js"></script>
 <script src="/static/common.js"></script>
+<script src="/static/cmdk.js"></script>
 <script src="/static/cytoscape.min.js"></script>
 <script>
 (function () {
@@ -405,8 +455,7 @@
   };
 
   let allTopics = [];
-  let allTags = []; // [{ tag, topic_count, page_count }]
-  let topicTags = []; // ["rust", "zig"]
+  let topicTags = []; // agent-assigned tags
   const pageTagsByURL = new Map(); // url -> ["benchmarks", ...]
   let intentsCatalog = FALLBACK_INTENTS.slice();
   let detail = null;
@@ -415,6 +464,8 @@
   let atlasGraph = null;
   let evidenceGraph = null;
   let entryData = null;
+  let backlinksData = [];
+  let latestMissions = [];
 
   let currentIntent = { preset: "default", custom: "" };
   let draftIntent = "default";
@@ -431,10 +482,15 @@
   let asstTab = "ask";
   let asstAskMode = "answer";
   let widenBrain = false;
-  let missionPollTimer = null;
+  let livePollTimer = null;
+  let wasLiveRunning = false;
 
   let activeAuditTab = "health";
   let usagePaused = false;
+
+  function bmBtn(item, opts) {
+    return window.ArachneBookmarks ? window.ArachneBookmarks.makeButton(item, opts) : null;
+  }
 
   const isCuratedWork = (w) => w.verdict === "keep" || w.verdict === "maybe" || Boolean(w.source_id);
 
@@ -524,60 +580,147 @@
     }
   });
 
-  // ---- Inline Topic #tags ----
-  function renderTagDatalist() {
-    $("topicTagSuggestions").replaceChildren(...allTags.map((t) => el("option", { value: t.tag })));
-  }
-
-  async function loadAllTags() {
-    try {
-      const res = await api("/api/brain/tags");
-      allTags = (res && Array.isArray(res.tags)) ? res.tags : [];
-    } catch (_) {
-      allTags = [];
-    }
-    renderTagDatalist();
-  }
-
+  // ---- Agent-Owned Topic #tags (dismiss wrong tag or recompute from sources) ----
   function renderTopicTags() {
     $("topicTagsChips").replaceChildren(...topicTags.map((tag) => el("span", { class: "v2-inline-tag" },
       "#" + tag,
       el("button", {
         type: "button",
         class: "v2-inline-tag-x",
-        "aria-label": "Remove tag " + tag,
-        onclick: () => saveTopicTags(topicTags.filter((x) => x !== tag)),
+        title: "Dismiss wrong tag",
+        "aria-label": "Dismiss tag " + tag,
+        onclick: () => rejectTopicTag(tag),
       }, "×"))));
   }
 
-  async function saveTopicTags(nextTags) {
+  async function rejectTopicTag(tag) {
     const prev = [...topicTags];
-    topicTags = nextTags;
+    topicTags = topicTags.filter((x) => x !== tag);
     renderTopicTags();
     try {
-      const res = await send("PUT", `/api/brain/topics/${topicID}/tags`, { tags: nextTags });
-      topicTags = (res && Array.isArray(res.tags)) ? res.tags : nextTags;
+      const res = await send("DELETE", `/api/brain/topics/${topicID}/tags/${encodeURIComponent(tag)}`);
+      topicTags = (res && Array.isArray(res.tags)) ? res.tags : topicTags;
       renderTopicTags();
-      loadAllTags();
     } catch (err) {
       topicTags = prev;
       renderTopicTags();
-      $("topicGlobalStatus").textContent = err.message || "Failed to save tags";
+      $("topicGlobalStatus").textContent = err.message || "Failed to dismiss tag";
     }
   }
 
-  $("topicTagInput").addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" && e.key !== ",") return;
-    e.preventDefault();
-    const added = $("topicTagInput").value.split(/[\s,]+/).map(normalizeTag).filter(Boolean);
-    if (!added.length) return;
-    $("topicTagInput").value = "";
-    const next = [...topicTags];
-    for (const tg of added) {
-      if (!next.includes(tg)) next.push(tg);
+  $("retagTopicBtn").addEventListener("click", async () => {
+    const btn = $("retagTopicBtn");
+    btn.disabled = true;
+    $("topicGlobalStatus").textContent = "Recomputing tags from sources…";
+    try {
+      const res = await send("POST", `/api/brain/topics/${topicID}/retag`);
+      topicTags = (res && Array.isArray(res.tags)) ? res.tags : topicTags;
+      renderTopicTags();
+      $("topicGlobalStatus").textContent = topicTags.length
+        ? `Tags updated (${topicTags.length})`
+        : "No strong tags derived yet";
+      setTimeout(() => { $("topicGlobalStatus").textContent = ""; }, 2800);
+    } catch (err) {
+      $("topicGlobalStatus").textContent = err.message || "Re-tag failed";
+    } finally {
+      btn.disabled = false;
     }
-    saveTopicTags(next);
   });
+
+  // ---- Live Research & Agent Mission Progress Strip ----
+  function summarizeResearchRun(run) {
+    if (!run || run.status !== "running") return "";
+    const rounds = Array.isArray(run.rounds) ? run.rounds : [];
+    const roundN = rounds.length > 0 ? (rounds[rounds.length - 1].n || rounds.length) : 1;
+    let found = 0;
+    let kept = 0;
+    let read = 0;
+    for (const r of rounds) {
+      if (r && r.found && typeof r.found === "object") {
+        for (const v of Object.values(r.found)) found += Number(v) || 0;
+      }
+      kept += Number((r && r.kept) || 0);
+      read += Number((r && r.read) || 0);
+    }
+    const parts = [`Researching`, `Round ${roundN}`];
+    if (found > 0 || rounds.length > 0) parts.push(`${found} found`);
+    if (kept > 0 || rounds.length > 0) parts.push(`${kept} kept`);
+    if (read > 0 || rounds.length > 0) parts.push(`${read} read`);
+    return parts.join(" · ");
+  }
+
+  function summarizeRunningMission(missions) {
+    const active = (missions || []).find((m) => m.status === "running");
+    if (!active) return "";
+    const steps = Array.isArray(active.steps) ? active.steps : [];
+    const curStep = steps.find((s) => s.status === "running") || steps[steps.length - 1];
+    if (curStep) {
+      return `Agent: ${curStep.name}${curStep.detail ? " — " + curStep.detail : ""}`;
+    }
+    return active.instruction ? `Agent running: ${active.instruction}` : "Topic Agent running…";
+  }
+
+  function renderLiveResearchBar() {
+    const bar = $("liveResearchBar");
+    const runActive = Boolean(researchMap && researchMap.run && researchMap.run.status === "running");
+    const missionActive = latestMissions.some((m) => m.status === "running");
+    const isRunning = runActive || missionActive;
+
+    if (!isRunning) {
+      bar.hidden = true;
+      bar.replaceChildren();
+      return false;
+    }
+
+    const runSummary = runActive ? summarizeResearchRun(researchMap.run) : "";
+    const missionSummary = missionActive ? summarizeRunningMission(latestMissions) : "";
+
+    bar.hidden = false;
+    bar.replaceChildren(
+      el("div", { class: "v2-live-bar-main" },
+        el("span", { class: "v2-dot pulse", "aria-hidden": "true" }),
+        runSummary ? el("strong", {}, runSummary) : null,
+        runSummary && missionSummary ? el("span", { class: "v2-live-bar-meta" }, "|") : null,
+        missionSummary ? el("span", {}, missionSummary) : null),
+      el("span", { class: "v2-live-bar-meta" }, "live · polling every 2.5s"));
+    return true;
+  }
+
+  function syncLivePolling() {
+    const isRunning = renderLiveResearchBar();
+    if (isRunning) {
+      wasLiveRunning = true;
+      if (!livePollTimer) {
+        livePollTimer = setInterval(pollLiveStatus, 2500);
+      }
+    } else if (livePollTimer || wasLiveRunning) {
+      if (livePollTimer) {
+        clearInterval(livePollTimer);
+        livePollTimer = null;
+      }
+      if (wasLiveRunning) {
+        wasLiveRunning = false;
+        loadEntry();
+        loadSuggestions();
+        loadCoreTopicData().then(() => {
+          if (activeLens === "map") ensureMapLoaded(true);
+          if (activeLens === "sources") renderSourcesLens();
+        });
+        loadBacklinks();
+      }
+    }
+  }
+
+  async function pollLiveStatus() {
+    await Promise.all([
+      api(`${labBase}/research`).then((m) => { researchMap = m; }).catch(() => {}),
+      api(`${topicBase}/agent/missions?limit=8`).then((r) => {
+        latestMissions = (r && Array.isArray(r.missions)) ? r.missions : [];
+        renderMissions(latestMissions);
+      }).catch(() => {}),
+    ]);
+    syncLivePolling();
+  }
 
   // ---- Header & Intent Popover ----
   function renderIntentPopover() {
@@ -643,6 +786,14 @@
     const labDesc = String((detail && detail.topic) || (meTopic && meTopic.description) || "").trim();
     document.title = `${labName} · Arachne`;
     $("topicTitle").textContent = labName;
+
+    const topicBm = bmBtn({
+      kind: "topic",
+      target_id: topicID,
+      title: labName,
+      url: "/topics/" + topicID,
+    }, { ariaLabel: "Bookmark topic " + labName });
+    $("topicBookmarkSlot").replaceChildren(...(topicBm ? [topicBm] : []));
 
     if (labDesc && labDesc.toLowerCase() !== labName.toLowerCase()) {
       $("topicDescLine").textContent = labDesc;
@@ -977,6 +1128,7 @@
             w.snippet ? el("p", { class: "v2-source-snippet" }, w.snippet) : null),
           el("div", { class: "v2-frontier-actions" },
             statusEl,
+            w.url ? bmBtn({ kind: "source", target_id: w.url, title: w.title || w.url, url: w.url }, { size: "xs", ariaLabel: "Bookmark source" }) : null,
             w.work_id && !w.read ? el("button", { type: "button", class: "v2-btn xs", onclick: (e) => readNow(false, e.currentTarget) }, "Read now") : null,
             w.work_id && !w.read ? el("button", { type: "button", class: "v2-btn subtle xs", onclick: (e) => readNow(true, e.currentTarget) }, "Retry with browser") : null));
       }));
@@ -996,6 +1148,58 @@
         return el("span", { class: "v2-wikilink" }, `[[${name}]]`);
       }));
     }
+  }
+
+  // ---- Zettelkasten Backlinks (GET /api/topics/{id}/backlinks) ----
+  async function loadBacklinks() {
+    try {
+      const res = await api(`${topicBase}/backlinks`);
+      backlinksData = (res && Array.isArray(res.backlinks)) ? res.backlinks : [];
+    } catch (_) {
+      backlinksData = [];
+    }
+    renderBacklinks();
+  }
+
+  function renderBacklinks() {
+    const sec = $("entryBacklinksSection");
+    if (!backlinksData.length) {
+      sec.hidden = true;
+      $("entryBacklinksList").replaceChildren();
+      return;
+    }
+    sec.hidden = false;
+    $("entryBacklinksList").replaceChildren(...backlinksData.map((b) => {
+      const badges = [];
+      if (b.shared_sources > 0) {
+        badges.push(el("span", { class: "v2-pill solid" }, `${b.shared_sources} shared ${b.shared_sources === 1 ? "source" : "sources"}`));
+      }
+      if (b.shared_claims > 0) {
+        badges.push(el("span", { class: "v2-pill" }, `${b.shared_claims} shared ${b.shared_claims === 1 ? "claim" : "claims"}`));
+      }
+      if (b.shared_citations > 0) {
+        badges.push(el("span", { class: "v2-pill" }, `${b.shared_citations} ${b.shared_citations === 1 ? "citation" : "citations"}`));
+      }
+      for (const tg of (b.shared_tags || []).slice(0, 5)) {
+        badges.push(el("span", { class: "v2-inline-tag" }, "#" + tg));
+      }
+      for (const subj of (b.shared_subjects || []).slice(0, 3)) {
+        badges.push(el("span", { class: "v2-pill" }, subj));
+      }
+      for (const dom of (b.shared_domains || []).slice(0, 2)) {
+        badges.push(el("span", { class: "v2-pill" }, dom));
+      }
+
+      return el("article", { class: "v2-backlink-card" },
+        el("div", { class: "v2-backlink-head" },
+          el("a", { class: "v2-backlink-title", href: "/topics/" + encodeURIComponent(b.topic_id) }, b.topic_name || b.topic_id),
+          el("a", {
+            class: "v2-link-btn",
+            href: `/atlas?include=${encodeURIComponent(topicID + "," + b.topic_id)}`,
+            title: "View bridge in Global Atlas",
+          }, "atlas ↗")),
+        badges.length ? el("div", { class: "v2-backlink-badges" }, ...badges) : (b.reason ? el("p", { class: "v2-muted" }, b.reason) : null));
+    }));
   }
 
   async function refreshEntry(useLLM) {
@@ -1768,12 +1972,14 @@
               try {
                 await send("POST", `${labBase}/research`, { work: w.id });
                 statusNote.textContent = "Citation follow started";
+                pollLiveStatus();
               } catch (err) {
                 statusNote.textContent = err.message;
               }
             },
           }, "Follow citations"),
-          el("a", { class: "v2-btn subtle xs", href: pageHref(w.url), target: "_blank", rel: "noopener noreferrer" }, "Open ↗")),
+          el("a", { class: "v2-btn subtle xs", href: pageHref(w.url), target: "_blank", rel: "noopener noreferrer" }, "Open ↗"),
+          w.url ? bmBtn({ kind: "source", target_id: w.url, title: w.title || w.url, url: w.url }, { size: "xs", ariaLabel: "Bookmark work" }) : null),
         statusNote);
       return;
     }
@@ -1801,7 +2007,8 @@
             type: "button",
             class: "v2-btn subtle xs",
             onclick: (e) => runCounterEvidenceInline(e.currentTarget, counterOut, c.claim, firstStmt ? firstStmt.url : ""),
-          }, "◎ Counter-evidence")),
+          }, "◎ Counter-evidence"),
+          bmBtn({ kind: "claim", target_id: (firstStmt ? firstStmt.id : c.id) || c.claim, title: c.claim, url: firstStmt ? firstStmt.url : "" }, { size: "xs", ariaLabel: "Bookmark claim" })),
         counterOut);
       return;
     }
@@ -1818,7 +2025,8 @@
         item.quote ? el("blockquote", { class: "v2-conflict-quote" }, `“${item.quote}”`) : null,
         el("div", { class: "v2-form-row" },
           item.fact_id ? el("button", { type: "button", class: "v2-btn primary xs", onclick: () => openProvenance({ fact_id: item.fact_id }) }, "⟐ Provenance Chain") : null,
-          el("button", { type: "button", class: "v2-btn subtle xs", onclick: (e) => runCounterEvidenceInline(e.currentTarget, counterOut, item.text || item.label, "") }, "◎ Counter-evidence")),
+          el("button", { type: "button", class: "v2-btn subtle xs", onclick: (e) => runCounterEvidenceInline(e.currentTarget, counterOut, item.text || item.label, "") }, "◎ Counter-evidence"),
+          bmBtn({ kind: "claim", target_id: item.fact_id || item.id || item.text || item.label, title: item.text || item.label }, { size: "xs", ariaLabel: "Bookmark claim" })),
         counterOut);
       return;
     }
@@ -1834,7 +2042,8 @@
           s.cluster_size > 1 ? el("span", { class: "v2-pill warn" }, `copy cluster (${s.cluster_size})`) : null),
         el("div", { class: "v2-form-row" },
           el("a", { class: "v2-btn primary xs", href: pageHref(s.url), target: "_blank", rel: "noopener noreferrer" }, "Open URL ↗"),
-          el("button", { type: "button", class: "v2-btn subtle xs", onclick: () => openProvenance({ url: s.url }) }, "⟐ Provenance")));
+          el("button", { type: "button", class: "v2-btn subtle xs", onclick: () => openProvenance({ url: s.url }) }, "⟐ Provenance"),
+          bmBtn({ kind: "source", target_id: s.url, title: s.title || s.url, url: s.url }, { size: "xs", ariaLabel: "Bookmark source" })));
       return;
     }
 
@@ -1848,7 +2057,8 @@
           item.is_bridge ? el("span", { class: "v2-pill solid" }, "bridge") : null),
         item.url ? el("div", { class: "v2-form-row" },
           el("a", { class: "v2-btn primary xs", href: pageHref(item.url), target: "_blank", rel: "noopener noreferrer" }, "Open URL ↗"),
-          el("button", { type: "button", class: "v2-btn subtle xs", onclick: () => openProvenance({ url: item.url }) }, "⟐ Provenance")) : null);
+          el("button", { type: "button", class: "v2-btn subtle xs", onclick: () => openProvenance({ url: item.url }) }, "⟐ Provenance"),
+          bmBtn({ kind: "source", target_id: item.url, title: item.title || item.label || item.url, url: item.url }, { size: "xs", ariaLabel: "Bookmark source" })) : null);
       return;
     }
 
@@ -1954,57 +2164,11 @@
     }
 
     host.replaceChildren(...list.map((it) => {
-      const tagStatus = el("span", { class: "v2-inline-status" }, "");
       const statusCls = it.status === "read" ? "v2-pill ok" : it.status === "dropped" ? "v2-pill red" : "v2-pill";
       const curTags = pageTagsByURL.get(it.url) || [];
-
-      const savePageTags = async (nextTags) => {
-        tagStatus.className = "v2-inline-status";
-        tagStatus.textContent = "Saving…";
-        try {
-          const res = await send("PUT", "/api/brain/pages/tags", { page_url: it.url, tags: nextTags });
-          const saved = (res && Array.isArray(res.tags)) ? res.tags : nextTags;
-          pageTagsByURL.set(it.url, saved);
-          loadAllTags();
-          renderSourcesLens();
-        } catch (err) {
-          tagStatus.textContent = err.message || "Failed";
-          tagStatus.className = "v2-inline-status error";
-        }
-      };
-
-      const addTagInput = el("input", {
-        type: "text",
-        class: "v2-tag-inline-input",
-        list: "topicTagSuggestions",
-        placeholder: "+ tag",
-        autocomplete: "off",
-        "aria-label": "Add source tag",
-        onkeydown: (e) => {
-          if (e.key !== "Enter" && e.key !== ",") return;
-          e.preventDefault();
-          const added = e.currentTarget.value.split(/[\s,]+/).map(normalizeTag).filter(Boolean);
-          if (!added.length) return;
-          e.currentTarget.value = "";
-          const next = [...curTags];
-          for (const tg of added) {
-            if (!next.includes(tg)) next.push(tg);
-          }
-          savePageTags(next);
-        },
-      });
-
-      const tagRow = el("div", { class: "v2-inline-tags" },
-        ...curTags.map((tg) => el("span", { class: "v2-inline-tag" },
-          "#" + tg,
-          el("button", {
-            type: "button",
-            class: "v2-inline-tag-x",
-            "aria-label": "Remove tag " + tg,
-            onclick: () => savePageTags(curTags.filter((x) => x !== tg)),
-          }, "×"))),
-        addTagInput,
-        tagStatus);
+      const tagRow = curTags.length
+        ? el("div", { class: "v2-inline-tags" }, ...curTags.map((tg) => el("span", { class: "v2-inline-tag" }, "#" + tg)))
+        : null;
 
       return el("article", { class: "v2-lib-row" },
         el("div", { class: "v2-lib-top" },
@@ -2014,6 +2178,7 @@
               [it.domain, it.year ? String(it.year) : null, it.citedBy ? `${it.citedBy} cites` : null, it.pages ? `${it.pages} pages` : null].filter(Boolean).join(" · "))),
           el("div", { class: "v2-form-row" },
             el("span", { class: statusCls }, it.status || "unread"),
+            bmBtn({ kind: "source", target_id: it.url, title: it.title || it.url, url: it.url }, { size: "xs", ariaLabel: "Bookmark source" }),
             it.workID && it.status !== "read" ? el("button", {
               type: "button",
               class: "v2-btn xs",
@@ -2094,15 +2259,34 @@
     }
   });
 
-  // ---- Zotero Import Modal ----
-  function openZoteroModal() {
+  // ---- Zotero Import & Live Sync Modal ----
+  function setZoteroModalTab(tab) {
+    const mode = tab === "sync" ? "sync" : "import";
+    document.querySelectorAll("#zoteroModalTabs .v2-drawer-tab").forEach((b) => {
+      b.setAttribute("aria-selected", String(b.dataset.zoteroTab === mode));
+    });
+    $("zoteroForm").hidden = mode !== "import";
+    $("zoteroSyncForm").hidden = mode !== "sync";
+    if (mode === "sync") $("zoteroSyncLibId").focus();
+    else $("zoteroContent").focus();
+  }
+
+  $("zoteroModalTabs").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-zotero-tab]");
+    if (btn) setZoteroModalTab(btn.dataset.zoteroTab);
+  });
+
+  function openZoteroModal(initialTab) {
     $("zoteroForm").reset();
+    $("zoteroSyncForm").reset();
     $("zoteroFileName").textContent = "";
     $("zoteroStatus").textContent = "";
     $("zoteroResult").replaceChildren();
+    $("zoteroSyncStatus").textContent = "";
+    $("zoteroSyncResult").replaceChildren();
     $("zoteroBackdrop").hidden = false;
     $("zoteroModal").hidden = false;
-    $("zoteroContent").focus();
+    setZoteroModalTab(initialTab || "import");
   }
 
   function closeZoteroModal() {
@@ -2110,10 +2294,51 @@
     $("zoteroModal").hidden = true;
   }
 
-  $("openZoteroBtn").addEventListener("click", openZoteroModal);
+  $("openZoteroBtn").addEventListener("click", () => openZoteroModal("import"));
   $("closeZoteroBtn").addEventListener("click", closeZoteroModal);
   $("zoteroCancel").addEventListener("click", closeZoteroModal);
+  $("zoteroSyncCancel").addEventListener("click", closeZoteroModal);
   $("zoteroBackdrop").addEventListener("click", closeZoteroModal);
+
+  $("zoteroSyncForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const libType = $("zoteroSyncLibType").value || "user";
+    const libId = $("zoteroSyncLibId").value.trim();
+    if (!libId) return;
+    const payload = libType === "group" ? { group_id: libId } : { user_id: libId };
+    const colKey = $("zoteroSyncCollection").value.trim();
+    const apiKey = $("zoteroSyncApiKey").value.trim();
+    if (colKey) payload.collection_key = colKey;
+    if (apiKey) payload.api_key = apiKey;
+
+    $("zoteroSyncGo").disabled = true;
+    $("zoteroSyncStatus").className = "v2-inline-status";
+    $("zoteroSyncStatus").textContent = "Syncing from Zotero API…";
+    $("zoteroSyncResult").replaceChildren();
+    try {
+      const res = await send("POST", `${topicBase}/sync/zotero`, payload);
+      $("zoteroSyncStatus").textContent = `Fetched ${res.fetched || 0} · Imported ${res.imported || 0} · Skipped ${res.skipped || 0}`;
+      const items = res.items || [];
+      $("zoteroSyncResult").replaceChildren(
+        el("div", { class: "v2-card" },
+          el("div", { class: "v2-form-row" },
+            el("span", { class: "v2-pill" }, `Fetched ${res.fetched || 0}`),
+            el("span", { class: "v2-pill ok" }, `Imported ${res.imported || 0}`),
+            el("span", { class: "v2-pill" }, `Skipped ${res.skipped || 0}`)),
+          items.length ? el("ul", { class: "v2-sources-list" }, items.slice(0, 12).map((it) => el("li", { class: "v2-source-card" },
+            el("div", { class: "v2-source-main" },
+              el("strong", {}, it.title || it.url || it.citekey || "Entry"),
+              el("div", { class: "v2-source-meta" }, [it.url || it.doi, it.reason].filter(Boolean).join(" · "))),
+            el("span", { class: it.status === "imported" ? "v2-pill ok" : "v2-pill" }, it.status)))) : null));
+      await loadCoreTopicData();
+      renderSourcesLens();
+    } catch (err) {
+      $("zoteroSyncStatus").className = "v2-inline-status error";
+      $("zoteroSyncStatus").textContent = err.message || "Zotero sync failed.";
+    } finally {
+      $("zoteroSyncGo").disabled = false;
+    }
+  });
 
   $("zoteroFileInput").addEventListener("change", (e) => {
     const f = e.target.files && e.target.files[0];
@@ -2331,22 +2556,13 @@
   async function loadMissions() {
     try {
       const res = await api(`${topicBase}/agent/missions?limit=8`);
-      const list = res.missions || [];
-      renderMissions(list);
-      const anyRunning = list.some((m) => m.status === "running");
-      if (anyRunning && !missionPollTimer) {
-        missionPollTimer = setInterval(async () => {
-          await loadMissions();
-        }, 2500);
-      } else if (!anyRunning && missionPollTimer) {
-        clearInterval(missionPollTimer);
-        missionPollTimer = null;
-        loadEntry();
-        loadSuggestions();
-        loadCoreTopicData();
-      }
+      latestMissions = (res && Array.isArray(res.missions)) ? res.missions : [];
+      renderMissions(latestMissions);
+      syncLivePolling();
     } catch (_) {
+      latestMissions = [];
       $("missionsList").replaceChildren(el("p", { class: "v2-muted" }, "No missions yet."));
+      syncLivePolling();
     }
   }
 
@@ -2397,13 +2613,15 @@
       const epCls = ep.status === "contested" || ep.status === "superseded" ? "v2-pill red"
         : ep.status === "corroborated_cross_lang" || ep.status === "corroborated" ? "v2-pill ok" : "v2-pill";
 
+      const claimTarget = c.fact_id || c.group_id || c.claim || "";
       const nodes = [
         el("div", { class: "v2-card" },
           el("div", { class: "v2-form-row" },
             el("span", { class: epCls }, (ep.status || "unknown").replaceAll("_", " ")),
             el("span", { class: "v2-pill" }, `${c.independent_texts || 0} independent`),
             el("span", { class: "v2-pill" }, `${c.raw_pages || 0} raw pages`),
-            c.cross_language ? el("span", { class: "v2-pill ok" }, "cross-lang") : null),
+            c.cross_language ? el("span", { class: "v2-pill ok" }, "cross-lang") : null,
+            claimTarget ? bmBtn({ kind: "claim", target_id: claimTarget, title: c.claim || claimTarget, url: query.url || "" }, { size: "xs", ariaLabel: "Bookmark claim" }) : null),
           el("p", {}, c.claim || "—"),
           ep.explanation ? el("p", { class: "v2-muted" }, ep.explanation) : null),
       ];
@@ -2874,11 +3092,17 @@
 
     await Promise.all([
       loadCoreTopicData(),
-      loadAllTags(),
+      loadBacklinks(),
+      api(`${labBase}/research`).then((m) => { researchMap = m; }).catch(() => {}),
+      api(`${topicBase}/agent/missions?limit=8`).then((r) => {
+        latestMissions = (r && Array.isArray(r.missions)) ? r.missions : [];
+        renderMissions(latestMissions);
+      }).catch(() => {}),
       api("/api/intents").then((r) => { if (r && r.intents && r.intents.length) intentsCatalog = r.intents; }).catch(() => {}),
       loadUsage(),
     ]);
 
+    syncLivePolling();
     await loadEntry();
 
     const qp = new URLSearchParams(location.search);
