@@ -1,0 +1,1040 @@
+package threads
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+	"web-crawler/internal/answer"
+	"web-crawler/internal/brain"
+	"web-crawler/internal/labs"
+	"web-crawler/internal/llm"
+	"web-crawler/internal/retrieval"
+	"web-crawler/internal/topicagent"
+	"web-crawler/internal/weblookup"
+
+	"github.com/google/uuid"
+)
+
+const (
+	defaultListLimit  = 50
+	maxListLimit      = 200
+	defaultSearchLim  = 10
+	maxTitleRunes     = 120
+	autoTitleRunes    = 72
+	maxClaimFromTurn  = 400
+	maxQuestionRunes  = 2000
+	tagAssignedThread = "thread"
+)
+
+// BrainService is implemented directly by *brain.Service.
+type BrainService interface {
+	Resolve(ctx context.Context, ownerID string, filter brain.ScopeFilter) (brain.ScopeResolution, error)
+	SetPageTags(ctx context.Context, ownerID string, pageURL string, tags []string) ([]string, error)
+	SetTopicTags(ctx context.Context, ownerID string, topicID uuid.UUID, tags []string) ([]string, error)
+	TagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL, assignedBy string) error
+}
+
+// AnswerService is implemented directly by *answer.Service.
+type AnswerService interface {
+	Answer(ctx context.Context, req answer.Request, events answer.Events) (answer.Result, error)
+	Verify(ctx context.Context, res answer.Result, events answer.VerifyEvents) (answer.Verification, error)
+	Verifying() bool
+	Decompose(ctx context.Context, req answer.Request) (answer.DecomposeResult, error)
+	Compare(ctx context.Context, req answer.Request) (answer.CompareResult, error)
+}
+
+// Searcher runs hybrid KB retrieval for search-only turns.
+type Searcher interface {
+	Search(ctx context.Context, req retrieval.Request) ([]retrieval.Result, error)
+}
+
+// WebLookupService is implemented directly by *weblookup.Service.
+type WebLookupService interface {
+	Look(ctx context.Context, userID, question string, events weblookup.Events) ([]string, error)
+}
+
+// CounterService is implemented directly by *weblookup.Service.
+type CounterService interface {
+	FindCounter(ctx context.Context, userID string, req weblookup.CounterRequest) (weblookup.CounterResult, error)
+}
+
+// TopicCreator is implemented directly by *labs.Service.
+type TopicCreator interface {
+	Create(ctx context.Context, ownerID, name, topic string, sources []labs.SourceRequest, engines []string) (labs.Detail, error)
+	AddSources(ctx context.Context, ownerID, labID string, sources []labs.SourceRequest) (labs.Detail, error)
+}
+
+// IntentSetter is implemented directly by *topicagent.Service.
+type IntentSetter interface {
+	SetIntent(ctx context.Context, ownerID, labID, preset, custom string) (topicagent.Intent, error)
+}
+
+// ChatClient aliases llm.Client for follow-up coreference query rewriting.
+type ChatClient = llm.Client
+
+// Deps wires injectable dependencies into Service. Only Store is required;
+// optional capabilities report ErrUnavailable when invoked without wiring.
+type Deps struct {
+	Store     Store
+	Brain     BrainService
+	Answer    AnswerService
+	Searcher  Searcher
+	WebLookup WebLookupService
+	Counter   CounterService
+	Topics    TopicCreator
+	Intents   IntentSetter
+	Chat      ChatClient
+}
+
+type Service struct {
+	store     Store
+	brain     BrainService
+	answer    AnswerService
+	searcher  Searcher
+	webLookup WebLookupService
+	counter   CounterService
+	topics    TopicCreator
+	intents   IntentSetter
+	chat      ChatClient
+}
+
+func NewService(deps Deps) *Service {
+	return &Service{
+		store:     deps.Store,
+		brain:     deps.Brain,
+		answer:    deps.Answer,
+		searcher:  deps.Searcher,
+		webLookup: deps.WebLookup,
+		counter:   deps.Counter,
+		topics:    deps.Topics,
+		intents:   deps.Intents,
+		chat:      deps.Chat,
+	}
+}
+
+func (s *Service) List(ctx context.Context, ownerID string, limit int) ([]Thread, error) {
+	if s.store == nil {
+		return nil, ErrUnavailable
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+
+	if limit <= 0 {
+		limit = defaultListLimit
+	} else if limit > maxListLimit {
+		limit = maxListLimit
+	}
+
+	list, err := s.store.ListThreads(ctx, ownerID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		return []Thread{}, nil
+	}
+
+	for i := range list {
+		list[i].IncludeTags = nonNilStrings(list[i].IncludeTags)
+		list[i].ExcludeTags = nonNilStrings(list[i].ExcludeTags)
+		list[i].MatchMode = brain.NormalizeMatch(list[i].MatchMode)
+	}
+
+	return list, nil
+}
+
+func (s *Service) Create(ctx context.Context, ownerID string, req CreateRequest) (Thread, error) {
+	if s.store == nil {
+		return Thread{}, ErrUnavailable
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return Thread{}, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+
+	if err := brain.ValidateMatch(req.MatchMode); err != nil {
+		return Thread{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+
+	title, err := cleanTitle(req.Title)
+	if err != nil {
+		return Thread{}, err
+	}
+
+	var topicID *uuid.UUID
+	if req.TopicID != nil && *req.TopicID != uuid.Nil {
+		id := *req.TopicID
+		topicID = &id
+	}
+
+	now := time.Now().UTC()
+	thread := Thread{
+		ID:          uuid.New(),
+		OwnerID:     ownerID,
+		Title:       title,
+		IncludeTags: nonNilStrings(brain.NormalizeTags(req.IncludeTags)),
+		ExcludeTags: nonNilStrings(brain.NormalizeTags(req.ExcludeTags)),
+		MatchMode:   brain.NormalizeMatch(req.MatchMode),
+		TopicID:     topicID,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		Turns:       []Turn{},
+		Evidence:    emptyEvidenceRail(),
+	}
+
+	created, err := s.store.CreateThread(ctx, thread)
+	if err != nil {
+		return Thread{}, err
+	}
+
+	created.IncludeTags = nonNilStrings(created.IncludeTags)
+	created.ExcludeTags = nonNilStrings(created.ExcludeTags)
+	created.MatchMode = brain.NormalizeMatch(created.MatchMode)
+	created.Turns = []Turn{}
+	created.Evidence = emptyEvidenceRail()
+
+	return created, nil
+}
+
+func (s *Service) Get(ctx context.Context, ownerID string, threadID uuid.UUID) (Thread, error) {
+	if s.store == nil {
+		return Thread{}, ErrUnavailable
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return Thread{}, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if threadID == uuid.Nil {
+		return Thread{}, ErrNotFound
+	}
+
+	thread, err := s.store.GetThread(ctx, ownerID, threadID)
+	if err != nil {
+		return Thread{}, err
+	}
+
+	turns, err := s.store.ListTurns(ctx, thread.ID)
+	if err != nil {
+		return Thread{}, err
+	}
+	if turns == nil {
+		turns = []Turn{}
+	}
+
+	rail := BuildEvidenceRail(turns)
+	thread.IncludeTags = nonNilStrings(thread.IncludeTags)
+	thread.ExcludeTags = nonNilStrings(thread.ExcludeTags)
+	thread.MatchMode = brain.NormalizeMatch(thread.MatchMode)
+	thread.Turns = turns
+	thread.TurnCount = len(turns)
+	thread.Evidence = rail
+	thread.SourceCount = len(rail.Sources)
+
+	return thread, nil
+}
+
+func (s *Service) Delete(ctx context.Context, ownerID string, threadID uuid.UUID) error {
+	if s.store == nil {
+		return ErrUnavailable
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if threadID == uuid.Nil {
+		return ErrNotFound
+	}
+
+	return s.store.DeleteThread(ctx, ownerID, threadID)
+}
+
+func (s *Service) UpdateScope(ctx context.Context, ownerID string, threadID uuid.UUID, includeTags, excludeTags []string, matchMode string) (Thread, error) {
+	if s.store == nil {
+		return Thread{}, ErrUnavailable
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return Thread{}, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if threadID == uuid.Nil {
+		return Thread{}, ErrNotFound
+	}
+	if err := brain.ValidateMatch(matchMode); err != nil {
+		return Thread{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+
+	inc := nonNilStrings(brain.NormalizeTags(includeTags))
+	exc := nonNilStrings(brain.NormalizeTags(excludeTags))
+	mode := brain.NormalizeMatch(matchMode)
+
+	if _, err := s.store.UpdateThreadScope(ctx, ownerID, threadID, inc, exc, mode); err != nil {
+		return Thread{}, err
+	}
+
+	return s.Get(ctx, ownerID, threadID)
+}
+
+// Ask appends a new answer or search turn to a thread. It NEVER auto-triggers
+// web lookup or topic creation; weak or empty retrieval sets needs_web_lookup
+// and suggested_tags so the UI can offer explicit user choices.
+func (s *Service) Ask(ctx context.Context, ownerID string, threadID uuid.UUID, req AskRequest) (Turn, error) {
+	if s.store == nil {
+		return Turn{}, ErrUnavailable
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return Turn{}, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if threadID == uuid.Nil {
+		return Turn{}, ErrNotFound
+	}
+
+	rawQuestion := strings.TrimSpace(req.Question)
+	if rawQuestion == "" {
+		return Turn{}, fmt.Errorf("%w: question is required", ErrInvalid)
+	}
+	if utf8.RuneCountInString(rawQuestion) > maxQuestionRunes {
+		return Turn{}, fmt.Errorf("%w: question must be at most %d characters", ErrInvalid, maxQuestionRunes)
+	}
+
+	cleanQuestion, inlineInc, inlineExc := ParseInlineTags(rawQuestion)
+	if cleanQuestion == "" {
+		return Turn{}, fmt.Errorf("%w: question is required", ErrInvalid)
+	}
+
+	thread, err := s.store.GetThread(ctx, ownerID, threadID)
+	if err != nil {
+		return Turn{}, err
+	}
+
+	existingTurns, err := s.store.ListTurns(ctx, thread.ID)
+	if err != nil {
+		return Turn{}, err
+	}
+
+	effInc := brain.NormalizeTags(append(slices.Clone(thread.IncludeTags), inlineInc...))
+	effExc := brain.NormalizeTags(append(slices.Clone(thread.ExcludeTags), inlineExc...))
+
+	scope, err := s.resolveScope(ctx, ownerID, effInc, effExc, thread.MatchMode)
+	if err != nil {
+		return Turn{}, err
+	}
+
+	started := time.Now()
+	nextSeq := nextTurnSeq(existingTurns)
+
+	turn := Turn{
+		ID:            uuid.New(),
+		ThreadID:      thread.ID,
+		Seq:           nextSeq,
+		Kind:          KindAnswer,
+		Question:      rawQuestion,
+		ResolvedQuery: cleanQuestion,
+		RoutedMode:    ModeAnswer,
+		SuggestedTags: []string{},
+		Sources:       []answer.Source{},
+		Conflicts:     []answer.Conflict{},
+		Hops:          []answer.SubHop{},
+		Counter:       []weblookup.CounterFinding{},
+		ScopeSummary:  scope.Summary,
+	}
+
+	// Short-circuit before any LLM call when the selected tag scope has zero pages.
+	if !req.SearchOnly && scope.Scoped && scope.MatchingPages == 0 {
+		turn.Weak = true
+		turn.Abstained = true
+		turn.NeedsWebLookup = true
+		turn.SuggestedTags = answer.SuggestTagsForQuery(cleanQuestion)
+		turn.DurationMs = time.Since(started).Milliseconds()
+
+		return s.saveTurnAndTitle(ctx, ownerID, thread, cleanQuestion, turn)
+	}
+
+	// Contextualize follow-up queries only when prior turns exist and cues trigger.
+	resolvedQuery := cleanQuestion
+	prior := buildPriorTurns(existingTurns)
+	if len(prior) > 0 && answer.NeedsContextualization(cleanQuestion) {
+		rewritten, _ := answer.ContextualizeQuery(ctx, s.chat, cleanQuestion, prior)
+		resolvedQuery = rewritten
+	}
+	turn.ResolvedQuery = resolvedQuery
+
+	switch {
+	case req.SearchOnly:
+		if s.searcher == nil {
+			return Turn{}, fmt.Errorf("%w: search is not configured", ErrUnavailable)
+		}
+		turn.Kind = KindSearch
+		turn.RoutedMode = ModeSearch
+
+		if scope.Scoped && scope.MatchingPages == 0 {
+			turn.Weak = true
+			turn.NeedsWebLookup = true
+			turn.SuggestedTags = answer.SuggestTagsForQuery(resolvedQuery)
+		} else {
+			searchReq := retrieval.Request{
+				Query: resolvedQuery,
+				Mode:  retrieval.ModeHybrid,
+				Limit: defaultSearchLim,
+				URLs:  scopedURLs(scope),
+			}
+			results, err := s.searcher.Search(ctx, searchReq)
+			if err != nil {
+				return Turn{}, err
+			}
+			sources := make([]answer.Source, len(results))
+			for i, r := range results {
+				sources[i] = answer.Source{
+					N:      i + 1,
+					InLab:  scope.Scoped,
+					Result: r,
+				}
+			}
+			turn.Sources = sources
+			if len(sources) == 0 {
+				turn.Weak = true
+				turn.NeedsWebLookup = true
+				turn.SuggestedTags = answer.SuggestTagsForQuery(resolvedQuery)
+			}
+		}
+
+	case answer.ShouldDecompose(resolvedQuery):
+		if s.answer == nil {
+			return Turn{}, fmt.Errorf("%w: answering is not configured", ErrUnavailable)
+		}
+		turn.RoutedMode = ModeDecompose
+
+		ansReq := answer.Request{
+			Query:   resolvedQuery,
+			LabURLs: scopedURLs(scope),
+			LabOnly: scope.Scoped,
+			Mode:    retrieval.ModeHybrid,
+		}
+		dec, err := s.answer.Decompose(ctx, ansReq)
+		if errors.Is(err, answer.ErrNoSources) {
+			turn.Weak = true
+			turn.Abstained = true
+			turn.NeedsWebLookup = true
+			turn.SuggestedTags = answer.SuggestTagsForQuery(resolvedQuery)
+		} else if err != nil {
+			return Turn{}, err
+		} else {
+			turn.AnswerText = dec.Answer
+			turn.Sources = nonNilSources(dec.Sources)
+			turn.Hops = nonNilHops(dec.Hops)
+			turn.Model = dec.Model
+			turn.Weak = dec.AllInsufficient || len(dec.Sources) == 0
+			turn.Abstained = dec.AllInsufficient || dec.PartialAbstention
+			turn.NeedsWebLookup = turn.Weak || turn.Abstained || len(dec.Sources) == 0
+			if turn.NeedsWebLookup {
+				turn.SuggestedTags = answer.SuggestTagsForQuery(resolvedQuery)
+			}
+		}
+
+	default:
+		if s.answer == nil {
+			return Turn{}, fmt.Errorf("%w: answering is not configured", ErrUnavailable)
+		}
+		turn.RoutedMode = ModeAnswer
+
+		ansReq := answer.Request{
+			Query:   resolvedQuery,
+			LabURLs: scopedURLs(scope),
+			LabOnly: scope.Scoped,
+			Mode:    retrieval.ModeHybrid,
+		}
+		res, err := s.answer.Answer(ctx, ansReq, answer.Events{})
+		if errors.Is(err, answer.ErrNoSources) {
+			turn.Weak = true
+			turn.Abstained = true
+			turn.NeedsWebLookup = true
+			turn.SuggestedTags = answer.SuggestTagsForQuery(resolvedQuery)
+		} else if err != nil {
+			return Turn{}, err
+		} else {
+			v := s.verifyAnswer(ctx, res)
+			abstained := v.Abstain != nil && v.Abstain.Recommend
+			weak := res.Weak || len(res.Sources) == 0
+
+			turn.AnswerText = res.Answer
+			turn.Sources = nonNilSources(res.Sources)
+			turn.Verification = &v
+			turn.Conflicts = nonNilConflicts(v.Conflicts)
+			turn.Model = res.Model
+			turn.Weak = weak
+			turn.Abstained = abstained
+			turn.NeedsWebLookup = weak || abstained || len(res.Sources) == 0
+			if turn.NeedsWebLookup {
+				turn.SuggestedTags = answer.SuggestTagsForQuery(resolvedQuery)
+			}
+		}
+	}
+
+	turn.DurationMs = time.Since(started).Milliseconds()
+
+	return s.saveTurnAndTitle(ctx, ownerID, thread, cleanQuestion, turn)
+}
+
+// FetchAndAnswer performs an explicit user-triggered web lookup, tags newly
+// fetched pages if requested, answers strictly over those newly fetched pages,
+// and appends a web_fetch turn with needs_web_lookup=false.
+func (s *Service) FetchAndAnswer(ctx context.Context, ownerID string, threadID uuid.UUID, req FetchRequest) (FetchResult, error) {
+	if s.store == nil {
+		return FetchResult{}, ErrUnavailable
+	}
+	if s.webLookup == nil {
+		return FetchResult{}, weblookup.ErrUnavailable
+	}
+	if s.answer == nil {
+		return FetchResult{}, fmt.Errorf("%w: answering is not configured", ErrUnavailable)
+	}
+
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return FetchResult{}, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if threadID == uuid.Nil {
+		return FetchResult{}, ErrNotFound
+	}
+
+	thread, err := s.store.GetThread(ctx, ownerID, threadID)
+	if err != nil {
+		return FetchResult{}, err
+	}
+
+	existingTurns, err := s.store.ListTurns(ctx, thread.ID)
+	if err != nil {
+		return FetchResult{}, err
+	}
+
+	question, err := resolveFetchQuestion(req, existingTurns)
+	if err != nil {
+		return FetchResult{}, err
+	}
+
+	tags := nonNilStrings(brain.NormalizeTags(req.Tags))
+	started := time.Now()
+
+	fetchedURLs, err := s.webLookup.Look(ctx, ownerID, question, weblookup.Events{})
+	if err != nil {
+		return FetchResult{}, err
+	}
+	if len(fetchedURLs) == 0 {
+		return FetchResult{}, weblookup.ErrNothingFound
+	}
+
+	if s.brain != nil && len(tags) > 0 {
+		for _, u := range fetchedURLs {
+			if _, err := s.brain.SetPageTags(ctx, ownerID, u, tags); err != nil {
+				return FetchResult{}, err
+			}
+		}
+	}
+
+	turn := Turn{
+		ID:             uuid.New(),
+		ThreadID:       thread.ID,
+		Seq:            nextTurnSeq(existingTurns),
+		Kind:           KindWebFetch,
+		Question:       question,
+		ResolvedQuery:  question,
+		RoutedMode:     ModeAnswer,
+		NeedsWebLookup: false,
+		SuggestedTags:  tags,
+		Sources:        []answer.Source{},
+		Conflicts:      []answer.Conflict{},
+		Hops:           []answer.SubHop{},
+		Counter:        []weblookup.CounterFinding{},
+		ScopeSummary:   fmt.Sprintf("Web lookup · %d %s", len(fetchedURLs), pluralWord(len(fetchedURLs), "source", "sources")),
+	}
+
+	res, err := s.answer.Answer(ctx, answer.Request{
+		Query:   question,
+		LabURLs: fetchedURLs,
+		LabOnly: true,
+		Fresh:   true,
+		Mode:    retrieval.ModeHybrid,
+	}, answer.Events{})
+	if errors.Is(err, answer.ErrNoSources) {
+		turn.Weak = true
+		turn.Abstained = true
+	} else if err != nil {
+		return FetchResult{}, err
+	} else {
+		v := s.verifyAnswer(ctx, res)
+		turn.AnswerText = res.Answer
+		turn.Sources = nonNilSources(res.Sources)
+		turn.Verification = &v
+		turn.Conflicts = nonNilConflicts(v.Conflicts)
+		turn.Model = res.Model
+		turn.Weak = res.Weak || len(res.Sources) == 0
+		turn.Abstained = v.Abstain != nil && v.Abstain.Recommend
+	}
+
+	turn.DurationMs = time.Since(started).Milliseconds()
+
+	saved, err := s.saveTurnAndTitle(ctx, ownerID, thread, question, turn)
+	if err != nil {
+		return FetchResult{}, err
+	}
+
+	return FetchResult{
+		Turn:        saved,
+		FetchedURLs: fetchedURLs,
+		Tags:        tags,
+	}, nil
+}
+
+// Challenge runs an explicit user-triggered counter-evidence search and appends
+// a counter turn with structured findings.
+func (s *Service) Challenge(ctx context.Context, ownerID string, threadID uuid.UUID, req ChallengeRequest) (Turn, error) {
+	if s.store == nil {
+		return Turn{}, ErrUnavailable
+	}
+	if s.counter == nil {
+		return Turn{}, weblookup.ErrUnavailable
+	}
+
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return Turn{}, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if threadID == uuid.Nil {
+		return Turn{}, ErrNotFound
+	}
+
+	thread, err := s.store.GetThread(ctx, ownerID, threadID)
+	if err != nil {
+		return Turn{}, err
+	}
+
+	existingTurns, err := s.store.ListTurns(ctx, thread.ID)
+	if err != nil {
+		return Turn{}, err
+	}
+
+	claim, ctxText, err := resolveChallengeClaim(req, existingTurns)
+	if err != nil {
+		return Turn{}, err
+	}
+
+	started := time.Now()
+	res, err := s.counter.FindCounter(ctx, ownerID, weblookup.CounterRequest{
+		Claim:   claim,
+		Context: ctxText,
+	})
+	if err != nil {
+		return Turn{}, err
+	}
+
+	findings := nonNilCounters(res.Findings)
+	turn := Turn{
+		ID:             uuid.New(),
+		ThreadID:       thread.ID,
+		Seq:            nextTurnSeq(existingTurns),
+		Kind:           KindCounter,
+		Question:       claim,
+		ResolvedQuery:  claim,
+		RoutedMode:     ModeSearch,
+		AnswerText:     summarizeCounterFindings(findings),
+		NeedsWebLookup: false,
+		SuggestedTags:  []string{},
+		Sources:        []answer.Source{},
+		Conflicts:      []answer.Conflict{},
+		Hops:           []answer.SubHop{},
+		Counter:        findings,
+		DurationMs:     time.Since(started).Milliseconds(),
+	}
+
+	return s.store.AppendTurn(ctx, turn)
+}
+
+// CompareTurn runs an explicit user-triggered Raw RAG vs Arachne Harness
+// comparison on an existing turn and persists the diff on that turn.
+func (s *Service) CompareTurn(ctx context.Context, ownerID string, threadID, turnID uuid.UUID) (answer.CompareResult, error) {
+	if s.store == nil {
+		return answer.CompareResult{}, ErrUnavailable
+	}
+	if s.answer == nil {
+		return answer.CompareResult{}, fmt.Errorf("%w: answering is not configured", ErrUnavailable)
+	}
+
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return answer.CompareResult{}, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if threadID == uuid.Nil {
+		return answer.CompareResult{}, ErrNotFound
+	}
+	if turnID == uuid.Nil {
+		return answer.CompareResult{}, ErrTurnNotFound
+	}
+
+	thread, err := s.store.GetThread(ctx, ownerID, threadID)
+	if err != nil {
+		return answer.CompareResult{}, err
+	}
+
+	turn, err := s.store.GetTurn(ctx, thread.ID, turnID)
+	if err != nil {
+		return answer.CompareResult{}, err
+	}
+
+	query := strings.TrimSpace(turn.ResolvedQuery)
+	if query == "" {
+		query = strings.TrimSpace(turn.Question)
+	}
+	if query == "" {
+		return answer.CompareResult{}, fmt.Errorf("%w: turn has no query to compare", ErrInvalid)
+	}
+
+	scope, err := s.resolveScope(ctx, ownerID, thread.IncludeTags, thread.ExcludeTags, thread.MatchMode)
+	if err != nil {
+		return answer.CompareResult{}, err
+	}
+
+	cmpRes, err := s.answer.Compare(ctx, answer.Request{
+		Query:   query,
+		LabURLs: scopedURLs(scope),
+		LabOnly: scope.Scoped,
+		Mode:    retrieval.ModeHybrid,
+	})
+	if err != nil {
+		return answer.CompareResult{}, err
+	}
+
+	if err := s.store.UpdateTurnCompare(ctx, thread.ID, turn.ID, cmpRes); err != nil {
+		return answer.CompareResult{}, err
+	}
+
+	return cmpRes, nil
+}
+
+// PromoteToTopic creates a persistent Topic (Lab) from a thread, sets its tags
+// and intent, links every cited URL from the thread's EvidenceRail, and records
+// the linked topic_id on the thread.
+func (s *Service) PromoteToTopic(ctx context.Context, ownerID string, threadID uuid.UUID, req PromoteRequest) (PromoteResult, error) {
+	if s.store == nil {
+		return PromoteResult{}, ErrUnavailable
+	}
+	if s.topics == nil {
+		return PromoteResult{}, fmt.Errorf("%w: topics are not available", ErrUnavailable)
+	}
+
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return PromoteResult{}, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if threadID == uuid.Nil {
+		return PromoteResult{}, ErrNotFound
+	}
+
+	thread, err := s.Get(ctx, ownerID, threadID)
+	if err != nil {
+		return PromoteResult{}, err
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = strings.TrimSpace(thread.Title)
+	}
+	if name == "" {
+		return PromoteResult{}, fmt.Errorf("%w: name is required", ErrInvalid)
+	}
+
+	hasIntent := strings.TrimSpace(req.IntentPreset) != "" || strings.TrimSpace(req.CustomIntent) != ""
+	if hasIntent {
+		if _, err := topicagent.NormalizeIntent(req.IntentPreset, req.CustomIntent); err != nil {
+			return PromoteResult{}, err
+		}
+	}
+
+	detail, err := s.topics.Create(ctx, ownerID, name, strings.TrimSpace(req.Description), nil, nil)
+	if err != nil {
+		return PromoteResult{}, err
+	}
+
+	topicID, err := uuid.Parse(detail.ID)
+	if err != nil {
+		return PromoteResult{}, fmt.Errorf("parsing created topic id: %w", err)
+	}
+
+	tags := brain.NormalizeTags(req.Tags)
+	if len(tags) == 0 {
+		tags = brain.NormalizeTags(thread.IncludeTags)
+	}
+	savedTags := nonNilStrings(tags)
+
+	if s.brain != nil && len(tags) > 0 {
+		savedTags, err = s.brain.SetTopicTags(ctx, ownerID, topicID, tags)
+		if err != nil {
+			return PromoteResult{}, err
+		}
+	}
+
+	if s.intents != nil && hasIntent {
+		if _, err := s.intents.SetIntent(ctx, ownerID, detail.ID, req.IntentPreset, req.CustomIntent); err != nil {
+			return PromoteResult{}, err
+		}
+	}
+
+	urls := make([]string, 0, len(thread.Evidence.Sources))
+	for _, src := range thread.Evidence.Sources {
+		if u := strings.TrimSpace(src.URL); u != "" {
+			urls = append(urls, u)
+		}
+	}
+
+	sourcesLinked := 0
+	if s.brain != nil {
+		for _, u := range urls {
+			if err := s.brain.TagPage(ctx, ownerID, topicID, u, tagAssignedThread); err == nil {
+				sourcesLinked++
+			}
+		}
+	}
+
+	// Best-effort lab source registration so pages also appear in lab source lists
+	// when crawling is enabled; ignore crawling-disabled or duplicate errors.
+	if len(urls) > 0 {
+		reqs := make([]labs.SourceRequest, len(urls))
+		for i, u := range urls {
+			reqs[i] = labs.SourceRequest{URL: u, Scope: labs.ScopePage}
+		}
+		if _, err := s.topics.AddSources(ctx, ownerID, detail.ID, reqs); err == nil && s.brain == nil {
+			sourcesLinked = len(urls)
+		}
+	}
+
+	if err := s.store.SetThreadTopic(ctx, ownerID, thread.ID, topicID); err != nil {
+		return PromoteResult{}, err
+	}
+
+	return PromoteResult{
+		TopicID:       topicID,
+		Name:          detail.Name,
+		Tags:          nonNilStrings(savedTags),
+		SourcesLinked: sourcesLinked,
+	}, nil
+}
+
+func (s *Service) resolveScope(ctx context.Context, ownerID string, includeTags, excludeTags []string, matchMode string) (brain.ScopeResolution, error) {
+	if s.brain == nil {
+		return brain.ScopeResolution{Match: brain.NormalizeMatch(matchMode)}, nil
+	}
+
+	return s.brain.Resolve(ctx, ownerID, brain.ScopeFilter{
+		IncludeTags: includeTags,
+		ExcludeTags: excludeTags,
+		Match:       brain.NormalizeMatch(matchMode),
+	})
+}
+
+func (s *Service) verifyAnswer(ctx context.Context, res answer.Result) answer.Verification {
+	if s.answer.Verifying() {
+		v, err := s.answer.Verify(ctx, res, answer.VerifyEvents{})
+		if err == nil {
+			if v.Abstain == nil {
+				v.Abstain = answer.Assess(res, v)
+			}
+			return v
+		}
+	}
+
+	parts, claims := answer.Split(res.Answer, len(res.Sources))
+	v := answer.Verification{
+		Parts:  parts,
+		Claims: claims,
+	}
+	v.Abstain = answer.Assess(res, v)
+	return v
+}
+
+func (s *Service) saveTurnAndTitle(ctx context.Context, ownerID string, thread Thread, titleSeed string, turn Turn) (Turn, error) {
+	saved, err := s.store.AppendTurn(ctx, turn)
+	if err != nil {
+		return Turn{}, err
+	}
+
+	if strings.TrimSpace(thread.Title) == "" && saved.Seq == 1 {
+		if title := autoTitle(titleSeed, autoTitleRunes); title != "" {
+			_ = s.store.UpdateThreadTitle(ctx, ownerID, thread.ID, title)
+		}
+	}
+
+	return saved, nil
+}
+
+func scopedURLs(scope brain.ScopeResolution) []string {
+	if !scope.Scoped {
+		return nil
+	}
+	return scope.PageURLs
+}
+
+func buildPriorTurns(turns []Turn) []answer.PriorTurn {
+	var prior []answer.PriorTurn
+	for _, t := range turns {
+		if t.Kind != KindAnswer && t.Kind != KindWebFetch {
+			continue
+		}
+		q := strings.TrimSpace(t.ResolvedQuery)
+		if q == "" {
+			q = strings.TrimSpace(t.Question)
+		}
+		if q == "" {
+			continue
+		}
+		prior = append(prior, answer.PriorTurn{
+			Question: q,
+			Answer:   strings.TrimSpace(t.AnswerText),
+		})
+	}
+	return prior
+}
+
+func nextTurnSeq(turns []Turn) int {
+	maxSeq := 0
+	for _, t := range turns {
+		if t.Seq > maxSeq {
+			maxSeq = t.Seq
+		}
+	}
+	return maxSeq + 1
+}
+
+func resolveFetchQuestion(req FetchRequest, turns []Turn) (string, error) {
+	if q := strings.TrimSpace(req.Question); q != "" {
+		clean, _, _ := ParseInlineTags(q)
+		if clean != "" {
+			return clean, nil
+		}
+		return q, nil
+	}
+
+	if req.TurnID != nil && *req.TurnID != uuid.Nil {
+		for _, t := range turns {
+			if t.ID == *req.TurnID {
+				if q := strings.TrimSpace(t.ResolvedQuery); q != "" {
+					return q, nil
+				}
+				if q := strings.TrimSpace(t.Question); q != "" {
+					return q, nil
+				}
+			}
+		}
+		return "", ErrTurnNotFound
+	}
+
+	for i := len(turns) - 1; i >= 0; i-- {
+		if q := strings.TrimSpace(turns[i].ResolvedQuery); q != "" {
+			return q, nil
+		}
+		if q := strings.TrimSpace(turns[i].Question); q != "" {
+			return q, nil
+		}
+	}
+
+	return "", fmt.Errorf("%w: question or turn_id is required", ErrInvalid)
+}
+
+func resolveChallengeClaim(req ChallengeRequest, turns []Turn) (claim, contextText string, err error) {
+	claim = strings.TrimSpace(req.Claim)
+
+	if req.TurnID != nil && *req.TurnID != uuid.Nil {
+		found := false
+		for _, t := range turns {
+			if t.ID == *req.TurnID {
+				found = true
+				contextText = strings.TrimSpace(t.ResolvedQuery)
+				if contextText == "" {
+					contextText = strings.TrimSpace(t.Question)
+				}
+				if claim == "" {
+					claim = trimRunes(t.AnswerText, maxClaimFromTurn)
+					if claim == "" {
+						claim = contextText
+					}
+				}
+				break
+			}
+		}
+		if !found {
+			return "", "", ErrTurnNotFound
+		}
+	}
+
+	if claim == "" {
+		return "", "", fmt.Errorf("%w: claim or turn_id is required", ErrInvalid)
+	}
+
+	return claim, contextText, nil
+}
+
+func summarizeCounterFindings(findings []weblookup.CounterFinding) string {
+	if len(findings) == 0 {
+		return "No counter-evidence sources found."
+	}
+
+	var challenges, nuances int
+	for _, f := range findings {
+		switch f.Stance {
+		case weblookup.StanceChallenges:
+			challenges++
+		case weblookup.StanceNuances:
+			nuances++
+		}
+	}
+
+	return fmt.Sprintf("Found %d %s (%d challenging, %d nuancing).",
+		len(findings), pluralWord(len(findings), "source", "sources"), challenges, nuances)
+}
+
+func cleanTitle(raw string) (string, error) {
+	title := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	if title == "" {
+		return "", nil
+	}
+	if strings.ContainsFunc(raw, func(r rune) bool { return unicode.IsControl(r) && r != '\t' }) {
+		return "", fmt.Errorf("%w: title cannot contain control characters", ErrInvalid)
+	}
+	if utf8.RuneCountInString(title) > maxTitleRunes {
+		return "", fmt.Errorf("%w: title must be at most %d characters", ErrInvalid, maxTitleRunes)
+	}
+	return title, nil
+}
+
+func autoTitle(question string, limit int) string {
+	s := strings.Join(strings.Fields(strings.TrimSpace(question)), " ")
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s
+	}
+	cut := strings.TrimSpace(string(runes[:limit]))
+	if idx := strings.LastIndexByte(cut, ' '); idx > limit/2 {
+		cut = strings.TrimSpace(cut[:idx])
+	}
+	return cut + "…"
+}
+
+func trimRunes(s string, limit int) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	runes := []rune(s)
+	if len(runes) <= limit {
+		return s
+	}
+	return strings.TrimSpace(string(runes[:limit]))
+}
+
+func pluralWord(n int, singular, plural string) string {
+	if n == 1 {
+		return singular
+	}
+	return plural
+}
