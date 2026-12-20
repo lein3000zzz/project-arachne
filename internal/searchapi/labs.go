@@ -11,8 +11,14 @@ import (
 	"web-crawler/internal/auth"
 	"web-crawler/internal/labs"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 )
+
+// AutoTagger computes deterministic canonical tags for a topic.
+type AutoTagger interface {
+	RecomputeTopicTags(ctx context.Context, ownerID string, topicID uuid.UUID) ([]string, error)
+}
 
 // LabService is optional: without it the lab endpoints report 503.
 type LabService interface {
@@ -45,8 +51,9 @@ const (
 )
 
 type labsHandler struct {
-	logger  *zap.SugaredLogger
-	service LabService
+	logger     *zap.SugaredLogger
+	service    LabService
+	autoTagger AutoTagger
 	// Planning waits on the chat model.
 	planTimeout time.Duration
 }
@@ -95,8 +102,25 @@ func (h *labsHandler) create(w http.ResponseWriter, r *http.Request) {
 
 	h.run(w, r, labsTimeout, func(ctx context.Context, owner string) (int, any, error) {
 		detail, err := h.service.Create(ctx, owner, req.Name, req.Topic, req.Sources, req.Engines)
-		return http.StatusCreated, detail, err
+		if err != nil {
+			return 0, nil, err
+		}
+		h.autoTag(ctx, owner, detail.ID)
+		return http.StatusCreated, detail, nil
 	})
+}
+
+func (h *labsHandler) autoTag(ctx context.Context, owner, labID string) {
+	if h == nil || h.autoTagger == nil {
+		return
+	}
+	topicID, err := uuid.Parse(strings.TrimSpace(labID))
+	if err != nil || topicID == uuid.Nil {
+		return
+	}
+	if _, err := h.autoTagger.RecomputeTopicTags(ctx, owner, topicID); err != nil && h.logger != nil {
+		h.logger.Debugw("Auto-tagging topic failed", "topic_id", labID, "error", err)
+	}
 }
 
 func (h *labsHandler) setEngines(w http.ResponseWriter, r *http.Request) {

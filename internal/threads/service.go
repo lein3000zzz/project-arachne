@@ -38,6 +38,15 @@ type BrainService interface {
 	TagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL, assignedBy string) error
 }
 
+// Optional extensions implemented by *brain.Service for deterministic agent tagging.
+type topicAutoTagger interface {
+	RecomputeTopicTags(ctx context.Context, ownerID string, topicID uuid.UUID) ([]string, error)
+}
+
+type tagLister interface {
+	ListTags(ctx context.Context, ownerID string) ([]brain.TagSummary, error)
+}
+
 // AnswerService is implemented directly by *answer.Service.
 type AnswerService interface {
 	Answer(ctx context.Context, req answer.Request, events answer.Events) (answer.Result, error)
@@ -382,6 +391,11 @@ func (s *Service) FetchAndAnswer(ctx context.Context, ownerID string, threadID u
 		turn.Abstained = v.Abstain != nil && v.Abstain.Recommend
 	}
 
+	if len(tags) == 0 {
+		tags = s.autoTagFetchedPages(ctx, ownerID, question, fetchedURLs, turn.Sources)
+		turn.SuggestedTags = tags
+	}
+
 	turn.DurationMs = time.Since(started).Milliseconds()
 
 	saved, err := s.saveTurnAndTitle(ctx, ownerID, thread, question, turn)
@@ -617,6 +631,12 @@ func (s *Service) PromoteToTopic(ctx context.Context, ownerID string, threadID u
 		}
 	}
 
+	if retagger, ok := s.brain.(topicAutoTagger); ok {
+		if computed, err := retagger.RecomputeTopicTags(ctx, ownerID, topicID); err == nil {
+			savedTags = nonNilStrings(computed)
+		}
+	}
+
 	if err := s.store.SetThreadTopic(ctx, ownerID, thread.ID, topicID); err != nil {
 		return PromoteResult{}, err
 	}
@@ -627,6 +647,44 @@ func (s *Service) PromoteToTopic(ctx context.Context, ownerID string, threadID u
 		Tags:          nonNilStrings(savedTags),
 		SourcesLinked: sourcesLinked,
 	}, nil
+}
+
+func (s *Service) autoTagFetchedPages(ctx context.Context, ownerID, query string, fetchedURLs []string, sources []answer.Source) []string {
+	titleByURL := make(map[string]string, len(sources))
+	for _, src := range sources {
+		if u := strings.TrimSpace(src.URL); u != "" && strings.TrimSpace(src.Title) != "" {
+			titleByURL[u] = src.Title
+		}
+	}
+
+	var existingCanonical []string
+	if lister, ok := s.brain.(tagLister); ok {
+		if summaries, err := lister.ListTags(ctx, ownerID); err == nil {
+			existingCanonical = make([]string, 0, len(summaries))
+			for _, ts := range summaries {
+				if ts.Tag != "" {
+					existingCanonical = append(existingCanonical, ts.Tag)
+				}
+			}
+		}
+	}
+
+	var collected []string
+	for _, u := range fetchedURLs {
+		pageTags := brain.ComputePageTags(titleByURL[u], query, existingCanonical)
+		if len(pageTags) == 0 {
+			continue
+		}
+		if s.brain != nil {
+			if saved, err := s.brain.SetPageTags(ctx, ownerID, u, pageTags); err == nil {
+				collected = append(collected, saved...)
+				continue
+			}
+		}
+		collected = append(collected, pageTags...)
+	}
+
+	return nonNilStrings(brain.NormalizeTags(collected))
 }
 
 func (s *Service) resolveScope(ctx context.Context, ownerID string, includeTags, excludeTags []string, matchMode string) (brain.ScopeResolution, error) {

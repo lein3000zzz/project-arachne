@@ -12,6 +12,7 @@ import (
 	"web-crawler/internal/answer"
 	"web-crawler/internal/artifacts"
 	"web-crawler/internal/atlas"
+	"web-crawler/internal/bookmarks"
 	"web-crawler/internal/brain"
 	"web-crawler/internal/copies"
 	"web-crawler/internal/diagnostics"
@@ -19,6 +20,7 @@ import (
 	"web-crawler/internal/facts"
 	"web-crawler/internal/history"
 	"web-crawler/internal/hypotheses"
+	"web-crawler/internal/interop"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/matrices"
@@ -338,6 +340,8 @@ func main() {
 	brainService := brain.NewService(brain.NewPostgresStore(db))
 	services.Brain = brainService
 	services.Atlas = atlas.NewService(atlas.NewPostgresStore(db))
+	services.Bookmarks = bookmarks.NewService(bookmarks.NewPostgresStore(db))
+	services.ZoteroFetcher = &interop.ZoteroClient{}
 
 	topicOpts := []topicagent.Option{topicagent.WithBaseContext(ctx)}
 	if serverChat != nil {
