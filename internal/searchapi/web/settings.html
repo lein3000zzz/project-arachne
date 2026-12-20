@@ -32,6 +32,9 @@
   </div>
 
   <div class="v2-topbar-right">
+    <button type="button" class="v2-top-icon-btn" id="topCmdkBtn" data-cmdk-open title="Command palette (⌘K / Ctrl+K)" aria-label="Open command palette">⌘K</button>
+    <button type="button" class="v2-top-icon-btn" id="topSavedBtn" data-bookmarks-open title="Saved bookmarks" aria-label="Open saved bookmarks">★</button>
+
     <details class="v2-dropdown" id="exportMenu">
       <summary>↓ Export</summary>
       <div class="v2-dropdown-menu" role="menu">
@@ -166,6 +169,48 @@
         </table>
         <p class="note" id="usageNote" aria-live="polite"></p>
       </section>
+
+      <section class="settings-card" id="zoteroSyncCard">
+        <h2>Zotero Live Sync</h2>
+        <p class="lede">Pull bibliographic items directly from a Zotero Web API v3 user or group library into any Topic.</p>
+        <p class="note">Public libraries require only a User ID or Group ID. Private libraries also need a Zotero API key (used for this sync only, never stored).</p>
+
+        <form id="settingsZoteroForm" class="settings-form">
+          <div class="field">
+            <label for="zSyncTopic">Target Topic</label>
+            <select id="zSyncTopic" class="v2-select" required>
+              <option value="">Loading topics…</option>
+            </select>
+          </div>
+          <div class="v2-form-grid-2">
+            <div class="field">
+              <label for="zSyncLibType">Library Type</label>
+              <select id="zSyncLibType" class="v2-select">
+                <option value="user">User ID</option>
+                <option value="group">Group ID</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="zSyncLibId">User ID / Group ID</label>
+              <input id="zSyncLibId" type="text" placeholder="e.g. 1234567" autocomplete="off" required>
+            </div>
+          </div>
+          <div class="v2-form-grid-2">
+            <div class="field">
+              <label for="zSyncCollection">Collection Key (optional)</label>
+              <input id="zSyncCollection" type="text" placeholder="e.g. ABCD1234" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="zSyncApiKey">API Key (optional)</label>
+              <input id="zSyncApiKey" type="password" placeholder="Private Zotero API key" autocomplete="off">
+            </div>
+          </div>
+          <div class="buttons">
+            <button type="submit" class="action primary" id="zSyncGo">Sync from Zotero API</button>
+          </div>
+          <p class="note" id="zSyncNote" aria-live="polite"></p>
+        </form>
+      </section>
 </main>
 
 <footer class="v2-footer">
@@ -178,6 +223,7 @@
 
 <script src="/static/theme.js"></script>
 <script src="/static/common.js"></script>
+<script src="/static/cmdk.js"></script>
 <script>
 api("/api/me").then((me) => {
   if (me && me.username) $("who").textContent = me.username;
@@ -502,6 +548,59 @@ $("usageBgToggle").addEventListener("click", async () => {
 });
 
 loadUsage(false);
+
+async function loadZoteroTopics() {
+  let list = [];
+  try {
+    const res = await api("/api/brain/topics");
+    list = (res && Array.isArray(res.topics)) ? res.topics : [];
+  } catch (_) {
+    try {
+      const res = await api("/api/labs");
+      list = (res && Array.isArray(res.labs)) ? res.labs : [];
+    } catch (_) {
+      list = [];
+    }
+  }
+  const sel = $("zSyncTopic");
+  if (!list.length) {
+    sel.replaceChildren(el("option", { value: "" }, "No topics yet — create one on Home"));
+    $("zSyncGo").disabled = true;
+    return;
+  }
+  $("zSyncGo").disabled = false;
+  sel.replaceChildren(...list.map((t) => el("option", { value: t.id }, t.name || t.id)));
+}
+
+$("settingsZoteroForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const topicID = $("zSyncTopic").value.trim();
+  const libType = $("zSyncLibType").value || "user";
+  const libId = $("zSyncLibId").value.trim();
+  if (!topicID || !libId) return;
+
+  const payload = libType === "group" ? { group_id: libId } : { user_id: libId };
+  const colKey = $("zSyncCollection").value.trim();
+  const apiKey = $("zSyncApiKey").value.trim();
+  if (colKey) payload.collection_key = colKey;
+  if (apiKey) payload.api_key = apiKey;
+
+  $("zSyncGo").disabled = true;
+  $("zSyncNote").textContent = "Syncing from Zotero API…";
+  try {
+    const res = await send("POST", `/api/topics/${encodeURIComponent(topicID)}/sync/zotero`, payload);
+    const summary = `Fetched ${res.fetched || 0} · Imported ${res.imported || 0} · Skipped ${res.skipped || 0}`;
+    $("zSyncNote").replaceChildren(
+      summary + " · ",
+      el("a", { class: "v2-link-btn", href: "/topics/" + encodeURIComponent(topicID) }, "Open Topic →"));
+  } catch (err) {
+    $("zSyncNote").replaceChildren(el("span", { class: "error" }, err.message || "Zotero sync failed."));
+  } finally {
+    $("zSyncGo").disabled = false;
+  }
+});
+
+loadZoteroTopics();
 </script>
 </body>
 </html>
