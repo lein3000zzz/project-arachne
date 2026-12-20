@@ -12,14 +12,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
-	invalidTextRepresentation = "22P02"
-	defaultIndexHash          = "harness"
-	maxSummaryRunes           = 280
+	defaultIndexHash = "harness"
+	maxSummaryRunes  = 280
 )
 
 // ChunkLoaderFunc retrieves indexed chunks for a page URL from an external
@@ -45,11 +43,6 @@ func NewPostgresWritebackStore(pool *pgxpool.Pool, chunkLoader ChunkLoaderFunc) 
 		pool:        pool,
 		chunkLoader: chunkLoader,
 	}
-}
-
-func isInvalidUUID(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == invalidTextRepresentation
 }
 
 // ReadChunks confirms the page is indexed (and not rejected by review), then
