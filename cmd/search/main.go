@@ -146,9 +146,13 @@ func main() {
 	}
 
 	driverService := platform.NewHarnessDrivers(logger, cfg, sm, db, serverModel.Provider, serverModel.Model)
-	var driverRouter *harness.DriverRouter
+	var (
+		driverRouter *harness.DriverRouter
+		jobService   *harness.JobService
+	)
 	if driverService != nil {
-		driverRouter = harness.NewDriverRouter(driverService, chat)
+		jobService = harness.NewJobService(harness.NewPostgresJobStore(db))
+		driverRouter = harness.NewDriverRouter(driverService, chat).WithWorkerExecutor(jobService)
 		chat = driverRouter
 	}
 
@@ -203,7 +207,12 @@ func main() {
 				serverVerifier = gate.Foreground(vc)
 			}
 
-			service.Verifies(endpoints.NewRouter(ownEndpoints, serverVerifier), answer.VerifyConfig{
+			var verifier llm.Client = endpoints.NewRouter(ownEndpoints, serverVerifier)
+			if driverService != nil {
+				verifier = harness.NewDriverRouter(driverService, verifier).WithWorkerExecutor(jobService)
+			}
+
+			service.Verifies(verifier, answer.VerifyConfig{
 				MaxClaims: cfg.Verify.MaxClaims,
 				MaxTokens: cfg.Verify.MaxTokens,
 				Timeout:   cfg.Verify.Timeout.Std(),
@@ -225,6 +234,7 @@ func main() {
 	}
 	if driverService != nil {
 		services.HarnessDrivers = driverService
+		services.HarnessWorkers = jobService
 	}
 
 	// Interfaces, left nil when off: a nil *runs.Service inside one would not
@@ -357,8 +367,8 @@ func main() {
 	services.ZoteroFetcher = &interop.ZoteroClient{}
 
 	topicOpts := []topicagent.Option{topicagent.WithBaseContext(ctx)}
-	if serverChat != nil {
-		topicOpts = append(topicOpts, topicagent.WithChat(serverChat))
+	if chat != nil {
+		topicOpts = append(topicOpts, topicagent.WithChat(chat))
 	}
 	if cfg.Research.Enabled {
 		topicOpts = append(topicOpts, topicagent.WithResearch(topicResearchAdapter{service: researchService}))

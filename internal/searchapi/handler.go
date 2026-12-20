@@ -92,6 +92,7 @@ type Services struct {
 	Bookmarks       BookmarkService
 	ZoteroFetcher   ZoteroFetcher
 	HarnessDrivers  HarnessDriverService
+	HarnessWorkers  HarnessWorkerService
 }
 
 func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.Handler {
@@ -354,6 +355,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("GET /settings", signIn.page(serveSettings))
 
 	registerHarnessDriverRoutes(mux, signIn, logger, services.HarnessDrivers)
+	registerHarnessWorkerRoutes(mux, signIn, logger, services.HarnessWorkers)
 
 	tokensAPI := &tokensHandler{logger: logger, service: services.Tokens}
 	mux.Handle("GET /api/me/tokens", signIn.browser(tokensAPI.list))
