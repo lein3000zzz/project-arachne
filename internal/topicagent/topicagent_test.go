@@ -471,6 +471,18 @@ func TestCompileDeterministicEncyclopedia(t *testing.T) {
 	if entry.UpdatedBy != "deterministic" {
 		t.Errorf("UpdatedBy = %q, want deterministic", entry.UpdatedBy)
 	}
+	if !strings.Contains(entry.Summary, "FlashAttention synthesizes 4 claims") {
+		t.Errorf("unexpected summary: %q", entry.Summary)
+	}
+	if !strings.HasPrefix(entry.BodyMarkdown, "## Verified Claims & Key Findings") {
+		t.Errorf("expected body to start with structured claims section, got:\n%s", entry.BodyMarkdown)
+	}
+	if strings.Contains(entry.BodyMarkdown, entry.Summary) {
+		t.Errorf("body_markdown should not duplicate entry.Summary:\n%s", entry.BodyMarkdown)
+	}
+	if strings.Contains(entry.BodyMarkdown, "> IO-aware exact attention algorithms") {
+		t.Errorf("body_markdown should not duplicate topic description blockquote:\n%s", entry.BodyMarkdown)
+	}
 	if strings.Contains(entry.BodyMarkdown, "Stale claim must be omitted") {
 		t.Error("stale fact leaked into markdown")
 	}
@@ -532,10 +544,10 @@ func TestSynthesizeEntryWithLLMAndFallback(t *testing.T) {
 		},
 	}
 
-	// 1. Successful LLM polish preserves citations, tags usage scope, and appends wikilinks/sources.
+	// 1. Successful LLM polish preserves citations, tags usage scope, strips redundant intro, and appends wikilinks/sources.
 	chat := &fakeChat{
 		model: "qwen2.5-7b",
-		reply: `{"summary":"Speculative decoding accelerates autoregressive inference while preserving exact output distributions [1].","body_markdown":"## Overview\n\nSpeculative decoding pairs a small draft model with target verification [1]."}`,
+		reply: `{"summary":"Speculative decoding accelerates autoregressive inference while preserving exact output distributions [1].","body_markdown":"# Speculative Decoding\n\nSpeculative decoding accelerates autoregressive inference while preserving exact output distributions [1].\n\n## Overview\n\nSpeculative decoding pairs a small draft model with target verification [1]."}`,
 	}
 	entry, err := SynthesizeEntry(context.Background(), chat, snap, Intent{Preset: IntentPractical})
 	if err != nil {
@@ -549,6 +561,15 @@ func TestSynthesizeEntryWithLLMAndFallback(t *testing.T) {
 	}
 	if !strings.HasPrefix(entry.UpdatedBy, "llm:") {
 		t.Errorf("UpdatedBy = %q, want llm:*", entry.UpdatedBy)
+	}
+	if strings.HasPrefix(entry.BodyMarkdown, "# Speculative Decoding") {
+		t.Errorf("synthesized markdown should not include redundant leading H1:\n%s", entry.BodyMarkdown)
+	}
+	if strings.Contains(entry.BodyMarkdown, entry.Summary) {
+		t.Errorf("synthesized markdown should not duplicate entry.Summary:\n%s", entry.BodyMarkdown)
+	}
+	if !strings.HasPrefix(entry.BodyMarkdown, "## Overview") {
+		t.Errorf("expected synthesized markdown to start with ## Overview, got:\n%s", entry.BodyMarkdown)
 	}
 	if !strings.Contains(entry.BodyMarkdown, "[1]") || !strings.Contains(entry.BodyMarkdown, "[[KV Cache Quantization]]") {
 		t.Errorf("synthesized markdown missing citation or wikilink:\n%s", entry.BodyMarkdown)

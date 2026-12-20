@@ -425,6 +425,7 @@
   let mapOnlyContested = false;
   let cy = null;
   let mapNodeLookup = new Map();
+  let focusedMapNodeID = "";
 
   let srcStatusFilter = "all";
   let asstTab = "ask";
@@ -639,15 +640,16 @@
   function updateHeaderStats() {
     const meTopic = allTopics.find((t) => t.id.toLowerCase() === topicID);
     const labName = (detail && detail.name) || (entryData && entryData.title) || (meTopic && meTopic.name) || "Topic";
-    const labDesc = (detail && detail.topic) || (meTopic && meTopic.description) || "";
+    const labDesc = String((detail && detail.topic) || (meTopic && meTopic.description) || "").trim();
     document.title = `${labName} · Arachne`;
     $("topicTitle").textContent = labName;
 
-    if (labDesc) {
+    if (labDesc && labDesc.toLowerCase() !== labName.toLowerCase()) {
       $("topicDescLine").textContent = labDesc;
       $("topicDescLine").hidden = false;
     } else {
       $("topicDescLine").hidden = true;
+      $("topicDescLine").textContent = "";
     }
 
     if (meTopic && Array.isArray(meTopic.tags)) {
@@ -828,6 +830,52 @@
     updateHeaderStats();
   }
 
+  function normIntroText(s) {
+    return String(s || "")
+      .replace(/^>\s*/gm, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+
+  function stripRedundantIntro(body, title, desc, summary) {
+    let raw = String(body || "").replace(/\r\n/g, "\n").trim();
+    if (!raw) return "";
+
+    const normTitle = normIntroText(title);
+    const normDesc = normIntroText(desc);
+    const normSum = normIntroText(summary);
+
+    // Strip leading H1 (e.g. "# Topic Title") if present.
+    raw = raw.replace(/^#\s+[^\n]+(?:\n+|$)/, "").trim();
+
+    // Strip any redundant leading blockquote or intro paragraph duplicating
+    // the topic description, summary, or title (handles older saved DB entries too).
+    const blocks = raw.split(/\n{2,}/);
+    while (blocks.length > 0) {
+      const head = blocks[0].trim();
+      if (!head) {
+        blocks.shift();
+        continue;
+      }
+      if (/^#{2,6}\s+/.test(head)) break;
+      const isQuote = head.split("\n").every((l) => l.trim().startsWith(">"));
+      const isPlainPara = !/^([-*•]|\d+\.|```)\s?/.test(head);
+      if (!isQuote && !isPlainPara) break;
+      const normHead = normIntroText(head);
+      if (
+        (normDesc && normHead === normDesc) ||
+        (normSum && normHead === normSum) ||
+        (normTitle && normHead === normTitle)
+      ) {
+        blocks.shift();
+        continue;
+      }
+      break;
+    }
+    return blocks.join("\n\n").trim();
+  }
+
   function renderEntry() {
     if (!entryData) return;
     $("entryVersion").textContent = `v${entryData.version || 1}`;
@@ -835,17 +883,28 @@
     const when = entryData.updated_at ? ago(entryData.updated_at) : "just now";
     $("entryUpdated").textContent = `Updated ${when} · ${by}`;
 
-    if (entryData.summary) {
+    const meTopic = allTopics.find((t) => t.id.toLowerCase() === topicID);
+    const labName = (detail && detail.name) || (entryData && entryData.title) || (meTopic && meTopic.name) || "";
+    const labDesc = String((detail && detail.topic) || (meTopic && meTopic.description) || "").trim();
+    const summaryText = String(entryData.summary || "").trim();
+
+    const showSummary = Boolean(summaryText) && (!labDesc || normIntroText(summaryText) !== normIntroText(labDesc));
+    if (showSummary) {
       $("entrySummary").hidden = false;
-      $("entrySummary").textContent = entryData.summary;
+      $("entrySummary").textContent = summaryText;
     } else {
       $("entrySummary").hidden = true;
+      $("entrySummary").textContent = "";
     }
 
-    // Strip redundant leading H1 if it matches title so reading stays calm and uncluttered.
-    let body = String(entryData.body_markdown || "");
-    body = body.replace(/^#\s+[^\n]+\n+/, "");
-    $("entryBody").replaceChildren(renderMarkdown(body, []));
+    const body = stripRedundantIntro(entryData.body_markdown, labName, labDesc, summaryText);
+    if (body) {
+      $("entryBody").replaceChildren(renderMarkdown(body, []));
+    } else if (showSummary || labDesc) {
+      $("entryBody").replaceChildren();
+    } else {
+      $("entryBody").replaceChildren(renderMarkdown("", []));
+    }
 
     // Conflicts callout (ONLY when conflicts exist)
     const conflicts = entryData.conflicts || [];
@@ -1023,12 +1082,17 @@
         selector: "node",
         style: {
           "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-          "font-size": 9.5,
-          "color": c.fg,
+          "font-size": 9,
+          "color": c.muted,
           "text-valign": "bottom",
-          "text-margin-y": 4,
-          "text-max-width": 130,
+          "text-halign": "center",
+          "text-margin-y": 7,
+          "text-max-width": "110px",
           "text-wrap": "ellipsis",
+          "text-background-color": c.bg,
+          "text-background-opacity": 0.88,
+          "text-background-padding": "2px",
+          "text-background-shape": "roundrectangle",
           "background-color": c.surface,
           "border-color": c.lineStrong,
           "border-width": 1.25,
@@ -1037,39 +1101,102 @@
       },
       {
         selector: 'node[kind = "topic"]',
-        style: { "width": 30, "height": 30, "background-color": c.fg, "border-color": c.fg, "font-size": 11, "font-weight": 600 },
+        style: {
+          "shape": "ellipse",
+          "width": 22,
+          "height": 22,
+          "background-color": c.fg,
+          "border-color": c.fg,
+          "border-width": 2,
+          "color": c.fg,
+          "font-size": 11,
+          "font-weight": 600,
+          "z-index": 10,
+        },
       },
       {
         selector: 'node[kind = "subtopic"]',
-        style: { "shape": "round-rectangle", "width": 24, "height": 18, "background-color": c.surface2, "border-color": c.fg, "border-width": 1.5 },
+        style: {
+          "shape": "round-rectangle",
+          "width": 13,
+          "height": 13,
+          "background-color": c.surface2,
+          "border-color": c.fg,
+          "border-width": 1.5,
+          "color": c.fg,
+          "font-size": 9.5,
+          "z-index": 8,
+        },
       },
       {
         selector: 'node[kind = "source"], node[kind = "work"]',
-        style: { "shape": "rectangle", "width": 16, "height": 16, "background-color": c.bg, "border-color": c.fg, "border-width": 1.3 },
+        style: {
+          "shape": "round-rectangle",
+          "width": 10,
+          "height": 10,
+          "background-color": c.bg,
+          "border-color": c.fg,
+          "border-width": 1.5,
+          "color": c.muted,
+        },
       },
       {
-        selector: 'node[isBridge = 1]',
-        style: { "width": 22, "height": 22, "border-width": 2.5, "border-style": "double" },
+        selector: "node[isBridge = 1]",
+        style: {
+          "width": 14,
+          "height": 14,
+          "border-width": 2.5,
+          "border-style": "double",
+          "border-color": c.fg,
+          "background-color": c.surface2,
+          "color": c.fg,
+        },
       },
       {
         selector: 'node[kind = "claim"]',
-        style: { "shape": "ellipse", "width": 13, "height": 13, "background-color": c.muted, "border-color": c.lineStrong },
+        style: {
+          "shape": "ellipse",
+          "width": 6,
+          "height": 6,
+          "background-color": c.muted,
+          "border-color": c.lineStrong,
+          "border-width": 1,
+          "font-size": 8.5,
+          "color": c.muted,
+        },
       },
       {
-        selector: 'node[contested = 1], node[zombie = 1]',
-        style: { "width": 16, "height": 16, "background-color": c.red, "border-color": c.red },
+        selector: "node[contested = 1], node[zombie = 1]",
+        style: {
+          "width": 8,
+          "height": 8,
+          "background-color": c.red,
+          "border-color": c.red,
+          "color": c.fg,
+        },
       },
       {
-        selector: 'node[zombie = 1]',
-        style: { "shape": "diamond" },
+        selector: "node[zombie = 1]",
+        style: { "shape": "diamond", "width": 9, "height": 9 },
       },
       {
         selector: "edge",
-        style: { "width": 1, "line-color": c.line, "target-arrow-color": c.line, "curve-style": "bezier", "opacity": 0.72 },
+        style: {
+          "width": 1,
+          "line-color": c.line,
+          "target-arrow-color": c.line,
+          "curve-style": "bezier",
+          "opacity": 0.55,
+        },
       },
       {
         selector: 'edge[kind = "cites"]',
-        style: { "target-arrow-shape": "triangle", "arrow-scale": 0.75, "line-color": c.lineStrong, "target-arrow-color": c.lineStrong },
+        style: {
+          "target-arrow-shape": "triangle",
+          "arrow-scale": 0.7,
+          "line-color": c.lineStrong,
+          "target-arrow-color": c.lineStrong,
+        },
       },
       {
         selector: 'edge[kind = "copy"]',
@@ -1077,15 +1204,58 @@
       },
       {
         selector: 'edge[kind = "contradicts"]',
-        style: { "width": 2.2, "line-color": c.red, "target-arrow-color": c.red, "opacity": 0.95 },
-      },
-      {
-        selector: "node:selected, node.is-match",
-        style: { "border-color": c.red, "border-width": 3 },
+        style: {
+          "width": 2,
+          "line-color": c.red,
+          "target-arrow-color": c.red,
+          "opacity": 0.95,
+        },
       },
       {
         selector: ".is-dim",
-        style: { "opacity": 0.14 },
+        style: { "opacity": 0.2 },
+      },
+      {
+        selector: "edge.is-focus",
+        style: {
+          "opacity": 0.92,
+          "width": 1.6,
+          "line-color": c.lineStrong,
+          "target-arrow-color": c.lineStrong,
+        },
+      },
+      {
+        selector: 'edge[kind = "contradicts"].is-focus',
+        style: {
+          "line-color": c.red,
+          "target-arrow-color": c.red,
+          "width": 2.4,
+          "opacity": 1,
+        },
+      },
+      {
+        selector: "node.is-focus",
+        style: { "color": c.fg, "opacity": 1, "z-index": 15 },
+      },
+      {
+        selector: "node.is-hover",
+        style: {
+          "color": c.fg,
+          "border-color": c.fg,
+          "border-width": 2,
+          "opacity": 1,
+          "z-index": 20,
+        },
+      },
+      {
+        selector: "node:selected, node.is-match",
+        style: {
+          "color": c.fg,
+          "border-color": c.red,
+          "border-width": 2.5,
+          "opacity": 1,
+          "z-index": 25,
+        },
       },
     ];
   }
@@ -1163,30 +1333,65 @@
     renderMapLens();
   });
 
-  $("mapFitBtn").addEventListener("click", () => { if (cy) cy.fit(undefined, 36); });
+  $("mapFitBtn").addEventListener("click", () => { if (cy) cy.fit(undefined, 48); });
   $("mapRefreshBtn").addEventListener("click", () => ensureMapLoaded(true));
 
-  $("mapSearch").addEventListener("input", () => {
-    const q = ($("mapSearch").value || "").trim().toLowerCase();
-    if (mapMode === "timeline") {
-      renderMapTimeline();
-      return;
-    }
+  function applyMapSearchFilter(shouldFit) {
     if (!cy) return;
-    cy.elements().removeClass("is-dim is-match");
+    const q = ($("mapSearch").value || "").trim().toLowerCase();
+    cy.elements().removeClass("is-dim is-match is-focus");
     if (!q) return;
     const matched = cy.nodes().filter((n) => String(n.data("label") || "").toLowerCase().includes(q));
     if (matched.length) {
       cy.elements().addClass("is-dim");
-      matched.removeClass("is-dim").addClass("is-match");
-      matched.closedNeighborhood().removeClass("is-dim");
-      cy.animate({ fit: { eles: matched.closedNeighborhood(), padding: 60 }, duration: 220 });
+      matched.closedNeighborhood().removeClass("is-dim").addClass("is-focus");
+      matched.addClass("is-match");
+      if (shouldFit) {
+        cy.animate({ fit: { eles: matched.closedNeighborhood(), padding: 64 }, duration: 220 });
+      }
     }
+  }
+
+  function highlightMapNeighborhood(targetNode) {
+    if (!cy || !targetNode || !targetNode.length) return;
+    cy.elements().removeClass("is-dim is-focus");
+    cy.elements().addClass("is-dim");
+    targetNode.closedNeighborhood().removeClass("is-dim").addClass("is-focus");
+  }
+
+  function restoreMapHighlight() {
+    if (!cy) return;
+    cy.elements().removeClass("is-dim is-focus is-hover");
+    if (focusedMapNodeID) {
+      const target = cy.getElementById(focusedMapNodeID);
+      if (target && target.length) {
+        highlightMapNeighborhood(target);
+        return;
+      }
+      focusedMapNodeID = "";
+    }
+    if (($("mapSearch").value || "").trim()) {
+      applyMapSearchFilter(false);
+    }
+  }
+
+  $("mapSearch").addEventListener("input", () => {
+    if (mapMode === "timeline") {
+      renderMapTimeline();
+      return;
+    }
+    focusedMapNodeID = "";
+    applyMapSearchFilter(true);
   });
 
   function closeMapInspector() {
+    focusedMapNodeID = "";
     $("mapInspector").hidden = true;
     $("mapStage").classList.remove("has-inspector");
+    if (cy) {
+      cy.elements().unselect();
+      restoreMapHighlight();
+    }
   }
   $("closeMapInspBtn").addEventListener("click", closeMapInspector);
 
@@ -1337,19 +1542,81 @@
     }
 
     if (cy) { cy.destroy(); cy = null; }
+    focusedMapNodeID = "";
     if (!elements.length) return;
+
+    let nodeCount = 0;
+    let topicCount = 0;
+    let leafCount = 0;
+    for (const item of elements) {
+      if (item.data && item.data.source === undefined) {
+        nodeCount++;
+        const k = item.data.kind;
+        if (k === "topic") topicCount++;
+        else if (k !== "subtopic") {
+          item.data.ring = leafCount % 2;
+          leafCount++;
+        }
+      }
+    }
+
+    const useConcentric = !mapShowClaims && topicCount === 1 && nodeCount <= 45;
+    const layout = useConcentric
+      ? {
+          name: "concentric",
+          nodeDimensionsIncludeLabels: true,
+          avoidOverlap: true,
+          equidistant: false,
+          minNodeSpacing: 26,
+          spacingFactor: 1.18,
+          padding: 48,
+          animate: false,
+          concentric: (node) => {
+            const k = node.data("kind");
+            if (k === "topic") return 4;
+            if (k === "subtopic") return 3;
+            if (node.data("isBridge")) return 2;
+            return leafCount > 14 ? (node.data("ring") ? 2 : 1) : 1;
+          },
+          levelWidth: () => 1,
+        }
+      : {
+          name: "cose",
+          nodeDimensionsIncludeLabels: true,
+          nodeRepulsion: 220000,
+          idealEdgeLength: 145,
+          edgeElasticity: 80,
+          nodeOverlap: 36,
+          componentSpacing: 160,
+          gravity: 0.25,
+          numIter: 1200,
+          padding: 48,
+          animate: false,
+        };
 
     cy = cytoscape({
       container: $("mapCanvas"),
       elements,
       style: buildMapCyStyle(),
-      layout: { name: "cose", idealEdgeLength: 85, nodeRepulsion: 4500, padding: 36, animate: false, randomize: false },
-      minZoom: 0.2,
-      maxZoom: 3,
+      layout,
+      minZoom: 0.18,
+      maxZoom: 3.2,
     });
 
+    cy.on("mouseover", "node", (evt) => {
+      evt.target.addClass("is-hover");
+      if (!focusedMapNodeID && !($("mapSearch").value || "").trim()) {
+        highlightMapNeighborhood(evt.target);
+      }
+    });
+    cy.on("mouseout", "node", (evt) => {
+      evt.target.removeClass("is-hover");
+      restoreMapHighlight();
+    });
     cy.on("tap", "node", (evt) => {
-      const item = mapNodeLookup.get(evt.target.id());
+      focusedMapNodeID = evt.target.id();
+      highlightMapNeighborhood(evt.target);
+      const item = mapNodeLookup.get(focusedMapNodeID);
       if (item) inspectMapNode(item);
     });
     cy.on("tap", (evt) => {
@@ -2524,6 +2791,7 @@
             const updated = await send("PUT", labBase, { name: renameName.value.trim(), topic: renameDesc.value.trim() });
             if (detail) { detail.name = updated.name; detail.topic = updated.topic; }
             updateHeaderStats();
+            if (entryData) renderEntry();
             renameStatus.textContent = "Saved";
           } catch (err) {
             renameStatus.className = "v2-inline-status error";
@@ -2578,6 +2846,7 @@
       else if (!$("auditDrawer").hidden) closeAuditDrawer();
       else if (!$("zoteroModal").hidden) closeZoteroModal();
       else if (!$("intentPopover").hidden) $("intentPopover").hidden = true;
+      else if (!$("mapInspector").hidden) closeMapInspector();
     }
   });
 

@@ -143,16 +143,11 @@ func CompileDeterministic(snapshot TopicSnapshot) TopicEntry {
 	summary := buildDeterministicSummary(title, snapshot.Topic, liveFacts, frontier, conflicts, len(sources))
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n", title)
-	if topicDesc := strings.TrimSpace(snapshot.Topic); topicDesc != "" && !strings.EqualFold(topicDesc, title) {
-		fmt.Fprintf(&b, "> %s\n\n", topicDesc)
-	}
-	fmt.Fprintf(&b, "%s\n", summary)
 
 	// Group claims by subject, prioritized by independent corroboration & cross-language support.
 	groups := groupFactsBySubject(liveFacts)
 	if len(groups) > 0 {
-		b.WriteString("\n## Verified Claims & Key Findings\n")
+		b.WriteString("## Verified Claims & Key Findings\n")
 		for _, g := range groups {
 			fmt.Fprintf(&b, "\n### %s\n\n", g.subject)
 			for _, f := range g.facts {
@@ -172,7 +167,7 @@ func CompileDeterministic(snapshot TopicSnapshot) TopicEntry {
 			}
 		}
 	} else {
-		b.WriteString("\n## Verified Claims & Key Findings\n\n")
+		b.WriteString("## Verified Claims & Key Findings\n\n")
 		b.WriteString("No claims have been extracted for this topic yet. Add sources or run a topic agent mission to populate the Fact Ledger.\n")
 	}
 
@@ -235,31 +230,33 @@ func SynthesizeEntry(ctx context.Context, chat llm.Client, snapshot TopicSnapsho
 		return base, nil
 	}
 
+	if summary == "" {
+		summary = base.Summary
+	}
+
 	// Preserve deterministic sections (frontier, conflicts, wikilinks, quote-anchored sources)
 	// whenever the compact model output did not include them.
-	var full strings.Builder
-	if !strings.HasPrefix(strings.TrimSpace(body), "# ") {
-		fmt.Fprintf(&full, "# %s\n\n", base.Title)
+	// Strip any redundant leading H1 title, topic blockquote, or duplicate summary paragraph.
+	cleanBody := stripLeadingDuplicateIntro(body, base.Title, snapshot.Topic, summary)
+	if cleanBody == "" {
+		cleanBody = strings.TrimSpace(body)
 	}
-	full.WriteString(strings.TrimSpace(body))
+	var full strings.Builder
+	full.WriteString(cleanBody)
 	full.WriteString("\n")
 
-	lowerBody := strings.ToLower(body)
+	lowerBody := strings.ToLower(cleanBody)
 	if len(base.Frontier) > 0 && !strings.Contains(lowerBody, "newest & most relevant") {
 		appendFrontierSection(&full, base.Frontier)
 	}
 	if len(base.Conflicts) > 0 && !strings.Contains(lowerBody, "where sources disagree") {
 		appendConflictsSection(&full, base.Conflicts)
 	}
-	if len(base.Wikilinks) > 0 && !strings.Contains(body, "[[") {
+	if len(base.Wikilinks) > 0 && !strings.Contains(cleanBody, "[[") {
 		appendWikilinksSection(&full, snapshot.LabID, snapshot.Siblings, base.Wikilinks)
 	}
 	if len(sources) > 0 && !strings.Contains(lowerBody, "## sources") {
 		appendSourcesSection(&full, sources)
-	}
-
-	if summary == "" {
-		summary = base.Summary
 	}
 
 	modelName := strings.TrimSpace(llm.ModelOf(scopedCtx, chat))
@@ -821,6 +818,53 @@ func firstParagraph(md string) string {
 		return truncateText(line, 240)
 	}
 	return ""
+}
+
+func normalizeIntroText(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		l = strings.TrimSpace(l)
+		l = strings.TrimPrefix(l, ">")
+		lines[i] = strings.TrimSpace(l)
+	}
+	return strings.ToLower(strings.Join(strings.Fields(strings.Join(lines, " ")), " "))
+}
+
+func stripLeadingDuplicateIntro(body, title, topicDesc, summary string) string {
+	raw := strings.TrimSpace(strings.ReplaceAll(body, "\r\n", "\n"))
+	if raw == "" {
+		return ""
+	}
+	normTitle := normalizeIntroText(title)
+	normDesc := normalizeIntroText(topicDesc)
+	normSum := normalizeIntroText(summary)
+
+	blocks := strings.Split(raw, "\n\n")
+	for len(blocks) > 0 {
+		head := strings.TrimSpace(blocks[0])
+		if head == "" {
+			blocks = blocks[1:]
+			continue
+		}
+		// Strip leading single-line H1 heading (e.g. "# Topic Title").
+		if strings.HasPrefix(head, "# ") && !strings.Contains(head, "\n") {
+			blocks = blocks[1:]
+			continue
+		}
+		// Stop at any H2+ section heading or list/code block.
+		if strings.HasPrefix(head, "#") || strings.HasPrefix(head, "- ") || strings.HasPrefix(head, "* ") || strings.HasPrefix(head, "```") {
+			break
+		}
+		normHead := normalizeIntroText(head)
+		if (normDesc != "" && normHead == normDesc) ||
+			(normSum != "" && normHead == normSum) ||
+			(normTitle != "" && normHead == normTitle) {
+			blocks = blocks[1:]
+			continue
+		}
+		break
+	}
+	return strings.TrimSpace(strings.Join(blocks, "\n\n"))
 }
 
 func canonicalPair(a, b string) string {
