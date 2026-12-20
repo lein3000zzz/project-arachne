@@ -18,6 +18,7 @@ import (
 	"web-crawler/internal/diagnostics"
 	"web-crawler/internal/endpoints"
 	"web-crawler/internal/facts"
+	"web-crawler/internal/harness"
 	"web-crawler/internal/history"
 	"web-crawler/internal/hypotheses"
 	"web-crawler/internal/interop"
@@ -144,6 +145,13 @@ func main() {
 		chat = router
 	}
 
+	driverService := platform.NewHarnessDrivers(logger, cfg, sm, db, serverModel.Provider, serverModel.Model)
+	var driverRouter *harness.DriverRouter
+	if driverService != nil {
+		driverRouter = harness.NewDriverRouter(driverService, chat)
+		chat = driverRouter
+	}
+
 	// The ledger digests lab pages with the server's model, never a user's.
 	factStore := facts.NewPostgresStore(db)
 
@@ -214,6 +222,9 @@ func main() {
 		Base: pages.NewStatsReader(db, time.Minute), Usage: usageTracker, Diagnostics: diagnostics.NewService(diagnostics.NewPostgresStore(db))}
 	if own != nil {
 		services.Endpoints = own
+	}
+	if driverService != nil {
+		services.HarnessDrivers = driverService
 	}
 
 	// Interfaces, left nil when off: a nil *runs.Service inside one would not
@@ -330,7 +341,9 @@ func main() {
 
 	services.Questions = questions.NewStore(db)
 	services.History = history.NewService(history.NewPostgresStore(db))
-	if router != nil {
+	if driverRouter != nil {
+		services.Turns = serverTurns{gate: gate, router: driverRouter}
+	} else if router != nil {
 		services.Turns = serverTurns{gate: gate, router: router}
 	}
 
@@ -477,7 +490,7 @@ func main() {
 // user on their own endpoint leaves it to the ledger and the crawler.
 type serverTurns struct {
 	gate   *llm.Gate
-	router *endpoints.Router
+	router interface{ UsesServer(context.Context) bool }
 }
 
 func (t serverTurns) Hold(ctx context.Context) (release func()) {
