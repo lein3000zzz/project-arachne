@@ -35,44 +35,40 @@
   <div class="v2-topbar-right">
     <div class="v2-usage-pill" id="usagePill" hidden>
       <span id="usageText">0 calls</span>
-      <button type="button" class="v2-usage-toggle" id="usageBgBtn" aria-pressed="false">Pause bg</button>
+      <button type="button" class="v2-usage-toggle" id="usageBgBtn" aria-pressed="false">Pause</button>
     </div>
 
-    <details class="v2-dropdown" id="exportMenu">
-      <summary>↓ Export</summary>
+    <details class="v2-dropdown icon-only" id="topMenu">
+      <summary aria-label="Menu">⋯</summary>
       <div class="v2-dropdown-menu" role="menu">
+        <div class="v2-dropdown-meta" id="who" hidden></div>
         <a class="v2-dropdown-item" href="/api/export/obsidian" download="arachne-obsidian-vault.zip" role="menuitem">
-          <span>↓ Obsidian Vault</span><span class="v2-dropdown-ext">.zip</span>
+          <span>Obsidian Vault</span><span class="v2-dropdown-ext">.zip</span>
         </a>
         <a class="v2-dropdown-item" href="/api/export/zotero?format=csljson" download="arachne-library.json" role="menuitem">
-          <span>↓ Zotero CSL-JSON</span><span class="v2-dropdown-ext">.json</span>
+          <span>Zotero CSL-JSON</span><span class="v2-dropdown-ext">.json</span>
         </a>
         <a class="v2-dropdown-item" href="/api/export/zotero?format=bib" download="arachne-library.bib" role="menuitem">
-          <span>↓ Zotero BibTeX</span><span class="v2-dropdown-ext">.bib</span>
+          <span>Zotero BibTeX</span><span class="v2-dropdown-ext">.bib</span>
         </a>
+        <div class="v2-dropdown-sep"></div>
+        <button type="button" class="v2-dropdown-item" id="theme" aria-live="polite" role="menuitem">theme: system</button>
+        <button type="button" class="v2-dropdown-item danger" id="logout" role="menuitem">Log out</button>
       </div>
     </details>
-
-    <button type="button" class="v2-top-btn" id="theme" aria-live="polite">theme: system</button>
-
-    <div class="v2-user-chip">
-      <span class="who" id="who"></span>
-      <button type="button" class="v2-link-btn" id="logout">log out</button>
-    </div>
   </div>
 </header>
 
 <main id="main" class="v2-shell">
-  <!-- Surface 1 Hero: Unified Brain Omnibox -->
-  <section class="v2-hero" aria-label="Ask your brain">
+  <!-- Unified Brain Omnibox -->
+  <section class="v2-hero" aria-label="Ask">
     <div class="v2-hero-head">
-      <h1 class="v2-hero-title">Ask your brain.</h1>
-      <p class="v2-hero-sub" id="brainStatsSummary" aria-live="polite">All knowledge by default</p>
+      <h1 class="v2-hero-title">Ask.</h1>
     </div>
 
     <form id="omniboxForm" class="v2-omnibox" role="search">
       <div class="v2-omnibox-row">
-        <input id="brainQuery" class="v2-omnibox-input" type="search" placeholder="Ask across all topics — grounded in your Fact Ledger and sources…" autocomplete="off" autofocus required aria-label="Ask your brain">
+        <input id="brainQuery" class="v2-omnibox-input" type="search" placeholder="Ask across your knowledge… (supports #tag / -#tag)" autocomplete="off" autofocus required aria-label="Ask your knowledge base">
         <button type="submit" class="v2-btn primary" id="brainGo">Ask</button>
       </div>
       <div class="v2-omnibox-bar">
@@ -82,22 +78,26 @@
           <button type="button" class="v2-mode-pill" data-mode="decompose" aria-pressed="false" title="Multi-hop verified decomposition trace">Decompose</button>
           <button type="button" class="v2-mode-pill" data-mode="search" aria-pressed="false" title="Hybrid chunk retrieval">Search</button>
         </div>
-        <span class="v2-mode-hint" id="brainModeHint">Fact Ledger grounded · zero forced topic selection</span>
       </div>
     </form>
 
-    <!-- Tri-State Topic Scope Bar -->
-    <div class="v2-scope-wrap" id="scopeSection">
-      <div class="v2-scope-pills" id="scopePills" role="group" aria-label="Tri-state topic scope filter"></div>
+    <!-- User-Written #tag Scope Filter Bar -->
+    <div class="v2-tagbar" id="scopeSection">
+      <div class="v2-tagbar-row">
+        <input id="tagFilterInput" class="v2-tag-input" type="text" list="tagSuggestions" placeholder="Type #tag or -#tag…" autocomplete="off" aria-label="Filter by tag">
+        <datalist id="tagSuggestions"></datalist>
+        <div class="v2-scope-pills" id="tagPills" role="group" aria-label="Tag filters"></div>
+      </div>
+      <p class="v2-tag-hint" id="tagEmptyHint" hidden>Tag topics to filter with #tag / -#tag</p>
       <div class="v2-scope-meta">
         <div class="v2-scope-meta-left">
-          <div class="v2-match-toggle" id="scopeMatchWrap" hidden role="group" aria-label="Include match mode">
-            <button type="button" class="v2-match-btn" id="matchAny" data-match="any" aria-pressed="true" title="Union of included topics">Any</button>
-            <button type="button" class="v2-match-btn" id="matchAll" data-match="all" aria-pressed="false" title="Intersection of included topics">All</button>
+          <div class="v2-match-toggle" id="scopeMatchWrap" hidden role="group" aria-label="Tag match mode">
+            <button type="button" class="v2-match-btn" id="matchAny" data-match="any" aria-pressed="true" title="Match any included tag">Any</button>
+            <button type="button" class="v2-match-btn" id="matchAll" data-match="all" aria-pressed="false" title="Match all included tags">All</button>
           </div>
           <span class="v2-scope-badge" id="scopePreviewBadge" aria-live="polite">All knowledge</span>
         </div>
-        <button type="button" class="v2-link-btn" id="scopeClearBtn" hidden>Clear scope</button>
+        <button type="button" class="v2-link-btn" id="scopeClearBtn" hidden>Clear</button>
       </div>
     </div>
 
@@ -109,33 +109,23 @@
       </div>
       <div id="brainCanvas"></div>
     </section>
+
+    <!-- Compact 1-line Unread Briefings Strip (hidden completely when 0 unread) -->
+    <section class="v2-briefing-bar" id="briefingsSection" hidden aria-label="Unread briefings"></section>
   </section>
 
-  <!-- Proactive Agent Briefings Strip -->
-  <section class="v2-section" id="briefingsSection" aria-labelledby="briefingsHeading">
-    <div class="v2-section-head">
-      <div class="v2-section-title-wrap">
-        <h2 class="v2-section-title" id="briefingsHeading">Agent Briefings</h2>
-        <span class="v2-pill" id="briefingsCount" hidden>0</span>
-      </div>
-      <div class="v2-section-tools">
-        <span class="v2-inline-status" id="briefingsStatus" aria-live="polite"></span>
-        <button type="button" class="v2-btn subtle sm" id="scanBriefingsBtn" title="Deterministic briefing scan (0 LLM calls)">Scan now</button>
-      </div>
-    </div>
-    <div id="briefingsHost"></div>
-  </section>
-
-  <!-- Encyclopedia Shelf (Topics Grid) -->
+  <!-- Topics Shelf -->
   <section class="v2-section" id="shelfSection" aria-labelledby="shelfHeading">
     <div class="v2-section-head">
       <div class="v2-section-title-wrap">
-        <h2 class="v2-section-title" id="shelfHeading">Encyclopedia</h2>
-        <span class="v2-pill" id="shelfCount">0</span>
+        <h2 class="v2-section-title" id="shelfHeading">Topics</h2>
+        <span class="v2-tab-count" id="shelfCount">0</span>
       </div>
       <div class="v2-section-tools">
-        <input id="shelfFilter" class="v2-search-inline" type="search" placeholder="Filter topics…" autocomplete="off" aria-label="Filter topics">
-        <button type="button" class="v2-btn primary sm" id="openNewTopicBtn">+ New Topic</button>
+        <span class="v2-inline-status" id="briefingsStatus" aria-live="polite"></span>
+        <button type="button" class="v2-link-btn" id="scanBriefingsBtn" title="Scan for conflicts &amp; frontier updates (0 LLM calls)">Scan</button>
+        <input id="shelfFilter" class="v2-search-inline" type="search" placeholder="Filter…" autocomplete="off" aria-label="Filter topics">
+        <button type="button" class="v2-btn primary sm" id="openNewTopicBtn">+ New</button>
       </div>
     </div>
     <div id="topicsGrid" class="v2-topic-grid"></div>
@@ -143,19 +133,19 @@
 </main>
 
 <footer class="v2-footer">
-  <span>arachne · unified research brain</span>
+  <span>arachne</span>
   <nav class="v2-footer-links" aria-label="Footer">
-    <a href="/atlas">Global Atlas</a>
+    <a href="/atlas">Atlas</a>
     <a href="/settings">Settings</a>
     <a href="https://github.com/lein3000zzz/project-arachne" target="_blank" rel="noopener noreferrer">GitHub</a>
   </nav>
 </footer>
 
-<!-- + New Topic Agent Modal -->
+<!-- + New Topic Modal -->
 <div class="v2-backdrop" id="newTopicBackdrop" hidden></div>
 <div class="v2-modal" id="newTopicModal" role="dialog" aria-modal="true" aria-labelledby="newTopicTitle" hidden>
   <div class="v2-drawer-head">
-    <h2 class="v2-drawer-title" id="newTopicTitle">New Topic Agent</h2>
+    <h2 class="v2-drawer-title" id="newTopicTitle">New Topic</h2>
     <button type="button" class="v2-btn subtle xs" id="closeNewTopicBtn" aria-label="Close modal">Esc ✕</button>
   </div>
   <form id="newTopicForm" class="v2-modal-body">
@@ -167,6 +157,14 @@
     <div class="v2-field">
       <label class="v2-field-label" for="ntTopic">Research Question / Description</label>
       <textarea id="ntTopic" class="v2-textarea" placeholder="What should this topic track, verify, and synthesize?" maxlength="1000" required></textarea>
+    </div>
+
+    <div class="v2-field">
+      <label class="v2-field-label" for="ntTagInput">Tags (optional)</label>
+      <div class="v2-inline-tags" id="ntTagBar">
+        <div class="v2-inline-tags" id="ntTagChips"></div>
+        <input id="ntTagInput" class="v2-tag-inline-input" type="text" list="tagSuggestions" placeholder="+ tag" autocomplete="off" aria-label="Add topic tag">
+      </div>
     </div>
 
     <div class="v2-field">
@@ -186,11 +184,11 @@
 
     <label class="v2-check-row">
       <input type="checkbox" id="ntLaunchAgent" checked>
-      <span>Launch Topic Agent immediately after creating</span>
+      <span>Launch Topic Agent immediately</span>
     </label>
 
     <div class="v2-form-row">
-      <button type="submit" class="v2-btn primary" id="ntSubmit">Create &amp; Launch Topic Agent</button>
+      <button type="submit" class="v2-btn primary" id="ntSubmit">Create Topic</button>
       <button type="button" class="v2-btn subtle" id="ntCancel">Cancel</button>
       <span class="v2-inline-status" id="ntStatus" aria-live="polite"></span>
     </div>
@@ -223,23 +221,19 @@
   const MODE_META = {
     answer: {
       btn: "Ask",
-      placeholder: "Ask across all topics — grounded in your Fact Ledger and sources…",
-      hint: "Fact Ledger grounded · zero forced topic selection",
+      placeholder: "Ask across your knowledge… (supports #tag / -#tag)",
     },
     compare: {
       btn: "Compare",
-      placeholder: "Compare Raw RAG baseline vs Arachne Harness across this scope…",
-      hint: "Side-by-side Raw RAG baseline vs Arachne Fact-Ledger Harness",
+      placeholder: "Compare Raw RAG baseline vs Arachne Harness…",
     },
     decompose: {
       btn: "Decompose",
-      placeholder: "Break a complex question into verified sub-question hops…",
-      hint: "Multi-hop decomposition with per-hop verification trace",
+      placeholder: "Decompose a question into verified sub-questions…",
     },
     search: {
       btn: "Search",
-      placeholder: "Hybrid search chunks across your selected knowledge scope…",
-      hint: "Dense + BM25 hybrid retrieval · zero LLM calls",
+      placeholder: "Hybrid search across your knowledge…",
     },
   };
 
@@ -253,19 +247,64 @@
   };
 
   let topics = [];
+  let userTags = []; // [{ tag, topic_count, page_count }]
   let intents = FALLBACK_INTENTS.slice();
   let briefings = [];
   let mode = "answer";
   let matchMode = "any";
-  // topicState: id -> "include" | "exclude" (absent = neutral)
-  const topicState = new Map();
+  // tagState: normalizedTag -> "include" | "exclude" (absent = neutral)
+  const tagState = new Map();
+  let newTopicTags = [];
   let selectedIntent = "default";
   let scopeReqSeq = 0;
   let usagePaused = false;
 
-  // ---- Topbar Auth, Theme, Usage ----
+  function normalizeTag(raw) {
+    return String(raw || "")
+      .trim()
+      .replace(/^#+/, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9/_-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+  }
+
+  function parseTagFilterInput(raw) {
+    const tokens = String(raw || "").split(/[\s,]+/).filter(Boolean);
+    const ops = [];
+    for (const tok of tokens) {
+      const isExcl = tok.startsWith("-") || tok.startsWith("−");
+      const clean = normalizeTag(tok.replace(/^[-−+]+/, ""));
+      if (clean) ops.push({ tag: clean, state: isExcl ? "exclude" : "include" });
+    }
+    return ops;
+  }
+
+  function extractInlineQueryTags(raw) {
+    const include = [];
+    const exclude = [];
+    const kept = [];
+    const parts = String(raw || "").trim().split(/\s+/);
+    for (const part of parts) {
+      const m = part.match(/^([-−+]?)#([a-zA-Z0-9/_-]+)$/);
+      if (m && /[a-zA-Z]/.test(m[2])) {
+        const tag = normalizeTag(m[2]);
+        if (tag) {
+          if (m[1] === "-" || m[1] === "−") exclude.push(tag);
+          else include.push(tag);
+          continue;
+        }
+      }
+      kept.push(part);
+    }
+    return { query: kept.join(" ").trim(), include, exclude };
+  }
+
+  // ---- Topbar Auth, Menu, Usage ----
   api("/api/me").then((me) => {
-    if (me && me.username) $("who").textContent = me.username;
+    if (me && me.username) {
+      $("who").textContent = me.username;
+      $("who").hidden = false;
+    }
   }).catch(() => {});
 
   $("logout").addEventListener("click", async () => {
@@ -273,9 +312,16 @@
   });
 
   document.addEventListener("click", (e) => {
-    const menu = $("exportMenu");
+    const menu = $("topMenu");
     if (menu.open && !menu.contains(e.target)) menu.open = false;
   });
+
+  function fmtCompact(n) {
+    n = Number(n) || 0;
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+    if (n >= 1000) return (n / 1000).toFixed(1) + "k";
+    return String(n);
+  }
 
   async function loadUsage() {
     try {
@@ -286,8 +332,8 @@
       usagePaused = Boolean(u.background_paused);
       $("usagePill").hidden = false;
       $("usagePill").classList.toggle("is-paused", usagePaused);
-      $("usageText").textContent = `${calls.toLocaleString()} calls · ${fmtCompact(tok)} tok`;
-      $("usageBgBtn").textContent = usagePaused ? "Resume bg" : "Pause bg";
+      $("usageText").textContent = `${calls.toLocaleString()} calls · ${fmtCompact(tok)}`;
+      $("usageBgBtn").textContent = usagePaused ? "Resume" : "Pause";
       $("usageBgBtn").setAttribute("aria-pressed", String(usagePaused));
     } catch (_) {
       $("usagePill").hidden = true;
@@ -305,13 +351,6 @@
     }
   });
 
-  function fmtCompact(n) {
-    n = Number(n) || 0;
-    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
-    if (n >= 1000) return (n / 1000).toFixed(1) + "k";
-    return String(n);
-  }
-
   // ---- Mode Switcher ----
   function setMode(next) {
     if (!MODE_META[next]) return;
@@ -322,7 +361,6 @@
     const meta = MODE_META[mode];
     $("brainGo").textContent = meta.btn;
     $("brainQuery").placeholder = meta.placeholder;
-    $("brainModeHint").textContent = meta.hint;
   }
 
   $("brainModeBar").addEventListener("click", (e) => {
@@ -330,55 +368,104 @@
     if (btn) setMode(btn.dataset.mode);
   });
 
-  // ---- Tri-State Topic Scope Bar ----
-  function currentScopePayload() {
-    const include = [];
-    const exclude = [];
-    for (const t of topics) {
-      const st = topicState.get(t.id);
-      if (st === "include") include.push(t.id);
-      else if (st === "exclude") exclude.push(t.id);
+  // ---- User-Written #tag Scope Bar ----
+  function currentTagScope() {
+    const include_tags = [];
+    const exclude_tags = [];
+    for (const [tag, st] of tagState.entries()) {
+      if (st === "exclude") exclude_tags.push(tag);
+      else if (st === "include") include_tags.push(tag);
     }
-    return { include, exclude, match: matchMode };
+    return { include_tags, exclude_tags, match: matchMode };
   }
 
-  function renderScopePills() {
-    const wrap = $("scopePills");
-    if (!topics.length) {
-      wrap.replaceChildren();
-      $("scopeMatchWrap").hidden = true;
-      $("scopeClearBtn").hidden = true;
+  function renderTagDatalist() {
+    const opts = [];
+    for (const t of userTags) {
+      opts.push(el("option", { value: "#" + t.tag }));
+      opts.push(el("option", { value: "-#" + t.tag }));
+    }
+    $("tagSuggestions").replaceChildren(...opts);
+  }
+
+  function formatTagScopeLabel(scope) {
+    const parts = [
+      ...scope.include_tags.map((t) => "#" + t),
+      ...scope.exclude_tags.map((t) => "-#" + t),
+    ];
+    return parts.join(", ");
+  }
+
+  function renderTagPills() {
+    const knownNames = userTags.map((t) => t.tag);
+    const ordered = [...knownNames];
+    for (const k of tagState.keys()) {
+      if (!ordered.includes(k)) ordered.push(k);
+    }
+
+    const scope = currentTagScope();
+    const hasActive = scope.include_tags.length > 0 || scope.exclude_tags.length > 0;
+    $("scopeMatchWrap").hidden = scope.include_tags.length < 2;
+    $("scopeClearBtn").hidden = !hasActive;
+    $("tagEmptyHint").hidden = ordered.length > 0;
+    $("tagFilterInput").placeholder = ordered.length > 0 ? "Type #tag or -#tag…" : "Filter by #tag…";
+
+    if (!ordered.length) {
+      $("tagPills").replaceChildren();
       return;
     }
-    const { include, exclude } = currentScopePayload();
-    $("scopeMatchWrap").hidden = include.length < 2;
-    $("scopeClearBtn").hidden = include.length === 0 && exclude.length === 0;
 
-    wrap.replaceChildren(...topics.map((t) => {
-      const st = topicState.get(t.id) || "neutral";
-      const cls = st === "include" ? "v2-scope-chip is-include" : st === "exclude" ? "v2-scope-chip is-exclude" : "v2-scope-chip";
+    $("tagPills").replaceChildren(...ordered.map((tag) => {
+      const st = tagState.get(tag) || "neutral";
+      const cls = st === "include" ? "v2-tag-pill is-include" : st === "exclude" ? "v2-tag-pill is-exclude" : "v2-tag-pill";
       const prefix = st === "include" ? "+" : st === "exclude" ? "−" : "";
+      const info = userTags.find((u) => u.tag === tag);
+      const tip = st === "neutral"
+        ? `Include #${tag}${info ? ` (${info.page_count || 0} sources)` : ""}`
+        : st === "include"
+          ? `Included #${tag} · click to exclude`
+          : `Excluded #${tag} · click to clear`;
+
       return el("button", {
         type: "button",
         class: cls,
-        "data-topic-id": t.id,
         "aria-pressed": st === "neutral" ? "false" : "true",
-        title: st === "neutral" ? "Click to include topic" : st === "include" ? "Included · click to exclude" : "Excluded · click to reset",
-        onclick: () => cycleTopicState(t.id),
-      },
-      prefix ? el("span", { class: "v2-scope-chip-prefix", "aria-hidden": "true" }, prefix) : null,
-      el("span", {}, t.name));
+        title: tip,
+        onclick: () => cycleTagState(tag),
+      }, prefix ? `${prefix}#${tag}` : `#${tag}`);
     }));
   }
 
-  function cycleTopicState(id) {
-    const cur = topicState.get(id) || "neutral";
-    if (cur === "neutral") topicState.set(id, "include");
-    else if (cur === "include") topicState.set(id, "exclude");
-    else topicState.delete(id);
-    renderScopePills();
+  function cycleTagState(tag) {
+    const cur = tagState.get(tag) || "neutral";
+    if (cur === "neutral") tagState.set(tag, "include");
+    else if (cur === "include") tagState.set(tag, "exclude");
+    else tagState.delete(tag);
+    renderTagPills();
     refreshScopePreview();
   }
+
+  function applyTagOps(ops) {
+    if (!ops.length) return;
+    // Apply includes first, then excludes so exclude always wins on overlap.
+    for (const op of ops) {
+      if (op.state === "include") tagState.set(op.tag, "include");
+    }
+    for (const op of ops) {
+      if (op.state === "exclude") tagState.set(op.tag, "exclude");
+    }
+    renderTagPills();
+    refreshScopePreview();
+  }
+
+  $("tagFilterInput").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const ops = parseTagFilterInput($("tagFilterInput").value);
+    if (!ops.length) return;
+    $("tagFilterInput").value = "";
+    applyTagOps(ops);
+  });
 
   function setMatchMode(m) {
     matchMode = m === "all" ? "all" : "any";
@@ -390,34 +477,36 @@
   $("matchAny").addEventListener("click", () => setMatchMode("any"));
   $("matchAll").addEventListener("click", () => setMatchMode("all"));
   $("scopeClearBtn").addEventListener("click", () => {
-    topicState.clear();
+    tagState.clear();
     matchMode = "any";
     $("matchAny").setAttribute("aria-pressed", "true");
     $("matchAll").setAttribute("aria-pressed", "false");
-    renderScopePills();
+    renderTagPills();
     refreshScopePreview();
   });
 
   async function refreshScopePreview() {
     const seq = ++scopeReqSeq;
-    const payload = currentScopePayload();
+    const scope = currentTagScope();
+    const hasActive = scope.include_tags.length > 0 || scope.exclude_tags.length > 0;
+    const label = formatTagScopeLabel(scope);
     try {
-      const res = await send("POST", "/api/brain/scope/preview", payload);
+      const res = await send("POST", "/api/brain/scope/preview", scope);
       if (seq !== scopeReqSeq) return;
       const badge = $("scopePreviewBadge");
-      badge.textContent = res.summary || `All knowledge · ${res.matching_pages || 0} sources`;
-      badge.classList.toggle("has-excl", Boolean(res.exclude_count > 0));
-      if (!res.scoped) {
-        $("brainStatsSummary").textContent = `${topics.length} ${topics.length === 1 ? "topic" : "topics"} · ${res.matching_pages || 0} sources · ${res.matching_claims || 0} claims`;
+      const n = res.matching_pages || 0;
+      const srcWord = n === 1 ? "source" : "sources";
+      if (!hasActive) {
+        badge.textContent = n > 0 ? `All knowledge · ${n} ${srcWord}` : "All knowledge";
+      } else {
+        badge.textContent = `${label} · ${n} ${srcWord}`;
       }
+      badge.classList.toggle("has-excl", scope.exclude_tags.length > 0);
     } catch (_) {
       if (seq !== scopeReqSeq) return;
-      const totalPages = topics.reduce((acc, t) => acc + (t.page_count || 0), 0);
       const badge = $("scopePreviewBadge");
-      badge.textContent = payload.include.length || payload.exclude.length
-        ? `${payload.include.length} included, ${payload.exclude.length} excluded`
-        : `All knowledge · ${totalPages} sources`;
-      badge.classList.toggle("has-excl", payload.exclude.length > 0);
+      badge.textContent = hasActive ? label : "All knowledge";
+      badge.classList.toggle("has-excl", scope.exclude_tags.length > 0);
     }
   }
 
@@ -524,10 +613,19 @@
       reasons.length ? el("p", {}, "Signals: " + reasons.join(" · ") + ".") : null);
   }
 
-  function singleTopicContextID() {
-    const { include, exclude } = currentScopePayload();
-    if (include.length === 1 && exclude.length === 0) return include[0];
-    return "";
+  function singleTopicContextID(scope) {
+    if (topics.length === 1) return topics[0].id;
+    const inc = (scope && scope.include_tags) || [];
+    const exc = new Set((scope && scope.exclude_tags) || []);
+    if (!inc.length) return "";
+    const matching = topics.filter((t) => {
+      const tags = (t.tags || []).map((x) => String(x).toLowerCase());
+      if (tags.some((x) => exc.has(x))) return false;
+      return scope.match === "all"
+        ? inc.every((x) => tags.includes(x))
+        : inc.some((x) => tags.includes(x));
+    });
+    return matching.length === 1 ? matching[0].id : "";
   }
 
   function renderSourcesList(sources, citedNums, contextTopicID) {
@@ -617,7 +715,7 @@
     if (res.weak) {
       nodes.push(el("div", { class: "v2-alert" },
         el("div", { class: "v2-alert-head" }, el("span", {}, "▲ Weak retrieval match")),
-        el("p", {}, "No source cleared the relevance floor; treat claims carefully or widen the topic scope.")));
+        el("p", {}, "No source cleared the relevance floor; treat claims carefully or widen the tag filter.")));
     }
     if (res.abstention) nodes.push(renderAbstainBanner(res.abstention));
     nodes.push(renderMarkdown(res.answer, res.sources));
@@ -752,25 +850,42 @@
       })));
   }
 
-  // ---- Omnibox Submit ----
+  // ---- Omnibox Submit (with inline #tag / -#tag extraction) ----
   $("omniboxForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const q = $("brainQuery").value.trim();
-    if (!q) return;
+    const rawQ = $("brainQuery").value.trim();
+    if (!rawQ) return;
 
-    const scope = currentScopePayload();
-    const ctxTopicID = singleTopicContextID();
+    const extracted = extractInlineQueryTags(rawQ);
+    if (extracted.include.length || extracted.exclude.length) {
+      const ops = [
+        ...extracted.include.map((tag) => ({ tag, state: "include" })),
+        ...extracted.exclude.map((tag) => ({ tag, state: "exclude" })),
+      ];
+      applyTagOps(ops);
+      if (!extracted.query) {
+        $("brainQuery").value = "";
+        $("brainQuery").focus();
+        return;
+      }
+      $("brainQuery").value = extracted.query;
+    }
+
+    const q = extracted.query || rawQ;
+    const scope = currentTagScope();
+    const ctxTopicID = singleTopicContextID(scope);
+
     $("brainGo").disabled = true;
     $("brainOutput").hidden = false;
     $("brainOutputMeta").replaceChildren(el("span", { class: "v2-dot pulse" }), el("span", {}, `Running ${mode}…`));
-    $("brainCanvas").replaceChildren(el("p", { class: "v2-muted v2-mono" }, "Querying your unified knowledge brain…"));
+    $("brainCanvas").replaceChildren(el("p", { class: "v2-muted v2-mono" }, "Querying…"));
 
     try {
       if (mode === "search") {
         const data = await send("POST", "/api/brain/search", {
           q,
-          include: scope.include,
-          exclude: scope.exclude,
+          include_tags: scope.include_tags,
+          exclude_tags: scope.exclude_tags,
           match: scope.match,
           limit: 20,
         });
@@ -778,8 +893,8 @@
       } else {
         const data = await send("POST", "/api/brain/ask", {
           question: q,
-          include: scope.include,
-          exclude: scope.exclude,
+          include_tags: scope.include_tags,
+          exclude_tags: scope.exclude_tags,
           match: scope.match,
           mode,
         });
@@ -803,18 +918,18 @@
     $("brainCanvas").replaceChildren();
   });
 
-  // ---- Proactive Agent Briefings Strip ----
+  // ---- Compact 1-Line Unread Briefings Strip (hidden when 0 unread) ----
   const BRIEFING_KIND_LABELS = {
     conflict_found: "Conflict",
     fragile_claim: "Fragile",
     frontier_update: "Frontier",
     cross_topic_bridge: "Bridge",
-    entry_updated: "Encyclopedia",
+    entry_updated: "Update",
   };
 
   async function loadBriefings() {
     try {
-      const res = await api("/api/briefings?status=unread&limit=12");
+      const res = await api("/api/briefings?status=unread&limit=8");
       briefings = res.briefings || [];
     } catch (_) {
       briefings = [];
@@ -823,52 +938,41 @@
   }
 
   function renderBriefings() {
-    const host = $("briefingsHost");
-    const badge = $("briefingsCount");
-    badge.textContent = String(briefings.length);
-    badge.hidden = briefings.length === 0;
-    badge.className = briefings.some((b) => b.kind === "conflict_found" || b.severity === "high") ? "v2-pill red" : "v2-pill";
-
+    const sec = $("briefingsSection");
     if (!briefings.length) {
-      host.replaceChildren(
-        el("div", { class: "v2-briefings-quiet" },
-          el("span", {}, "All quiet — no unread agent briefings."),
-          el("span", {}, "Use Scan now (0 LLM calls) to check for conflicts, fragility, or unread frontier works.")));
+      sec.hidden = true;
+      sec.replaceChildren();
       return;
     }
+    sec.hidden = false;
+    sec.replaceChildren(...briefings.map((b) => {
+      const isRed = b.kind === "conflict_found" || b.severity === "high";
+      const isWarn = b.kind === "fragile_claim" || b.severity === "medium";
+      const dotCls = isRed ? "v2-dot red" : isWarn ? "v2-dot warn" : "v2-dot";
+      const kindLabel = BRIEFING_KIND_LABELS[b.kind] || b.kind;
+      const openHref = b.lab_id && b.action_prompt
+        ? `/topics/${b.lab_id}?prompt=${encodeURIComponent(b.action_prompt)}`
+        : (b.lab_id ? `/topics/${b.lab_id}` : "/atlas");
 
-    host.replaceChildren(
-      el("div", { class: "v2-briefings-strip" }, briefings.map((b) => {
-        const isRed = b.kind === "conflict_found" || b.severity === "high";
-        const isWarn = b.kind === "fragile_claim" || b.severity === "medium";
-        const dotCls = isRed ? "v2-dot red" : isWarn ? "v2-dot warn" : "v2-dot";
-        const kindLabel = BRIEFING_KIND_LABELS[b.kind] || b.kind;
-        const topicHref = b.lab_id ? `/topics/${b.lab_id}` : "/atlas";
-        const promptHref = b.lab_id && b.action_prompt
-          ? `/topics/${b.lab_id}?prompt=${encodeURIComponent(b.action_prompt)}`
-          : topicHref;
-
-        return el("article", { class: "v2-briefing-card" + (isRed ? " is-high" : "") },
-          el("div", { class: "v2-briefing-top" },
-            el("span", { class: "v2-briefing-kind" },
-              el("span", { class: dotCls, "aria-hidden": "true" }),
-              kindLabel),
-            b.created_at ? el("span", {}, agoShort(b.created_at)) : null),
-          el("h3", { class: "v2-briefing-title" }, b.title),
-          el("p", { class: "v2-briefing-body" }, b.body),
-          el("div", { class: "v2-briefing-actions" },
-            b.lab_id ? el("a", { class: "v2-btn subtle xs", href: topicHref }, "Open topic") : null,
-            b.action_prompt ? el("a", {
-              class: "v2-btn xs",
-              href: promptHref,
-              onclick: () => { markBriefing(b.id, "read", true); },
-            }, "Act on prompt") : null,
-            el("button", {
-              type: "button",
-              class: "v2-link-btn",
-              onclick: () => markBriefing(b.id, "dismissed", false),
-            }, "Dismiss")));
-      })));
+      return el("div", { class: "v2-briefing-row" + (isRed ? " is-high" : ""), title: b.body || b.title },
+        el("div", { class: "v2-briefing-row-main" },
+          el("span", { class: dotCls, "aria-hidden": "true" }),
+          el("span", { class: "v2-briefing-row-kind" }, kindLabel),
+          el("span", { class: "v2-briefing-row-title" }, b.title)),
+        el("div", { class: "v2-briefing-row-actions" },
+          el("a", {
+            class: "v2-link-btn",
+            href: openHref,
+            onclick: () => { markBriefing(b.id, "read", true); },
+          }, "Open"),
+          el("button", {
+            type: "button",
+            class: "v2-inline-tag-x",
+            "aria-label": "Dismiss briefing",
+            title: "Dismiss",
+            onclick: () => markBriefing(b.id, "dismissed", false),
+          }, "×")));
+    }));
   }
 
   async function markBriefing(id, status, silent) {
@@ -887,8 +991,8 @@
     try {
       await send("POST", "/api/briefings/scan");
       await loadBriefings();
-      $("briefingsStatus").textContent = "Scan complete";
-      setTimeout(() => { $("briefingsStatus").textContent = ""; }, 3000);
+      $("briefingsStatus").textContent = briefings.length ? `${briefings.length} new` : "All clear";
+      setTimeout(() => { $("briefingsStatus").textContent = ""; }, 2500);
     } catch (err) {
       $("briefingsStatus").textContent = err.message || "Scan unavailable";
     } finally {
@@ -896,11 +1000,14 @@
     }
   });
 
-  // ---- Encyclopedia Shelf (Topics Grid) ----
+  // ---- Topics Shelf ----
   function renderTopicsShelf() {
-    const q = ($("shelfFilter").value || "").trim().toLowerCase();
+    const rawQ = ($("shelfFilter").value || "").trim().toLowerCase();
+    const q = rawQ.replace(/^#/, "");
     const list = q
-      ? topics.filter((t) => (t.name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q) || (t.intent_preset || "").toLowerCase().includes(q))
+      ? topics.filter((t) =>
+        (t.name || "").toLowerCase().includes(q) ||
+        (Array.isArray(t.tags) && t.tags.some((tg) => String(tg).toLowerCase().includes(q))))
       : topics;
 
     $("shelfCount").textContent = String(topics.length);
@@ -909,44 +1016,74 @@
     if (!topics.length) {
       grid.replaceChildren(
         el("div", { class: "v2-empty" },
-          el("p", {}, "Your encyclopedia shelf is empty."),
-          el("button", { type: "button", class: "v2-btn primary sm", onclick: openNewTopicModal }, "+ Create your first Topic Agent")));
+          el("p", {}, "No topics yet."),
+          el("button", { type: "button", class: "v2-btn primary sm", onclick: openNewTopicModal }, "+ New Topic")));
       return;
     }
 
     if (!list.length) {
-      grid.replaceChildren(el("div", { class: "v2-empty" }, `No topics matching “${q}”.`));
+      grid.replaceChildren(el("div", { class: "v2-empty" }, `No topics matching “${rawQ}”.`));
       return;
     }
 
     grid.replaceChildren(...list.map((t) => {
-      const intent = (t.intent_preset || "default").toLowerCase();
-      const stats = [
-        `${t.page_count || 0} ${t.page_count === 1 ? "source" : "sources"}`,
-        `${t.claim_count || 0} ${t.claim_count === 1 ? "claim" : "claims"}`,
-        t.newest_year ? String(t.newest_year) : null,
-      ].filter(Boolean).join(" · ");
+      const tags = Array.isArray(t.tags) ? t.tags : [];
+      const stats = `${t.page_count || 0} ${t.page_count === 1 ? "source" : "sources"} · ${t.claim_count || 0} ${t.claim_count === 1 ? "claim" : "claims"}`;
 
       return el("a", { class: "v2-topic-card", href: "/topics/" + t.id },
         el("div", { class: "v2-topic-card-top" },
           el("h3", { class: "v2-topic-card-title" }, t.name),
-          el("div", { class: "v2-topic-card-badges" },
-            intent !== "default" ? el("span", { class: "v2-pill" }, intent) : null,
-            t.contested_count > 0 ? el("span", {
-              class: "v2-dot red",
-              title: `${t.contested_count} contested ${t.contested_count === 1 ? "claim" : "claims"}`,
-              "aria-label": `${t.contested_count} contested`,
-            }) : null)),
-        el("p", { class: "v2-topic-card-desc" }, t.description || "Living research topic."),
+          t.contested_count > 0 ? el("span", {
+            class: "v2-dot red",
+            title: `${t.contested_count} contested ${t.contested_count === 1 ? "claim" : "claims"}`,
+            "aria-label": `${t.contested_count} contested`,
+          }) : null),
+        tags.length ? el("div", { class: "v2-topic-card-tags" },
+          ...tags.map((tg) => el("span", { class: "v2-inline-tag" }, "#" + tg))) : null,
         el("div", { class: "v2-topic-card-foot" },
-          el("span", {}, stats),
-          t.updated_at ? el("span", {}, agoShort(t.updated_at)) : null));
+          el("span", {}, stats)));
     }));
   }
 
   $("shelfFilter").addEventListener("input", renderTopicsShelf);
 
-  // ---- + New Topic Agent Modal ----
+  // ---- + New Topic Modal (with #tags) ----
+  function renderNewTopicTags() {
+    $("ntTagChips").replaceChildren(...newTopicTags.map((tag) => el("span", { class: "v2-inline-tag" },
+      "#" + tag,
+      el("button", {
+        type: "button",
+        class: "v2-inline-tag-x",
+        "aria-label": "Remove tag " + tag,
+        onclick: () => {
+          newTopicTags = newTopicTags.filter((x) => x !== tag);
+          renderNewTopicTags();
+        },
+      }, "×"))));
+  }
+
+  function addDraftTagsFromInput() {
+    const raw = $("ntTagInput").value;
+    const parts = raw.split(/[\s,]+/).map(normalizeTag).filter(Boolean);
+    if (!parts.length) return;
+    for (const tg of parts) {
+      if (!newTopicTags.includes(tg)) newTopicTags.push(tg);
+    }
+    $("ntTagInput").value = "";
+    renderNewTopicTags();
+  }
+
+  $("ntTagInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === ",") {
+      e.preventDefault();
+      addDraftTagsFromInput();
+    } else if (e.key === "Backspace" && !$("ntTagInput").value && newTopicTags.length) {
+      newTopicTags.pop();
+      renderNewTopicTags();
+    }
+  });
+  $("ntTagInput").addEventListener("blur", addDraftTagsFromInput);
+
   function renderIntentSelector() {
     $("ntIntentGrid").replaceChildren(...intents.map((info) => el("button", {
       type: "button",
@@ -967,10 +1104,12 @@
 
   function openNewTopicModal() {
     selectedIntent = "default";
+    newTopicTags = [];
     $("newTopicForm").reset();
     $("ntLaunchAgent").checked = true;
     $("ntCustomWrap").hidden = true;
     $("ntStatus").textContent = "";
+    renderNewTopicTags();
     renderIntentSelector();
     $("newTopicBackdrop").hidden = false;
     $("newTopicModal").hidden = false;
@@ -989,6 +1128,7 @@
 
   $("newTopicForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    addDraftTagsFromInput();
     const name = $("ntName").value.trim();
     const topic = $("ntTopic").value.trim();
     const custom = $("ntCustom").value.trim();
@@ -1010,6 +1150,11 @@
       const created = await send("POST", "/api/labs", { name, topic, sources });
       const newID = (created && (created.id || (created.lab && created.lab.id))) || "";
       if (!newID) throw new Error("Server did not return topic ID.");
+
+      if (newTopicTags.length) {
+        $("ntStatus").textContent = "Saving tags…";
+        await send("PUT", `/api/brain/topics/${newID}/tags`, { tags: newTopicTags }).catch(() => {});
+      }
 
       if (selectedIntent !== "default" || custom) {
         $("ntStatus").textContent = "Saving intent…";
@@ -1034,7 +1179,7 @@
     }
   });
 
-  // ---- Provenance Chain Drawer (for single-topic Home context) ----
+  // ---- Provenance Chain Drawer ----
   function closeProvenance() {
     $("provBackdrop").hidden = true;
     $("provDrawer").hidden = true;
@@ -1122,12 +1267,24 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if ($("topMenu").open) $("topMenu").open = false;
       if (!$("newTopicModal").hidden) closeNewTopicModal();
       if (!$("provDrawer").hidden) closeProvenance();
     }
   });
 
   // ---- Initial Hydration ----
+  async function loadTags() {
+    try {
+      const res = await api("/api/brain/tags");
+      userTags = (res && Array.isArray(res.tags)) ? res.tags : [];
+    } catch (_) {
+      userTags = [];
+    }
+    renderTagDatalist();
+    renderTagPills();
+  }
+
   async function loadTopics() {
     try {
       const res = await api("/api/brain/topics");
@@ -1143,15 +1300,14 @@
           page_count: l.pages || 0,
           claim_count: 0,
           contested_count: 0,
+          tags: [],
           updated_at: l.updated_at,
         }));
       } catch (_) {
         topics = [];
       }
     }
-    renderScopePills();
     renderTopicsShelf();
-    refreshScopePreview();
   }
 
   async function loadIntents() {
@@ -1161,7 +1317,9 @@
     } catch (_) {}
   }
 
-  Promise.all([loadTopics(), loadBriefings(), loadIntents(), loadUsage()]);
+  Promise.all([loadTopics(), loadTags(), loadBriefings(), loadIntents(), loadUsage()]).then(() => {
+    refreshScopePreview();
+  });
 })();
 </script>
 </body>
