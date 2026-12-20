@@ -38,6 +38,7 @@ Use usage_stats to inspect server LLM call/token usage and budget limits (global
 Use lab_protocol to read or update a lab's inclusion/exclusion protocol and inspect its PRISMA screening funnel, lab_health for corpus entropy and load-bearing source fragility, claim_provenance to trace a claim's epistemic chain, compare_answer to run Raw RAG vs Arachne Harness side-by-side, and decompose_question to split and verify multi-hop questions.
 Use brain_scope_preview and brain_ask to query across the unified knowledge brain with tri-state topic include/exclude algebra (exclude always wins on overlap), topic_entry to read or refresh a topic's Living Encyclopedia (with frontier shelf, conflicts, and [[wikilinks]]), topic_agent_dispatch to launch parallel topic agent missions or list recent missions, list_briefings to review or scan proactive agent briefings, and atlas_graph to inspect the whole-brain Atlas (topic hubs, bridge sources, cross-topic contradictions, timeline frontier).
 Use list_threads, read_thread, and thread_ask to conduct persistent multi-turn Research Threads with follow-up contextualization, auto-routing, and an aggregated Live Evidence Rail (sources, conflicts, counter-evidence); thread_ask never auto-fetches from the web and instead flags gaps with needs_web_lookup and suggested #tags.
+Use list_bookmarks and save_bookmark for private personal bookmarks and reading collections (strictly separate from canonical agent-owned #tags), and topic_backlinks to inspect zero-LLM automatic Zettelkasten cross-topic links (shared_tags, shared_subjects, shared_sources, score).
 You steer, you never write what a lab knows: add sources by URL, ask, research, request reports. Long work (crawling sources, research, reports, matrices, topic agent missions) runs in the background: check on it with get_lab, read_map, read_report, read_matrix or topic_agent_dispatch.`
 
 // mcpTools are the same services as the pages, as tools for agents that sign
@@ -61,6 +62,7 @@ type mcpTools struct {
 	topicAgent  *topicAgentHandler
 	atlas       *atlasInteropHandler
 	threads     *threadsHandler
+	bookmarks   *bookmarksHandler
 	history     HistoryService
 	facts       FactService
 	usage       UsageService
@@ -273,6 +275,15 @@ func (t *mcpTools) register(s *mcp.Server) {
 	addTextTool(s, &mcp.Tool{Name: "thread_ask", Annotations: changes("Ask inside a research thread", false),
 		Description: "Ask a question or follow-up inside a Research Thread (creates a new thread when thread is omitted). Supports include_tags, exclude_tags, match (any|all), and search_only. Never auto-fetches from the web; reports needs_web_lookup and suggested #tags when indexed evidence is weak or missing."},
 		t.threadAsk)
+	addTool(s, &mcp.Tool{Name: "list_bookmarks", Annotations: readOnly("List personal bookmarks"),
+		Description: "List the user's private personal bookmarks and collections, optionally filtered by kind (topic, source, claim, thread) and collection. Personal bookmarks are separate from canonical agent-owned #tags."},
+		t.listBookmarks)
+	addTool(s, &mcp.Tool{Name: "save_bookmark", Annotations: changes("Save a personal bookmark", false),
+		Description: "Save or update a private personal bookmark (topic, source, claim, or thread) with optional URL, collection folder, and note. Personal bookmarks never modify canonical agent-owned #tags."},
+		t.saveBookmark)
+	addTool(s, &mcp.Tool{Name: "topic_backlinks", Annotations: readOnly("Inspect automatic topic backlinks"),
+		Description: "Return zero-LLM automatic Zettelkasten cross-topic backlinks for a topic UUID, scored by shared_tags, shared_subjects, shared_sources, shared_domains, shared_citations, and shared_claims."},
+		t.topicBacklinks)
 }
 
 // progressOf reports how a long call is going when the agent asked to hear.
@@ -901,6 +912,7 @@ func (t *mcpTools) createLab(ctx context.Context, user auth.User, _ *mcp.CallToo
 	if err != nil {
 		return labView{}, t.labFailed(err)
 	}
+	t.labs.autoTag(ctx, user.ID, detail.ID)
 
 	return t.viewOf(ctx, user, detail)
 }

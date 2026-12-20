@@ -88,6 +88,8 @@ type Services struct {
 	TopicAgent      TopicAgentService
 	Atlas           AtlasService
 	Threads         ThreadsService
+	Bookmarks       BookmarkService
+	ZoteroFetcher   ZoteroFetcher
 }
 
 func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.Handler {
@@ -125,7 +127,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("GET /api/runs", signIn.api(runsAPI.list))
 	mux.Handle("GET /api/runs/{id}", signIn.api(runsAPI.get))
 
-	labsAPI := &labsHandler{logger: logger, service: services.Labs, planTimeout: cfg.AnswerTimeout}
+	labsAPI := &labsHandler{logger: logger, service: services.Labs, autoTagger: services.Brain, planTimeout: cfg.AnswerTimeout}
 	mux.Handle("GET /api/labs", signIn.api(labsAPI.list))
 	mux.Handle("POST /api/labs", signIn.api(labsAPI.create))
 	mux.Handle("POST /api/labs/plan", signIn.api(labsAPI.plan))
@@ -212,6 +214,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	diagnosticsAPI := &diagnosticsHandler{service: services.Diagnostics, labs: labsAPI}
 	mux.Handle("GET /api/labs/{id}/health", signIn.api(diagnosticsAPI.health))
 	mux.Handle("GET /api/labs/{id}/provenance", signIn.api(diagnosticsAPI.provenance))
+	mux.Handle("GET /api/brain/provenance", signIn.api(diagnosticsAPI.brainProvenance))
 
 	harnessAPI := &harnessAnswerHandler{
 		logger:   logger,
@@ -239,6 +242,8 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("GET /api/brain/topics", signIn.api(brainAPI.topics))
 	mux.Handle("GET /api/brain/tags", signIn.api(brainAPI.tags))
 	mux.Handle("PUT /api/brain/topics/{id}/tags", signIn.api(brainAPI.setTopicTags))
+	mux.Handle("POST /api/brain/topics/{id}/retag", signIn.api(brainAPI.retagTopic))
+	mux.Handle("DELETE /api/brain/topics/{id}/tags/{tag}", signIn.api(brainAPI.rejectTopicTag))
 	mux.Handle("PUT /api/brain/pages/tags", signIn.api(brainAPI.setPageTags))
 	mux.Handle("POST /api/brain/scope/preview", signIn.api(brainAPI.previewScope))
 	mux.Handle("POST /api/brain/ask", signIn.api(brainAPI.ask))
@@ -267,11 +272,24 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 		logger:   logger,
 		atlas:    services.Atlas,
 		importer: services.Labs,
+		zotero:   services.ZoteroFetcher,
 	}
 	mux.Handle("GET /api/atlas/graph", signIn.api(atlasAPI.atlasGraph))
+	mux.Handle("GET /api/topics/{id}/backlinks", signIn.api(atlasAPI.topicBacklinks))
 	mux.Handle("GET /api/export/obsidian", signIn.api(atlasAPI.exportObsidian))
 	mux.Handle("GET /api/export/zotero", signIn.api(atlasAPI.exportZotero))
 	mux.Handle("POST /api/topics/{id}/import/zotero", signIn.api(atlasAPI.importZotero))
+	mux.Handle("POST /api/topics/{id}/sync/zotero", signIn.api(atlasAPI.syncZotero))
+	mux.Handle("POST /api/capture/sniff", signIn.api(atlasAPI.sniffCapture))
+
+	bookmarksAPI := &bookmarksHandler{
+		logger:         logger,
+		service:        services.Bookmarks,
+		requestTimeout: cfg.RequestTimeout,
+	}
+	mux.Handle("GET /api/bookmarks", signIn.api(bookmarksAPI.list))
+	mux.Handle("POST /api/bookmarks", signIn.api(bookmarksAPI.save))
+	mux.Handle("DELETE /api/bookmarks/{id}", signIn.api(bookmarksAPI.remove))
 
 	threadsAPI := &threadsHandler{
 		logger:         logger,
@@ -287,6 +305,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("DELETE /api/threads/{id}", signIn.api(threadsAPI.delete))
 	mux.Handle("PUT /api/threads/{id}/scope", signIn.api(threadsAPI.updateScope))
 	mux.Handle("POST /api/threads/{id}/turns", signIn.api(threadsAPI.ask))
+	mux.Handle("POST /api/threads/{id}/turns/stream", signIn.api(threadsAPI.askStream))
 	mux.Handle("POST /api/threads/{id}/fetch", signIn.api(threadsAPI.fetch))
 	mux.Handle("POST /api/threads/{id}/challenge", signIn.api(threadsAPI.challenge))
 	mux.Handle("POST /api/threads/{id}/promote", signIn.api(threadsAPI.promote))
@@ -332,7 +351,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 		mux.Handle(mcpPath, newMCPHandler(signIn, &mcpTools{
 			logger: logger, cfg: cfg, searcher: searcher, answers: answers, labs: labsAPI, research: researchAPI, artifacts: artifactsAPI,
 			counter: counterAPI, hypotheses: hypothesesAPI, matrices: matricesAPI, protocol: protocolAPI, diagnostics: diagnosticsAPI, harness: harnessAPI,
-			brain: brainAPI, topicAgent: topicAgentAPI, atlas: atlasAPI, threads: threadsAPI,
+			brain: brainAPI, topicAgent: topicAgentAPI, atlas: atlasAPI, threads: threadsAPI, bookmarks: bookmarksAPI,
 			history: services.History, facts: services.Facts, usage: services.Usage,
 		}))
 	}
