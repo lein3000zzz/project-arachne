@@ -102,9 +102,84 @@
         </form>
       </section>
 
+      <section class="settings-card" id="driversCard" hidden>
+        <div class="usage-card-head">
+          <div>
+            <h2>Connected Agents &amp; Workers</h2>
+            <p class="lede">Route research threads, Topic Agents, and cross-agent second opinions through direct HTTP providers or paired local workers.</p>
+          </div>
+          <div class="buttons">
+            <button type="button" class="action small" id="driversRefresh">Refresh</button>
+          </div>
+        </div>
+
+        <div class="v2-driver-list" id="driversList"></div>
+        <p class="note" id="driversNote" aria-live="polite"></p>
+
+        <details class="v2-harness-details" id="addDriverDetails">
+          <summary>Add Direct HTTP Driver</summary>
+          <div class="v2-harness-details-body">
+            <div class="v2-preset-pills" id="driverPresets" role="group" aria-label="Provider presets">
+              <button type="button" class="v2-preset-pill" data-preset="xai" aria-pressed="true">xAI / Grok</button>
+              <button type="button" class="v2-preset-pill" data-preset="anthropic" aria-pressed="false">Anthropic</button>
+              <button type="button" class="v2-preset-pill" data-preset="openai" aria-pressed="false">OpenAI-compatible</button>
+              <button type="button" class="v2-preset-pill" data-preset="ollama" aria-pressed="false">Ollama</button>
+            </div>
+            <form id="addDriverForm" class="settings-form">
+              <input type="hidden" id="drvKind" value="http_xai">
+              <div class="field">
+                <label for="drvName">Name</label>
+                <input id="drvName" type="text" placeholder="xAI Grok" autocomplete="off" required maxlength="120">
+              </div>
+              <div class="field">
+                <label for="drvBaseURL">Base URL</label>
+                <input id="drvBaseURL" type="url" value="https://api.x.ai/v1" placeholder="https://api.x.ai/v1" autocomplete="off" required>
+              </div>
+              <div class="field">
+                <label for="drvModel">Model</label>
+                <input id="drvModel" type="text" placeholder="grok-3-mini" autocomplete="off" required maxlength="200">
+              </div>
+              <div class="field">
+                <label for="drvApiKey">API key</label>
+                <input id="drvApiKey" type="password" placeholder="sk-…" autocomplete="off">
+              </div>
+              <label class="check" id="drvSharedWrap" hidden><input type="checkbox" id="drvShared"> Share with all users</label>
+              <div class="buttons">
+                <button type="submit" class="action primary" id="drvSubmit">Add driver</button>
+              </div>
+              <p class="note" id="drvFormNote" aria-live="polite"></p>
+            </form>
+          </div>
+        </details>
+
+        <details class="v2-harness-details" id="connectKitDetails">
+          <summary>Connect External Agent / Pair Worker</summary>
+          <div class="v2-harness-details-body">
+            <div class="v2-connect-tabs" id="connectTabs" role="tablist" aria-label="Connect client">
+              <button type="button" class="v2-connect-tab" role="tab" data-client="acp" aria-selected="true">ACP</button>
+              <button type="button" class="v2-connect-tab" role="tab" data-client="cli" aria-selected="false">Headless CLI</button>
+              <button type="button" class="v2-connect-tab" role="tab" data-client="grok" aria-selected="false">xAI / Grok</button>
+              <button type="button" class="v2-connect-tab" role="tab" data-client="generic" aria-selected="false">Generic MCP</button>
+            </div>
+            <div class="v2-connect-body" id="connectKitBody">
+              <p class="note">Select a client to load pairing instructions.</p>
+            </div>
+          </div>
+        </details>
+
+        <details class="v2-harness-details" id="workerJobsDetails">
+          <summary>Recent Worker Jobs</summary>
+          <div class="v2-harness-details-body">
+            <div class="v2-job-list" id="workerJobsList">
+              <p class="note">Open to load recent worker jobs.</p>
+            </div>
+          </div>
+        </details>
+      </section>
+
       <section class="settings-card" id="agents" hidden>
         <h2>Agents &amp; MCP tokens</h2>
-        <p class="lede" id="agentsLede">Let external agents query your brain, curate topics, inspect provenance, and build reports over MCP (38 tools).</p>
+        <p class="lede" id="agentsLede">44 full MCP tools · 8-tool harness profile at /mcp?profile=harness</p>
         <p class="note">An agent signs in with a token and acts as you: your topics, your model. Give each agent its own token
           so you can revoke one independently. A token is shown only once.</p>
 
@@ -225,8 +300,12 @@
 <script src="/static/common.js"></script>
 <script src="/static/cmdk.js"></script>
 <script>
+let currentUser = null;
 api("/api/me").then((me) => {
+  currentUser = me || null;
   if (me && me.username) $("who").textContent = me.username;
+  if ($("drvSharedWrap")) $("drvSharedWrap").hidden = !(me && me.admin);
+  if (harnessDrivers.length) renderDrivers();
 }).catch(() => {});
 
 $("logout").addEventListener("click", async () => {
@@ -601,6 +680,352 @@ $("settingsZoteroForm").addEventListener("submit", async (e) => {
 });
 
 loadZoteroTopics();
+
+// ---- Connected Agents & Workers ----
+const DRIVER_PRESETS = {
+  xai: { kind: "http_xai", namePlaceholder: "xAI Grok", baseURL: "https://api.x.ai/v1", modelPlaceholder: "grok-3-mini", keyPlaceholder: "xai-…" },
+  anthropic: { kind: "http_anthropic", namePlaceholder: "Anthropic", baseURL: "https://api.anthropic.com", modelPlaceholder: "claude-haiku-4-5", keyPlaceholder: "sk-ant-…" },
+  openai: { kind: "http_openai", namePlaceholder: "OpenAI-compatible", baseURL: "https://api.openai.com/v1", modelPlaceholder: "gpt-5-mini", keyPlaceholder: "sk-…" },
+  ollama: { kind: "http_ollama", namePlaceholder: "Local Ollama", baseURL: "http://localhost:11434/v1", modelPlaceholder: "qwen3:4b-instruct", keyPlaceholder: "(optional)" },
+};
+
+let harnessDrivers = [];
+const connectKitCache = new Map();
+let activeConnectClient = "acp";
+
+function driverStatusClass(d) {
+  const st = String(d.status || "").toLowerCase();
+  if (st === "error" || st === "failed") return "is-error";
+  const kind = String(d.kind || "");
+  if (kind.startsWith("worker_") || kind === "external_mcp") {
+    return d.online ? "is-online" : "is-offline";
+  }
+  if (st === "online") return "is-online";
+  if (st === "offline") return "is-offline";
+  return "is-configured";
+}
+
+function driverStatusLabel(d) {
+  const cls = driverStatusClass(d);
+  if (cls === "is-online") return "online";
+  if (cls === "is-offline") return "offline";
+  if (cls === "is-error") return "error";
+  return "configured";
+}
+
+function canManageDriverRow(d) {
+  if (!d || d.synthetic || d.id === "server-default") return false;
+  if (!currentUser) return !d.shared;
+  if (d.owner_id && d.owner_id === currentUser.id) return true;
+  return Boolean(currentUser.admin && d.shared);
+}
+
+function copyTextWithFeedback(text, btn) {
+  if (!navigator.clipboard) {
+    btn.textContent = "Select and copy";
+    return;
+  }
+  navigator.clipboard.writeText(text).then(() => {
+    btn.textContent = "Copied";
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  }).catch(() => {
+    btn.textContent = "Select and copy";
+  });
+}
+
+function renderDrivers() {
+  const listEl = $("driversList");
+  if (!harnessDrivers.length) {
+    listEl.replaceChildren(el("p", { class: "note" }, "No agent drivers registered yet. Add a direct HTTP driver or pair a local worker below."));
+    return;
+  }
+
+  listEl.replaceChildren(...harnessDrivers.map((d) => {
+    const isSynthetic = Boolean(d.synthetic || d.id === "server-default");
+    const canManage = canManageDriverRow(d);
+    const isHTTP = String(d.kind || "").startsWith("http_");
+    const dot = el("span", {
+      class: "v2-status-dot " + driverStatusClass(d),
+      title: driverStatusLabel(d),
+      "aria-label": driverStatusLabel(d),
+    });
+    const rowNote = el("p", { class: "v2-driver-note", hidden: true, "aria-live": "polite" });
+
+    const metaParts = [
+      el("span", { class: "v2-pill" }, d.kind || "driver"),
+      d.model ? el("span", { class: "v2-pill" }, d.model) : null,
+      d.base_url ? el("span", {}, host(d.base_url)) : null,
+      d.last_seen_at ? el("span", {}, "seen " + agoShort(d.last_seen_at)) : null,
+    ].filter(Boolean);
+
+    const actions = [];
+
+    if (!d.is_default && !isSynthetic && canManage) {
+      const defBtn = el("button", { type: "button", class: "action small" }, "Set default");
+      defBtn.addEventListener("click", async () => {
+        defBtn.disabled = true;
+        rowNote.hidden = true;
+        try {
+          await send("POST", `/api/harness/drivers/${encodeURIComponent(d.id)}/default`);
+          await loadDrivers();
+        } catch (err) {
+          rowNote.className = "v2-driver-note is-error";
+          rowNote.textContent = err.message || "Failed to set default driver.";
+          rowNote.hidden = false;
+          defBtn.disabled = false;
+        }
+      });
+      actions.push(defBtn);
+    }
+
+    if (isHTTP && !isSynthetic && canManage) {
+      const testBtn = el("button", { type: "button", class: "action small" }, "Test");
+      testBtn.addEventListener("click", async () => {
+        testBtn.disabled = true;
+        rowNote.className = "v2-driver-note";
+        rowNote.textContent = "Testing driver…";
+        rowNote.hidden = false;
+        try {
+          const res = await send("POST", `/api/harness/drivers/${encodeURIComponent(d.id)}/test`);
+          dot.className = "v2-status-dot is-online";
+          const secs = typeof res.seconds === "number" ? ` in ${res.seconds.toFixed(1)} s` : "";
+          const reply = res.reply ? ` "${res.reply}"` : (res.message ? ` ${res.message}` : "");
+          rowNote.className = "v2-driver-note is-ok";
+          rowNote.textContent = `Connected:${reply}${secs}.`;
+        } catch (err) {
+          dot.className = "v2-status-dot is-error";
+          rowNote.className = "v2-driver-note is-error";
+          rowNote.textContent = err.message || "Driver test failed.";
+        } finally {
+          testBtn.disabled = false;
+        }
+      });
+      actions.push(testBtn);
+    }
+
+    if (canManage) {
+      const delBtn = el("button", { type: "button", class: "action small danger" }, "Remove");
+      delBtn.addEventListener("click", async () => {
+        if (!(await confirmInline(delBtn, `Remove driver "${d.name}"?`, "remove"))) return;
+        try {
+          await send("DELETE", `/api/harness/drivers/${encodeURIComponent(d.id)}`);
+          await loadDrivers();
+        } catch (err) {
+          rowNote.className = "v2-driver-note is-error";
+          rowNote.textContent = err.message || "Failed to remove driver.";
+          rowNote.hidden = false;
+        }
+      });
+      actions.push(delBtn);
+    }
+
+    return el("div", { class: "v2-driver-row" },
+      el("div", { class: "v2-driver-main" },
+        el("div", { class: "v2-driver-title-line" },
+          dot,
+          el("span", { class: "v2-driver-name" }, d.name || d.id),
+          d.is_default ? el("span", { class: "v2-pill solid" }, "default") : null,
+          d.shared ? el("span", { class: "v2-pill" }, "shared") : null),
+        el("div", { class: "v2-driver-meta" }, ...metaParts)),
+      actions.length ? el("div", { class: "v2-driver-actions" }, ...actions) : null,
+      rowNote);
+  }));
+}
+
+async function loadDrivers() {
+  try {
+    const res = await call("/api/harness/drivers");
+    if (res.status === 404 || res.status === 503) {
+      $("driversCard").hidden = true;
+      return;
+    }
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((body && body.error) || res.statusText);
+    harnessDrivers = Array.isArray(body.drivers) ? body.drivers : [];
+    $("driversCard").hidden = false;
+    $("driversNote").textContent = "";
+    renderDrivers();
+  } catch (err) {
+    $("driversCard").hidden = false;
+    $("driversNote").replaceChildren(el("span", { class: "error" }, err.message || "Unable to load agent drivers."));
+  }
+}
+
+function applyDriverPreset(key) {
+  const p = DRIVER_PRESETS[key] || DRIVER_PRESETS.xai;
+  document.querySelectorAll("#driverPresets .v2-preset-pill").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.preset === key));
+  });
+  $("drvKind").value = p.kind;
+  $("drvName").placeholder = p.namePlaceholder;
+  $("drvBaseURL").value = p.baseURL;
+  $("drvBaseURL").placeholder = p.baseURL;
+  $("drvModel").placeholder = p.modelPlaceholder;
+  $("drvApiKey").placeholder = p.keyPlaceholder;
+}
+
+$("driverPresets").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-preset]");
+  if (btn) applyDriverPreset(btn.dataset.preset);
+});
+
+$("addDriverForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const payload = {
+    name: $("drvName").value.trim(),
+    kind: $("drvKind").value || "http_openai",
+    base_url: $("drvBaseURL").value.trim(),
+    model: $("drvModel").value.trim(),
+  };
+  const key = $("drvApiKey").value.trim();
+  if (key) payload.api_key = key;
+  if (currentUser && currentUser.admin && $("drvShared").checked) {
+    payload.shared = true;
+  }
+
+  $("drvSubmit").disabled = true;
+  $("drvFormNote").textContent = "Saving driver…";
+  try {
+    const created = await send("POST", "/api/harness/drivers", payload);
+    $("drvName").value = "";
+    $("drvModel").value = "";
+    $("drvApiKey").value = "";
+    $("drvShared").checked = false;
+    $("drvFormNote").textContent = `Added driver "${created.name}".`;
+    await loadDrivers();
+  } catch (err) {
+    $("drvFormNote").replaceChildren(el("span", { class: "error" }, err.message || "Failed to add driver."));
+  } finally {
+    $("drvSubmit").disabled = false;
+  }
+});
+
+function renderCodeBlock(text) {
+  const copyBtn = el("button", { type: "button", class: "action small" }, "Copy");
+  copyBtn.addEventListener("click", () => copyTextWithFeedback(text, copyBtn));
+  return el("div", { class: "v2-code-block" }, el("pre", {}, text), copyBtn);
+}
+
+function renderConnectKit(kit) {
+  const nodes = [];
+  if (kit.summary) nodes.push(el("p", { class: "v2-connect-summary" }, kit.summary));
+
+  if (kit.mcp_endpoint) {
+    nodes.push(el("div", {},
+      el("p", { class: "v2-connect-label" }, "MCP Harness Endpoint"),
+      renderCodeBlock(kit.mcp_endpoint)));
+  }
+
+  if (kit.mcp_config_json) {
+    nodes.push(el("div", {},
+      el("p", { class: "v2-connect-label" }, "MCP Configuration JSON"),
+      renderCodeBlock(kit.mcp_config_json)));
+  }
+
+  if (kit.worker_command) {
+    nodes.push(el("div", {},
+      el("p", { class: "v2-connect-label" }, "Worker Pairing Command"),
+      renderCodeBlock(kit.worker_command)));
+  }
+
+  if (Array.isArray(kit.steps) && kit.steps.length) {
+    nodes.push(el("div", {},
+      el("p", { class: "v2-connect-label" }, "Steps"),
+      el("ol", { class: "v2-connect-steps" }, ...kit.steps.map((s) => el("li", {}, s)))));
+  }
+
+  nodes.push(el("div", { class: "v2-connect-foot" },
+    el("a", {
+      class: "action small primary",
+      href: kit.skill_url || "/api/harness/skill.md",
+      download: "SKILL.md",
+    }, "↓ Download SKILL.md")));
+
+  $("connectKitBody").replaceChildren(...nodes);
+}
+
+async function loadConnectKit(client) {
+  activeConnectClient = client || "acp";
+  document.querySelectorAll("#connectTabs .v2-connect-tab").forEach((b) => {
+    b.setAttribute("aria-selected", String(b.dataset.client === activeConnectClient));
+  });
+
+  if (connectKitCache.has(activeConnectClient)) {
+    renderConnectKit(connectKitCache.get(activeConnectClient));
+    return;
+  }
+
+  $("connectKitBody").replaceChildren(el("p", { class: "note" }, "Loading connect kit…"));
+  try {
+    const kit = await api(`/api/harness/connect/${encodeURIComponent(activeConnectClient)}`);
+    connectKitCache.set(activeConnectClient, kit);
+    renderConnectKit(kit);
+  } catch (err) {
+    $("connectKitBody").replaceChildren(el("p", { class: "note" }, el("span", { class: "error" }, err.message || "Connect kit unavailable.")));
+  }
+}
+
+$("connectTabs").addEventListener("click", (e) => {
+  const tab = e.target.closest("[data-client]");
+  if (tab) loadConnectKit(tab.dataset.client);
+});
+
+$("connectKitDetails").addEventListener("toggle", () => {
+  if ($("connectKitDetails").open) loadConnectKit(activeConnectClient);
+});
+
+async function loadWorkerJobs() {
+  const hostEl = $("workerJobsList");
+  hostEl.replaceChildren(el("p", { class: "note" }, "Loading recent jobs…"));
+  try {
+    const res = await call("/api/harness/jobs?limit=15");
+    if (res.status === 404 || res.status === 503) {
+      hostEl.replaceChildren(el("p", { class: "note" }, "Worker job queue is not active on this server."));
+      return;
+    }
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((body && body.error) || res.statusText);
+    const jobs = Array.isArray(body.jobs) ? body.jobs : [];
+    if (!jobs.length) {
+      hostEl.replaceChildren(el("p", { class: "note" }, "No worker jobs recorded yet."));
+      return;
+    }
+    const driverNameByID = new Map(harnessDrivers.map((d) => [d.id, d.name]));
+    hostEl.replaceChildren(...jobs.map((j) => {
+      const st = String(j.status || "queued").toLowerCase();
+      const pillCls = st === "completed" ? "v2-pill ok"
+        : (st === "failed" || st === "cancelled") ? "v2-pill red"
+        : (st === "running" || st === "claimed") ? "v2-pill solid"
+        : "v2-pill";
+      const drvLabel = driverNameByID.get(j.driver_id) || (j.driver_id ? j.driver_id.slice(0, 8) : "worker");
+      const stageLabel = j.progress_stage || j.kind || "job";
+      return el("div", { class: "v2-job-row" },
+        el("div", { class: "v2-job-main" },
+          el("span", { class: pillCls }, st),
+          el("strong", {}, drvLabel),
+          el("span", { class: "v2-muted" }, stageLabel)),
+        el("div", { class: "v2-job-meta" },
+          j.created_at ? el("span", { title: j.created_at }, agoShort(j.created_at)) : null),
+        j.error ? el("div", { class: "v2-job-err" }, j.error) : null);
+    }));
+  } catch (err) {
+    hostEl.replaceChildren(el("p", { class: "note" }, el("span", { class: "error" }, err.message || "Unable to load worker jobs.")));
+  }
+}
+
+$("workerJobsDetails").addEventListener("toggle", () => {
+  if ($("workerJobsDetails").open) loadWorkerJobs();
+});
+
+$("driversRefresh").addEventListener("click", async () => {
+  $("driversRefresh").disabled = true;
+  await loadDrivers();
+  if ($("workerJobsDetails").open) await loadWorkerJobs();
+  $("driversRefresh").disabled = false;
+});
+
+applyDriverPreset("xai");
+loadDrivers();
 </script>
 </body>
 </html>

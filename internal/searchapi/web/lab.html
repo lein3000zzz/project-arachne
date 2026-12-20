@@ -263,6 +263,13 @@
       </div>
 
       <div class="v2-assistant-body">
+        <div class="v2-assistant-driver-row">
+          <label class="v2-field-label" for="agentDriverSelect">Driver</label>
+          <select id="agentDriverSelect" class="v2-driver-select" aria-label="Agent driver">
+            <option value="">Default driver</option>
+          </select>
+        </div>
+
         <!-- State-Aware Prompt Suggestions -->
         <div class="v2-field">
           <span class="v2-field-label">Suggested Next Steps</span>
@@ -487,6 +494,48 @@
 
   let activeAuditTab = "health";
   let usagePaused = false;
+  const DRIVER_STORAGE_KEY = "arachne.driver_id";
+  let selectedDriverID = "";
+  try { selectedDriverID = localStorage.getItem(DRIVER_STORAGE_KEY) || ""; } catch (_) {}
+
+  function formatDriverOptionLabel(d) {
+    const kind = String(d.kind || "");
+    const isWorker = kind.startsWith("worker_") || kind === "external_mcp";
+    const name = d.name || d.id;
+    return isWorker ? ((d.online ? "● " : "○ ") + name) : name;
+  }
+
+  async function loadAgentDrivers() {
+    const sel = $("agentDriverSelect");
+    if (!sel) return;
+    let list = [];
+    try {
+      const res = await call("/api/harness/drivers");
+      if (res.ok) {
+        const body = await res.json().catch(() => ({}));
+        list = Array.isArray(body.drivers) ? body.drivers : [];
+      }
+    } catch (_) {}
+    const opts = [el("option", { value: "" }, "Default driver")];
+    for (const d of list) {
+      opts.push(el("option", { value: d.id }, formatDriverOptionLabel(d)));
+    }
+    sel.replaceChildren(...opts);
+    if (selectedDriverID && list.some((d) => d.id === selectedDriverID)) {
+      sel.value = selectedDriverID;
+    } else {
+      sel.value = "";
+      selectedDriverID = "";
+    }
+  }
+
+  $("agentDriverSelect").addEventListener("change", () => {
+    selectedDriverID = $("agentDriverSelect").value || "";
+    try {
+      if (selectedDriverID) localStorage.setItem(DRIVER_STORAGE_KEY, selectedDriverID);
+      else localStorage.removeItem(DRIVER_STORAGE_KEY);
+    } catch (_) {}
+  });
 
   function bmBtn(item, opts) {
     return window.ArachneBookmarks ? window.ArachneBookmarks.makeButton(item, opts) : null;
@@ -1207,7 +1256,10 @@
     btn.disabled = true;
     $("topicGlobalStatus").textContent = useLLM ? "Polishing Living Encyclopedia with AI…" : "Rebuilding encyclopedia (0 LLM calls)…";
     try {
-      entryData = await send("POST", `${topicBase}/entry/refresh`, { use_llm: useLLM });
+      const payload = { use_llm: useLLM };
+      const driverID = ($("agentDriverSelect") && $("agentDriverSelect").value) || selectedDriverID || "";
+      if (driverID) payload.driver_id = driverID;
+      entryData = await send("POST", `${topicBase}/entry/refresh`, payload);
       renderEntry();
       updateHeaderStats();
       $("topicGlobalStatus").textContent = `Encyclopedia updated (v${entryData.version || 1})`;
@@ -2537,11 +2589,14 @@
     $("missionStatus").className = "v2-inline-status";
     $("missionStatus").textContent = "Dispatching…";
     try {
-      await send("POST", `${topicBase}/agent`, {
+      const body = {
         action: $("missionAction").value || "auto",
         instruction: $("missionInstruction").value.trim(),
         use_llm: $("missionUseLLM").checked,
-      });
+      };
+      const driverID = ($("agentDriverSelect") && $("agentDriverSelect").value) || selectedDriverID || "";
+      if (driverID) body.driver_id = driverID;
+      await send("POST", `${topicBase}/agent`, body);
       $("missionInstruction").value = "";
       $("missionStatus").textContent = "Mission started";
       await loadMissions();
@@ -3100,6 +3155,7 @@
       }).catch(() => {}),
       api("/api/intents").then((r) => { if (r && r.intents && r.intents.length) intentsCatalog = r.intents; }).catch(() => {}),
       loadUsage(),
+      loadAgentDrivers(),
     ]);
 
     syncLivePolling();

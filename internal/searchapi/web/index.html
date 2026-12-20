@@ -114,6 +114,9 @@
         <form id="omniboxForm" class="v2-omnibox" role="search">
           <div class="v2-omnibox-row">
             <input id="brainQuery" class="v2-omnibox-input" type="search" placeholder="Ask a question, paste a URL / DOI / arXiv / BibTeX, or drop a file…" autocomplete="off" autofocus required aria-label="Ask a question or capture a source">
+            <select id="driverSelect" class="v2-driver-select" aria-label="Agent driver" title="Agent driver">
+              <option value="">Default driver</option>
+            </select>
             <button type="button" class="v2-search-toggle" id="searchOnlyBtn" title="Raw chunk search only" aria-pressed="false" aria-label="Raw chunk search only">⌕</button>
             <button type="submit" class="v2-btn primary" id="brainGo">Ask</button>
           </div>
@@ -284,9 +287,12 @@
   };
 
   const RAIL_STORAGE_KEY = "arachne.threadsRailCollapsed";
+  const DRIVER_STORAGE_KEY = "arachne.driver_id";
 
   let topics = [];
   let userTags = [];
+  let availableDrivers = [];
+  let selectedDriverID = "";
   let intents = FALLBACK_INTENTS.slice();
   let briefings = [];
   let threadsList = [];
@@ -322,7 +328,58 @@
 
   try {
     threadsCollapsed = localStorage.getItem(RAIL_STORAGE_KEY) === "1";
+    selectedDriverID = localStorage.getItem(DRIVER_STORAGE_KEY) || "";
   } catch (_) {}
+
+  function formatDriverOptionLabel(d) {
+    const kind = String(d.kind || "");
+    const isWorker = kind.startsWith("worker_") || kind === "external_mcp";
+    const name = d.name || d.id;
+    if (isWorker) {
+      return (d.online ? "● " : "○ ") + name;
+    }
+    return name;
+  }
+
+  function populateDriverSelect(sel, preferredID) {
+    if (!sel) return;
+    const opts = [el("option", { value: "" }, "Default driver")];
+    for (const d of availableDrivers) {
+      opts.push(el("option", { value: d.id }, formatDriverOptionLabel(d)));
+    }
+    sel.replaceChildren(...opts);
+    const wanted = typeof preferredID === "string" ? preferredID : "";
+    if (wanted && availableDrivers.some((d) => d.id === wanted)) {
+      sel.value = wanted;
+    } else {
+      sel.value = "";
+    }
+  }
+
+  async function loadDrivers() {
+    try {
+      const res = await call("/api/harness/drivers");
+      if (res.status === 404 || res.status === 503 || !res.ok) {
+        availableDrivers = [];
+        populateDriverSelect($("driverSelect"), "");
+        return;
+      }
+      const body = await res.json().catch(() => ({}));
+      availableDrivers = Array.isArray(body.drivers) ? body.drivers : [];
+    } catch (_) {
+      availableDrivers = [];
+    }
+    populateDriverSelect($("driverSelect"), selectedDriverID);
+    selectedDriverID = $("driverSelect").value || "";
+  }
+
+  $("driverSelect").addEventListener("change", () => {
+    selectedDriverID = $("driverSelect").value || "";
+    try {
+      if (selectedDriverID) localStorage.setItem(DRIVER_STORAGE_KEY, selectedDriverID);
+      else localStorage.removeItem(DRIVER_STORAGE_KEY);
+    } catch (_) {}
+  });
 
   function isMobileViewport() {
     return window.matchMedia("(max-width: 960px)").matches;
@@ -918,7 +975,7 @@
     const wrap = el("div", { class: "v2-prose" });
     const raw = String(md || "").trim();
     if (!raw) return wrap;
-    const sourceByN = new Map((sources || []).map((s) => [s.n, s]));
+    const sourceByN = new Map((sources || []).map((s, i) => [s.n || (i + 1), s]));
     const blocks = raw.split(/\n{2,}/);
     for (const block of blocks) {
       const lines = block.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
@@ -1263,7 +1320,73 @@
     }));
   }
 
-  function renderTurnActionRow(turn, compareMount) {
+  function renderEpistemicStamp(turn) {
+    if (!turn || turn.kind === "search") return null;
+    const st = turn.epistemic_stamp || null;
+    const driverName = (st && st.driver_name) || turn.driver_name || "";
+    const model = (st && st.model) || turn.model || "";
+    if (!st && !driverName) return null;
+
+    const chips = [];
+    if (driverName) {
+      chips.push(el("span", { class: "v2-epistemic-chip is-driver" }, driverName));
+    }
+    if (model) {
+      chips.push(el("span", { class: "v2-epistemic-chip" }, model));
+    }
+    if (st && typeof st.cited_sources === "number" && st.cited_sources > 0) {
+      chips.push(el("span", { class: "v2-epistemic-chip" }, `${st.cited_sources} cited`));
+    }
+    if (st && typeof st.grounded_rate === "number" && (st.cited_sources > 0 || st.grounded_rate > 0)) {
+      const pct = Math.round(st.grounded_rate * 100);
+      const cls = pct >= 80 ? "v2-epistemic-chip is-ok" : pct < 50 ? "v2-epistemic-chip is-red" : "v2-epistemic-chip";
+      chips.push(el("span", { class: cls }, `${pct}% grounded`));
+    }
+    if (st && typeof st.conflicts_flagged === "number" && st.conflicts_flagged > 0) {
+      chips.push(el("span", { class: "v2-epistemic-chip is-red" },
+        `${st.conflicts_flagged} ${st.conflicts_flagged === 1 ? "conflict" : "conflicts"}`));
+    }
+    if (!chips.length) return null;
+    return el("div", { class: "v2-epistemic-stamp", "aria-label": "Epistemic stamp" }, ...chips);
+  }
+
+  function renderSecondOpinionCard(op, turnSources) {
+    if (!op) return null;
+    const who = op.driver_name || op.driver_id || "Alternative driver";
+    const pct = typeof op.grounded_rate === "number" ? `${Math.round(op.grounded_rate * 100)}% grounded` : null;
+    const cited = typeof op.cited_sources === "number" ? `${op.cited_sources} cited` : null;
+    const lat = typeof op.duration_ms === "number" && op.duration_ms > 0 ? `${op.duration_ms.toLocaleString()} ms` : null;
+    const pctCls = typeof op.grounded_rate === "number"
+      ? (op.grounded_rate >= 0.8 ? "v2-epistemic-chip is-ok" : op.grounded_rate < 0.5 && op.cited_sources > 0 ? "v2-epistemic-chip is-red" : "v2-epistemic-chip")
+      : "v2-epistemic-chip";
+
+    return el("article", { class: "v2-second-opinion" },
+      el("div", { class: "v2-second-opinion-head" },
+        el("div", { class: "v2-second-opinion-title" },
+          el("span", { class: "v2-pill solid" }, "Second opinion"),
+          el("strong", {}, who),
+          op.model ? el("span", { class: "v2-pill" }, op.model) : null),
+        el("div", { class: "v2-second-opinion-meta" },
+          cited ? el("span", { class: "v2-epistemic-chip" }, cited) : null,
+          pct ? el("span", { class: pctCls }, pct) : null,
+          lat ? el("span", {}, lat) : null)),
+      renderMarkdown(op.answer_text || "", turnSources));
+  }
+
+  function renderSecondOpinionsList(mount, turn) {
+    const list = (turn.epistemic_stamp && Array.isArray(turn.epistemic_stamp.second_opinions))
+      ? turn.epistemic_stamp.second_opinions
+      : [];
+    if (!list.length) {
+      mount.hidden = true;
+      mount.replaceChildren();
+      return;
+    }
+    mount.hidden = false;
+    mount.replaceChildren(...list.map((op) => renderSecondOpinionCard(op, turn.sources)).filter(Boolean));
+  }
+
+  function renderTurnActionRow(turn, compareMount, secondOpinionPickerMount, secondOpinionsMount) {
     const queryText = (turn.resolved_query || turn.question || "").trim();
     const actionStatus = el("span", { class: "v2-inline-status", "aria-live": "polite" });
 
@@ -1332,6 +1455,69 @@
       },
     }, isExpanded ? "⇄ Hide compare" : "⇄ Compare vs raw RAG");
 
+    const canSecondOpinion = turn.kind !== "counter" && Array.isArray(turn.sources) && turn.sources.length > 0;
+    let secondOpinionBtn = null;
+    if (canSecondOpinion && secondOpinionPickerMount && secondOpinionsMount) {
+      secondOpinionBtn = el("button", {
+        type: "button",
+        class: "v2-turn-act-btn",
+        "aria-expanded": "false",
+        onclick: () => {
+          const opening = secondOpinionPickerMount.hidden;
+          secondOpinionPickerMount.hidden = !opening;
+          secondOpinionBtn.setAttribute("aria-expanded", String(opening));
+          if (opening && !secondOpinionPickerMount.childNodes.length) {
+            const pickSelect = el("select", { class: "v2-driver-select", "aria-label": "Second opinion driver" });
+            const altDriver = availableDrivers.find((d) => d.id && d.id !== turn.driver_id);
+            populateDriverSelect(pickSelect, altDriver ? altDriver.id : selectedDriverID);
+            const runStatus = el("span", { class: "v2-inline-status", "aria-live": "polite" });
+            const runBtn = el("button", {
+              type: "button",
+              class: "v2-btn primary xs",
+              onclick: async () => {
+                if (!activeThread) return;
+                runBtn.disabled = true;
+                pickSelect.disabled = true;
+                runBtn.textContent = "Running…";
+                runStatus.className = "v2-inline-status";
+                runStatus.textContent = "Evaluating frozen evidence pack…";
+                try {
+                  const body = {};
+                  if (pickSelect.value) body.driver_id = pickSelect.value;
+                  const res = await send("POST", `/api/threads/${activeThread.id}/turns/${turn.id}/second-opinion`, body);
+                  const opinion = res && res.second_opinion;
+                  if (opinion) {
+                    if (!turn.epistemic_stamp) turn.epistemic_stamp = {};
+                    if (!Array.isArray(turn.epistemic_stamp.second_opinions)) {
+                      turn.epistemic_stamp.second_opinions = [];
+                    }
+                    turn.epistemic_stamp.second_opinions.push(opinion);
+                    renderSecondOpinionsList(secondOpinionsMount, turn);
+                  }
+                  secondOpinionPickerMount.hidden = true;
+                  secondOpinionBtn.setAttribute("aria-expanded", "false");
+                  runStatus.textContent = "";
+                  loadUsage();
+                } catch (err) {
+                  runStatus.className = "v2-inline-status error";
+                  runStatus.textContent = err.message || "Second opinion failed.";
+                } finally {
+                  runBtn.disabled = false;
+                  pickSelect.disabled = false;
+                  runBtn.textContent = "Run";
+                }
+              },
+            }, "Run");
+            secondOpinionPickerMount.replaceChildren(
+              el("span", { class: "v2-field-label" }, "Driver"),
+              pickSelect,
+              runBtn,
+              runStatus);
+          }
+        },
+      }, "◇ Second opinion");
+    }
+
     const branchBtn = el("button", {
       type: "button",
       class: "v2-turn-act-btn",
@@ -1344,7 +1530,7 @@
       },
     }, "↳ Branch to Topic");
 
-    return el("div", { class: "v2-turn-actions" }, challengeBtn, compareBtn, branchBtn, actionStatus);
+    return el("div", { class: "v2-turn-actions" }, challengeBtn, compareBtn, secondOpinionBtn, branchBtn, actionStatus);
   }
 
   function renderTurn(turn) {
@@ -1415,15 +1601,26 @@
       compareMount.replaceChildren(renderComparePanel(turn.compare));
     }
 
+    const secondOpinionPickerMount = el("div", { class: "v2-second-opinion-picker", hidden: true });
+    const secondOpinionsMount = el("div", { class: "v2-second-opinion-list", hidden: true });
+    if (!isSearch) {
+      renderSecondOpinionsList(secondOpinionsMount, turn);
+    }
+
+    const stampNode = renderEpistemicStamp(turn);
+
     return el("article", { class: "v2-turn", "data-turn-id": turn.id || "" },
       el("div", { class: "v2-turn-head" },
         el("div", { class: "v2-turn-q-row" },
           el("span", { class: "v2-turn-seq" }, seqLabel),
           el("h2", { class: "v2-turn-q" }, turn.question || "(no question)")),
         resolvedDiffers ? el("p", { class: "v2-turn-resolved" }, `↳ resolved: ${turn.resolved_query}`) : null,
-        metaItems.length ? el("div", { class: "v2-turn-meta" }, ...metaItems) : null),
+        metaItems.length ? el("div", { class: "v2-turn-meta" }, ...metaItems) : null,
+        stampNode),
       ...bodyNodes.filter(Boolean),
-      !isSearch ? renderTurnActionRow(turn, compareMount) : null,
+      !isSearch ? renderTurnActionRow(turn, compareMount, secondOpinionPickerMount, secondOpinionsMount) : null,
+      !isSearch ? secondOpinionPickerMount : null,
+      !isSearch ? secondOpinionsMount : null,
       !isSearch ? compareMount : null);
   }
 
@@ -1696,6 +1893,8 @@
 
   async function askInThread(threadID, question, isSearchOnly) {
     const payload = { question, search_only: isSearchOnly };
+    const driverID = ($("driverSelect") && $("driverSelect").value) || selectedDriverID || "";
+    if (driverID) payload.driver_id = driverID;
     const res = await call(`/api/threads/${threadID}/turns/stream`, {
       method: "POST",
       headers: {
@@ -2488,7 +2687,7 @@
 
   syncWorkspaceLayout();
 
-  Promise.all([loadThreads(), loadTopics(), loadTags(), loadBriefings(), loadIntents(), loadUsage()]).then(() => {
+  Promise.all([loadThreads(), loadTopics(), loadTags(), loadBriefings(), loadIntents(), loadUsage(), loadDrivers()]).then(() => {
     const initialThreadID = new URLSearchParams(location.search).get("thread") || "";
     if (initialThreadID && isID(initialThreadID)) {
       openThread(initialThreadID, { skipPush: true });
