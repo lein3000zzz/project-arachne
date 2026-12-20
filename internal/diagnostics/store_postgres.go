@@ -142,6 +142,11 @@ func (s *PostgresStore) loadPages(ctx context.Context, labID string) ([]PageReco
 			JOIN source_pages sp ON sp.source_id = s.id
 			WHERE s.lab_id = $1
 		)
+		OR p.url IN (
+			SELECT tp.page_url
+			FROM topic_pages tp
+			WHERE tp.lab_id = $1
+		)
 		ORDER BY p.url`, labID)
 	if err != nil {
 		return nil, err
@@ -252,6 +257,70 @@ func (s *PostgresStore) loadArtifacts(ctx context.Context, labID string) ([]Arti
 		}
 		return av, nil
 	})
+}
+
+// FindOwnerLabs locates labs owned by ownerID containing the target fact or URL
+// via either crawled lab sources (sources JOIN source_pages) or topic_pages.
+func (s *PostgresStore) FindOwnerLabs(ctx context.Context, ownerID string, q ProvenanceQuery) ([]string, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	factID := strings.TrimSpace(q.FactID)
+	pageURL := strings.TrimSpace(q.URL)
+
+	if ownerID == "" {
+		return nil, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if factID == "" && pageURL == "" {
+		return nil, fmt.Errorf("%w: fact_id or url is required", ErrInvalid)
+	}
+
+	targetURL := pageURL
+	if factID != "" {
+		var factURL string
+		err := s.pool.QueryRow(ctx, `SELECT url FROM facts WHERE id = $1`, factID).Scan(&factURL)
+		if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		targetURL = factURL
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		WITH matched AS (
+			SELECT DISTINCT l.id, l.updated_at
+			FROM labs l
+			JOIN sources s ON s.lab_id = l.id
+			JOIN source_pages sp ON sp.source_id = s.id
+			JOIN pages p ON p.id = sp.page_id
+			WHERE l.owner_id = $1 AND p.url = $2
+			UNION
+			SELECT DISTINCT l.id, l.updated_at
+			FROM labs l
+			JOIN topic_pages tp ON tp.lab_id = l.id
+			WHERE l.owner_id = $1 AND tp.page_url = $2
+		)
+		SELECT id::text
+		FROM matched
+		ORDER BY updated_at DESC, id DESC
+		LIMIT $3`, ownerID, targetURL, maxOwnerProvenanceLabs)
+	if isInvalidUUID(err) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var id string
+		err := row.Scan(&id)
+		return id, err
+	})
+}
+
+// OwnerProvenance resolves a claim's provenance across every lab owned by ownerID.
+func (s *PostgresStore) OwnerProvenance(ctx context.Context, ownerID string, q ProvenanceQuery) (ProvenanceChain, error) {
+	return ownerProvenanceWith(ctx, s, s, ownerID, q)
 }
 
 func isInvalidUUID(err error) bool {
