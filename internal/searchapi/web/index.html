@@ -1859,8 +1859,30 @@
     });
   }
 
+  let streamRenderScheduled = false;
+
+  function renderPendingStreamContent() {
+    if (!pendingTurn) return;
+    const bodyEl = $("pendingStreamBody");
+    const textEl = $("pendingStreamText");
+    const cursorEl = $("pendingStreamCursor");
+    if (!bodyEl || !textEl) return;
+    const raw = pendingTurn.streamText || "";
+    bodyEl.hidden = !raw;
+    if (raw) {
+      textEl.replaceChildren(renderMarkdown(raw, []));
+    } else {
+      textEl.replaceChildren();
+    }
+    if (cursorEl) {
+      cursorEl.hidden = !raw || pendingTurn.stage !== "answering";
+    }
+  }
+
   function renderPendingStreamTurn(seqNum) {
     const pt = pendingTurn;
+    const textHost = el("div", { id: "pendingStreamText" });
+    if (pt.streamText) textHost.append(renderMarkdown(pt.streamText, []));
     return el("article", { class: "v2-turn is-pending", id: "pendingStreamTurn" },
       el("div", { class: "v2-turn-head" },
         el("div", { class: "v2-turn-q-row" },
@@ -1871,11 +1893,11 @@
           el("span", { id: "pendingStreamDetail" }, pt.detail || (pt.searchOnly ? "Searching raw chunks…" : "Investigating & verifying…"))),
         !pt.searchOnly ? el("div", { class: "v2-stage-strip", id: "pendingStreamStages" }, ...renderStagePillsNodes(pt)) : null),
       el("div", { class: "v2-stream-body", id: "pendingStreamBody", hidden: !pt.streamText },
-        el("span", { id: "pendingStreamText" }, pt.streamText || ""),
-        el("span", { class: "v2-stream-cursor", "aria-hidden": "true" })));
+        textHost,
+        el("span", { class: "v2-stream-cursor", id: "pendingStreamCursor", "aria-hidden": "true", hidden: !pt.streamText || pt.stage !== "answering" })));
   }
 
-  function updatePendingStreamUI() {
+  function updatePendingStreamUI(immediate) {
     if (!pendingTurn) return;
     const det = $("pendingStreamDetail");
     if (det) det.textContent = pendingTurn.detail || (pendingTurn.searchOnly ? "Searching raw chunks…" : "Investigating & verifying…");
@@ -1883,11 +1905,17 @@
     if (stagesEl && !pendingTurn.searchOnly) {
       stagesEl.replaceChildren(...renderStagePillsNodes(pendingTurn));
     }
-    const bodyEl = $("pendingStreamBody");
-    const textEl = $("pendingStreamText");
-    if (bodyEl && textEl) {
-      bodyEl.hidden = !pendingTurn.streamText;
-      textEl.textContent = pendingTurn.streamText || "";
+    if (immediate) {
+      streamRenderScheduled = false;
+      renderPendingStreamContent();
+      return;
+    }
+    if (!streamRenderScheduled) {
+      streamRenderScheduled = true;
+      requestAnimationFrame(() => {
+        streamRenderScheduled = false;
+        renderPendingStreamContent();
+      });
     }
   }
 
@@ -1956,7 +1984,7 @@
           }
           pendingTurn.stage = ev.stage || "";
           pendingTurn.detail = ev.detail || ev.stage || "";
-          updatePendingStreamUI();
+          updatePendingStreamUI(true);
         }
       } else if (type === "token") {
         if (pendingTurn && ev.text) {
