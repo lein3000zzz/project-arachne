@@ -120,6 +120,12 @@
     </div>
   </section>
 
+  <!-- Theme Breadcrumbs & Sub-Themes (hidden when unnested) -->
+  <div class="v2-theme-crumbs" id="topicThemeCrumbs" hidden aria-label="Theme hierarchy"></div>
+
+  <!-- Dismissible Theme Overlap Banner (hidden when no overlaps) -->
+  <section class="v2-overlap-banner" id="topicOverlapBanner" hidden aria-label="Theme overlap suggestions"></section>
+
   <!-- Row 2: Clean Underline Tabs -->
   <nav class="v2-lens-bar" role="tablist" aria-label="Topic views">
     <div class="v2-lenses">
@@ -166,6 +172,19 @@
           <section class="v2-entry-subblock" id="entryFrontierSection" hidden>
             <h2 class="v2-section-title">Newest &amp; Key Frontier</h2>
             <div id="entryFrontierList" class="v2-frontier-list"></div>
+          </section>
+
+          <!-- Distilled Concepts & Notes (GET /api/knowledge/concepts?topic_id={id}) -->
+          <section class="v2-entry-subblock" id="entryConceptsSection">
+            <div class="v2-inspector-head">
+              <h2 class="v2-section-title">Distilled Concepts &amp; Notes</h2>
+              <div class="v2-form-row">
+                <span class="v2-inline-status" id="entryConceptsStatus" aria-live="polite"></span>
+                <button type="button" class="v2-btn subtle xs" id="distillTopicConceptsBtn" title="Distill verified concepts from Fact Ledger (0 LLM calls)">Distill from facts (0 LLM)</button>
+                <a class="v2-link-btn" href="/atlas?mode=ideas">Ideas Graph →</a>
+              </div>
+            </div>
+            <div id="entryConceptsList" class="v2-overview-list"></div>
           </section>
 
           <!-- Related Topics ([[wikilinks]]) -->
@@ -472,6 +491,10 @@
   let evidenceGraph = null;
   let entryData = null;
   let backlinksData = [];
+  let themeHierarchy = null;
+  let topicOverlaps = [];
+  let overlapBannerDismissed = false;
+  let topicConcepts = [];
   let latestMissions = [];
 
   let currentIntent = { preset: "default", custom: "" };
@@ -756,6 +779,8 @@
           if (activeLens === "sources") renderSourcesLens();
         });
         loadBacklinks();
+        loadThemeHierarchyAndOverlaps();
+        loadTopicConcepts();
       }
     }
   }
@@ -1198,6 +1223,267 @@
       }));
     }
   }
+
+  // ---- Theme Hierarchy Crumbs, Overlap Banner & Distilled Concepts ----
+  async function loadThemeHierarchyAndOverlaps() {
+    await Promise.all([
+      call("/api/brain/hierarchy").then(async (res) => {
+        if (!res.ok) { themeHierarchy = null; return; }
+        themeHierarchy = await res.json().catch(() => null);
+      }).catch(() => { themeHierarchy = null; }),
+      call(`/api/brain/topics/${encodeURIComponent(topicID)}/overlaps`).then(async (res) => {
+        if (!res.ok) { topicOverlaps = []; return; }
+        const body = await res.json().catch(() => ({}));
+        topicOverlaps = Array.isArray(body.overlaps) ? body.overlaps : [];
+      }).catch(() => { topicOverlaps = []; }),
+    ]);
+    renderThemeCrumbs();
+    renderOverlapBanner();
+  }
+
+  function resolveTopicNameByID(id) {
+    const low = String(id || "").toLowerCase();
+    if (themeHierarchy && Array.isArray(themeHierarchy.topics)) {
+      const hit = themeHierarchy.topics.find((t) => String(t.id || "").toLowerCase() === low);
+      if (hit && hit.name) return hit.name;
+    }
+    const local = allTopics.find((t) => String(t.id || "").toLowerCase() === low);
+    return (local && local.name) || id;
+  }
+
+  function renderThemeCrumbs() {
+    const host = $("topicThemeCrumbs");
+    if (!themeHierarchy) {
+      host.hidden = true;
+      host.replaceChildren();
+      return;
+    }
+    const findKey = (obj) => {
+      if (!obj || typeof obj !== "object") return [];
+      for (const [k, v] of Object.entries(obj)) {
+        if (k.toLowerCase() === topicID && Array.isArray(v)) return v;
+      }
+      return [];
+    };
+    const parentIDs = findKey(themeHierarchy.parents_by_child);
+    const childIDs = findKey(themeHierarchy.children_by_parent);
+
+    if (!parentIDs.length && !childIDs.length) {
+      host.hidden = true;
+      host.replaceChildren();
+      return;
+    }
+
+    const parts = [];
+    if (parentIDs.length) {
+      parts.push(el("div", { class: "v2-theme-crumb-group" },
+        el("span", { class: "v2-field-label" }, parentIDs.length === 1 ? "Parent:" : "Parents:"),
+        ...parentIDs.map((pid) => el("span", { class: "v2-inline-tag" },
+          el("a", { class: "v2-theme-crumb-link", href: "/topics/" + encodeURIComponent(pid) }, resolveTopicNameByID(pid)),
+          el("button", {
+            type: "button",
+            class: "v2-inline-tag-x",
+            title: "Unnest from parent theme",
+            "aria-label": "Unnest from " + resolveTopicNameByID(pid),
+            onclick: async () => {
+              try {
+                await send("DELETE", `/api/brain/themes/nest?parent_id=${encodeURIComponent(pid)}&child_id=${encodeURIComponent(topicID)}`);
+                await loadThemeHierarchyAndOverlaps();
+              } catch (err) {
+                $("topicGlobalStatus").textContent = err.message || "Unnest failed";
+              }
+            },
+          }, "×")))));
+    }
+    if (childIDs.length) {
+      parts.push(el("div", { class: "v2-theme-crumb-group" },
+        el("span", { class: "v2-field-label" }, "Sub-themes:"),
+        ...childIDs.map((cid) => el("a", {
+          class: "v2-pill",
+          href: "/topics/" + encodeURIComponent(cid),
+        }, resolveTopicNameByID(cid)))));
+    }
+
+    host.hidden = false;
+    host.replaceChildren(...parts);
+  }
+
+  function renderOverlapBanner() {
+    const banner = $("topicOverlapBanner");
+    if (overlapBannerDismissed || !topicOverlaps.length) {
+      banner.hidden = true;
+      banner.replaceChildren();
+      return;
+    }
+
+    const rows = topicOverlaps.slice(0, 3).map((o) => {
+      const rowStatus = el("span", { class: "v2-inline-status" }, "");
+      const metaParts = [
+        o.shared_sources > 0 ? `${o.shared_sources} shared ${o.shared_sources === 1 ? "source" : "sources"}` : null,
+        ...(Array.isArray(o.shared_tags) ? o.shared_tags.slice(0, 3).map((t) => "#" + t) : []),
+      ].filter(Boolean);
+
+      const nestUnderBtn = el("button", {
+        type: "button",
+        class: "v2-btn xs" + (o.action === "nest_under" ? " primary" : " subtle"),
+        onclick: async () => {
+          nestUnderBtn.disabled = true;
+          rowStatus.textContent = "Nesting…";
+          try {
+            await send("POST", "/api/brain/themes/nest", {
+              parent_id: o.other_topic_id,
+              child_id: topicID,
+              relation: "contains",
+            });
+            await loadThemeHierarchyAndOverlaps();
+          } catch (err) {
+            rowStatus.className = "v2-inline-status error";
+            rowStatus.textContent = err.message || "Nest failed";
+            nestUnderBtn.disabled = false;
+          }
+        },
+      }, `Nest under ${o.other_name}`);
+
+      const absorbBtn = el("button", {
+        type: "button",
+        class: "v2-btn xs" + (o.action === "absorb_child" ? " primary" : " subtle"),
+        onclick: async () => {
+          absorbBtn.disabled = true;
+          rowStatus.textContent = "Absorbing…";
+          try {
+            await send("POST", "/api/brain/themes/nest", {
+              parent_id: topicID,
+              child_id: o.other_topic_id,
+              relation: "contains",
+            });
+            await loadThemeHierarchyAndOverlaps();
+          } catch (err) {
+            rowStatus.className = "v2-inline-status error";
+            rowStatus.textContent = err.message || "Absorb failed";
+            absorbBtn.disabled = false;
+          }
+        },
+      }, "Absorb as sub-theme");
+
+      const mergeBtn = el("button", {
+        type: "button",
+        class: "v2-btn xs" + (o.action === "merge" ? " primary" : " subtle"),
+        onclick: async () => {
+          if (!(await confirmInline(mergeBtn, `Merge this topic into “${o.other_name}”?`, "merge"))) return;
+          mergeBtn.disabled = true;
+          rowStatus.textContent = "Merging…";
+          try {
+            await send("POST", "/api/brain/themes/merge", {
+              target_id: o.other_topic_id,
+              source_id: topicID,
+            });
+            location.assign("/topics/" + encodeURIComponent(o.other_topic_id));
+          } catch (err) {
+            rowStatus.className = "v2-inline-status error";
+            rowStatus.textContent = err.message || "Merge failed";
+            mergeBtn.disabled = false;
+          }
+        },
+      }, `Merge into ${o.other_name}`);
+
+      return el("div", { class: "v2-overlap-item" },
+        el("div", { class: "v2-overlap-info" },
+          el("a", { class: "v2-overlap-name", href: "/topics/" + encodeURIComponent(o.other_topic_id) }, o.other_name || o.other_topic_id),
+          metaParts.length ? el("span", { class: "v2-mono v2-muted" }, metaParts.join(" · ")) : null,
+          o.reason ? el("span", { class: "v2-overlap-reason" }, o.reason) : null),
+        el("div", { class: "v2-overlap-actions" }, nestUnderBtn, absorbBtn, mergeBtn, rowStatus));
+    });
+
+    banner.hidden = false;
+    banner.replaceChildren(
+      el("div", { class: "v2-overlap-head" },
+        el("span", { class: "v2-field-label" }, `Theme Overlap Detected (${topicOverlaps.length})`),
+        el("button", {
+          type: "button",
+          class: "v2-btn subtle xs",
+          "aria-label": "Dismiss overlap banner",
+          onclick: () => {
+            overlapBannerDismissed = true;
+            renderOverlapBanner();
+          },
+        }, "Dismiss ✕")),
+      el("div", { class: "v2-overlap-list" }, ...rows));
+  }
+
+  async function loadTopicConcepts() {
+    try {
+      const res = await call(`/api/knowledge/concepts?topic_id=${encodeURIComponent(topicID)}`);
+      if (!res.ok) { topicConcepts = []; }
+      else {
+        const body = await res.json().catch(() => ({}));
+        topicConcepts = Array.isArray(body.concepts) ? body.concepts : [];
+      }
+    } catch (_) {
+      topicConcepts = [];
+    }
+    renderTopicConcepts();
+  }
+
+  function renderTopicConcepts() {
+    const listEl = $("entryConceptsList");
+    if (!topicConcepts.length) {
+      listEl.replaceChildren(el("div", { class: "v2-card" },
+        el("p", { class: "v2-muted" }, "No concepts distilled for this topic yet. Synthesize verified concepts from the Fact Ledger with zero LLM calls."),
+        el("div", { class: "v2-form-row" },
+          el("button", {
+            type: "button",
+            class: "v2-btn primary sm",
+            onclick: (e) => distillTopicConcepts(e.currentTarget),
+          }, "Distill from facts (0 LLM)"))));
+      return;
+    }
+
+    listEl.replaceChildren(...topicConcepts.map((c) => {
+      const isPersonal = c.authorship === "user_note" || c.kind === "user_note";
+      const badgeCls = isPersonal ? "v2-auth-badge is-user-note" : "v2-auth-badge is-verified";
+      const badgeText = isPersonal ? "User note" : (c.authorship === "agent_verified" ? "Agent-verified" : "Verified");
+      const st = c.contested ? "contested" : (c.epistemic_status || "thin");
+      const stCls = st === "contested" ? "v2-pill red" : st === "consensus" ? "v2-pill ok" : st === "thin" ? "v2-pill warn" : "v2-pill";
+
+      return el("a", {
+        class: "v2-concept-card" + (c.contested ? " is-contested" : "") + (isPersonal ? " is-user-note" : ""),
+        href: `/atlas?mode=ideas&concept=${encodeURIComponent(c.id)}`,
+      },
+      el("div", { class: "v2-concept-card-head" },
+        el("strong", { class: "v2-concept-card-title" }, c.title || c.id),
+        el("span", { class: "v2-concept-card-badges" },
+          el("span", { class: badgeCls }, badgeText),
+          el("span", { class: stCls }, st.replaceAll("_", " ")))),
+      c.summary ? el("p", { class: "v2-concept-card-summary" }, c.summary) : null,
+      el("div", { class: "v2-concept-card-meta" },
+        el("span", {}, c.kind || "concept"),
+        c.independent_texts > 0 ? el("span", {}, `${c.independent_texts} independent`) : null,
+        Array.isArray(c.source_urls) && c.source_urls.length ? el("span", {}, `${c.source_urls.length} sources`) : null,
+        ...(Array.isArray(c.tags) ? c.tags.slice(0, 3).map((t) => el("span", { class: "v2-tree-tag" }, "#" + t)) : [])));
+    }));
+  }
+
+  async function distillTopicConcepts(btn) {
+    const statusEl = $("entryConceptsStatus");
+    if (btn) btn.disabled = true;
+    $("distillTopicConceptsBtn").disabled = true;
+    statusEl.className = "v2-inline-status";
+    statusEl.textContent = "Distilling (0 LLM calls)…";
+    try {
+      const res = await send("POST", "/api/knowledge/bootstrap", { topic_id: topicID });
+      statusEl.textContent = `${res.created_concepts || 0} created · ${res.updated_concepts || 0} updated · ${res.created_edges || 0} relations`;
+      await loadTopicConcepts();
+      setTimeout(() => { statusEl.textContent = ""; }, 4000);
+    } catch (err) {
+      statusEl.className = "v2-inline-status error";
+      statusEl.textContent = err.message || "Distillation failed";
+    } finally {
+      if (btn) btn.disabled = false;
+      $("distillTopicConceptsBtn").disabled = false;
+    }
+  }
+
+  $("distillTopicConceptsBtn").addEventListener("click", (e) => distillTopicConcepts(e.currentTarget));
 
   // ---- Zettelkasten Backlinks (GET /api/topics/{id}/backlinks) ----
   async function loadBacklinks() {
@@ -3148,6 +3434,8 @@
     await Promise.all([
       loadCoreTopicData(),
       loadBacklinks(),
+      loadThemeHierarchyAndOverlaps(),
+      loadTopicConcepts(),
       api(`${labBase}/research`).then((m) => { researchMap = m; }).catch(() => {}),
       api(`${topicBase}/agent/missions?limit=8`).then((r) => {
         latestMissions = (r && Array.isArray(r.missions)) ? r.missions : [];

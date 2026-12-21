@@ -313,6 +313,7 @@
   let captureDraft = null; // { mode: "sniff"|"files", kind, label, rawText, urls, files }
   let dragDepth = 0;
   const expandedCompareTurns = new Set();
+  const crystallizedByTurn = new Map(); // turnID -> concept
 
   const STAGE_ORDER = [
     { id: "contextualizing", label: "Contextualizing" },
@@ -1530,7 +1531,49 @@
       },
     }, "↳ Branch to Topic");
 
-    return el("div", { class: "v2-turn-actions" }, challengeBtn, compareBtn, secondOpinionBtn, branchBtn, actionStatus);
+    const crystallizeSlot = el("span", { class: "v2-crystallize-slot" });
+    const showSavedLink = (concept) => {
+      const cid = concept && concept.id ? concept.id : "";
+      const href = cid ? `/atlas?mode=ideas&concept=${encodeURIComponent(cid)}` : "/atlas?mode=ideas";
+      crystallizeSlot.replaceChildren(
+        el("span", { class: "v2-inline-status" },
+          "Saved to Knowledge · ",
+          el("a", { class: "v2-link-btn", href }, "View in Atlas →")));
+    };
+
+    const existingConcept = crystallizedByTurn.get(turn.id) || null;
+    const crystallizeBtn = el("button", {
+      type: "button",
+      class: "v2-turn-act-btn",
+      disabled: Boolean(existingConcept),
+      onclick: async () => {
+        if (!activeThread || !turn.id) return;
+        crystallizeBtn.disabled = true;
+        crystallizeBtn.textContent = "Crystallizing…";
+        actionStatus.className = "v2-inline-status";
+        actionStatus.textContent = "";
+        try {
+          const concept = await send("POST", "/api/knowledge/crystallize", {
+            thread_id: activeThread.id,
+            turn_id: turn.id,
+          });
+          crystallizedByTurn.set(turn.id, concept || {});
+          crystallizeBtn.textContent = "✓ Crystallized";
+          showSavedLink(concept);
+        } catch (err) {
+          crystallizeBtn.disabled = false;
+          crystallizeBtn.textContent = "✦ Crystallize";
+          actionStatus.className = "v2-inline-status error";
+          actionStatus.textContent = err.message || "Crystallize failed.";
+        }
+      },
+    }, existingConcept ? "✓ Crystallized" : "✦ Crystallize");
+
+    if (existingConcept) {
+      showSavedLink(existingConcept);
+    }
+
+    return el("div", { class: "v2-turn-actions" }, challengeBtn, compareBtn, secondOpinionBtn, crystallizeBtn, branchBtn, crystallizeSlot, actionStatus);
   }
 
   function renderTurn(turn) {
@@ -2716,11 +2759,17 @@
   syncWorkspaceLayout();
 
   Promise.all([loadThreads(), loadTopics(), loadTags(), loadBriefings(), loadIntents(), loadUsage(), loadDrivers()]).then(() => {
-    const initialThreadID = new URLSearchParams(location.search).get("thread") || "";
+    const qp = new URLSearchParams(location.search);
+    const initialThreadID = qp.get("thread") || "";
     if (initialThreadID && isID(initialThreadID)) {
       openThread(initialThreadID, { skipPush: true });
     } else {
       refreshScopePreview();
+      const initialQ = (qp.get("q") || "").trim();
+      if (initialQ) {
+        $("brainQuery").value = initialQ;
+        $("brainQuery").focus();
+      }
     }
   });
 })();
