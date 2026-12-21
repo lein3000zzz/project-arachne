@@ -188,14 +188,14 @@ func TestMCPToolsAreListedWithHints(t *testing.T) {
 
 	want := []string{"add_sources", "ask", "atlas_graph", "brain_ask", "brain_scope_preview", "build_matrix", "claim_provenance", "compare_answer",
 		"create_hypothesis", "create_lab", "decompose_question", "draft_report", "evaluate_hypothesis", "evidence_graph", "find_counter_evidence",
-		"find_facts", "get_lab", "lab_health", "lab_protocol", "list_bookmarks", "list_briefings", "list_history", "list_hypotheses", "list_labs", "list_matrices",
+		"find_facts", "get_lab", "knowledge_concepts", "knowledge_graph", "lab_health", "lab_protocol", "list_bookmarks", "list_briefings", "list_history", "list_hypotheses", "list_labs", "list_matrices",
 		"list_threads", "read_history", "read_map", "read_matrix", "read_report", "read_thread", "report_proposals", "research", "save_answer",
-		"save_bookmark", "search", "set_lab_watch", "set_work", "thread_ask", "topic_agent_dispatch", "topic_backlinks", "topic_entry", "usage_stats", "write_report"}
+		"save_bookmark", "search", "set_lab_watch", "set_work", "theme_hierarchy", "thread_ask", "topic_agent_dispatch", "topic_backlinks", "topic_entry", "usage_stats", "write_report"}
 	if slices.Sort(names); !slices.Equal(names, want) {
 		t.Errorf("tools %v", names)
 	}
-	if len(names) != 44 {
-		t.Errorf("expected 44 MCP tools, got %d", len(names))
+	if len(names) != 47 {
+		t.Errorf("expected 47 MCP tools, got %d", len(names))
 	}
 }
 

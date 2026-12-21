@@ -12,17 +12,103 @@ import (
 	"time"
 	"unicode"
 	"web-crawler/internal/atlas"
+	"web-crawler/internal/knowledge"
 )
 
 var zipEpoch = time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// VaultInput carries the topics, sources, and atomic claims exported into an Obsidian Vault.
+// VaultInput carries the topics, sources, atomic claims, and optional concepts
+// exported into an Obsidian Vault.
 type VaultInput struct {
 	Title       string
 	GeneratedAt time.Time
 	Topics      []VaultTopic
 	Sources     []VaultSource
 	Claims      []VaultClaim
+	Concepts    []VaultConcept
+}
+
+// ObsidianConcept is an alias for VaultConcept for external callers.
+type ObsidianConcept = VaultConcept
+
+// VaultConcept represents a distilled knowledge concept or personal note
+// exported to Concepts/<slug>.md.
+type VaultConcept struct {
+	ID               string
+	Slug             string
+	Title            string
+	Kind             string
+	Summary          string
+	BodyMarkdown     string
+	Authorship       string // verified | agent_verified | user_note
+	EpistemicStatus  string
+	IndependentTexts int
+	Contested        bool
+	Tags             []string
+	TopicIDs         []string
+	Themes           []string
+	SourceURLs       []string
+	OpenQuestions    []string
+	Relations        []VaultConceptRelation
+}
+
+// VaultConceptRelation is a typed outgoing link between two exported concepts.
+type VaultConceptRelation struct {
+	Relation    string
+	TargetID    string
+	TargetSlug  string
+	TargetTitle string
+	Rationale   string
+}
+
+// VaultConceptsFromKnowledge converts knowledge graph concepts and edges into
+// VaultConcept entries ready for BuildObsidianVault.
+func VaultConceptsFromKnowledge(concepts []knowledge.Concept, edges []knowledge.Edge) []VaultConcept {
+	if len(concepts) == 0 {
+		return nil
+	}
+
+	byID := make(map[string]knowledge.Concept, len(concepts))
+	for _, c := range concepts {
+		byID[c.ID] = c
+	}
+
+	relsByFrom := make(map[string][]VaultConceptRelation, len(concepts))
+	for _, e := range edges {
+		peer, ok := byID[e.ToConceptID]
+		if !ok {
+			continue
+		}
+		relsByFrom[e.FromConceptID] = append(relsByFrom[e.FromConceptID], VaultConceptRelation{
+			Relation:    e.Relation,
+			TargetID:    peer.ID,
+			TargetSlug:  peer.Slug,
+			TargetTitle: peer.Title,
+			Rationale:   e.Rationale,
+		})
+	}
+
+	out := make([]VaultConcept, 0, len(concepts))
+	for _, c := range concepts {
+		out = append(out, VaultConcept{
+			ID:               c.ID,
+			Slug:             c.Slug,
+			Title:            c.Title,
+			Kind:             c.Kind,
+			Summary:          c.Summary,
+			BodyMarkdown:     c.BodyMarkdown,
+			Authorship:       c.Authorship,
+			EpistemicStatus:  c.EpistemicStatus,
+			IndependentTexts: c.IndependentTexts,
+			Contested:        c.Contested,
+			Tags:             slices.Clone(c.Tags),
+			TopicIDs:         slices.Clone(c.TopicIDs),
+			SourceURLs:       slices.Clone(c.SourceURLs),
+			OpenQuestions:    slices.Clone(c.OpenQuestions),
+			Relations:        relsByFrom[c.ID],
+		})
+	}
+	return out
 }
 
 type VaultTopic struct {
@@ -228,6 +314,16 @@ func BuildObsidianVault(input VaultInput) ([]byte, error) {
 		return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(strings.ToLower(a.Text), strings.ToLower(b.Text)))
 	})
 
+	concepts := make([]VaultConcept, len(input.Concepts))
+	copy(concepts, input.Concepts)
+	slices.SortFunc(concepts, func(a, b VaultConcept) int {
+		return cmp.Or(
+			cmp.Compare(strings.ToLower(cmp.Or(a.Slug, a.Title)), strings.ToLower(cmp.Or(b.Slug, b.Title))),
+			cmp.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
+
 	// Allocate deduplicated safe note titles per folder.
 	topicUsed := map[string]bool{}
 	topicNote := make(map[string]string, len(topics))
@@ -406,6 +502,33 @@ func BuildObsidianVault(input VaultInput) ([]byte, error) {
 		}
 	}
 
+	conceptUsed := map[string]bool{}
+	conceptNote := make(map[string]string, len(concepts))
+	conceptNoteBySlug := make(map[string]string, len(concepts))
+	conceptTitleByID := make(map[string]string, len(concepts))
+	for i := range concepts {
+		c := &concepts[i]
+		c.ID = strings.TrimSpace(c.ID)
+		c.Title = collapseSpaces(c.Title)
+		slug := strings.TrimSpace(c.Slug)
+		if slug == "" {
+			slug = knowledge.Slugify(c.Title)
+		}
+		if slug == "" {
+			slug = atlas.Slug(cmp.Or(c.Title, c.ID))
+		}
+		note := uniqueVaultFilename(SanitizeFilename(cmp.Or(slug, c.Title, c.ID)), conceptUsed)
+		c.Slug = note
+		if c.ID != "" {
+			conceptNote[strings.ToLower(c.ID)] = note
+			conceptTitleByID[strings.ToLower(c.ID)] = cmp.Or(c.Title, note)
+		}
+		if slug != "" {
+			conceptNoteBySlug[strings.ToLower(slug)] = note
+		}
+		conceptNoteBySlug[strings.ToLower(note)] = note
+	}
+
 	var entries []vaultZipEntry
 
 	// 1. Root Map of Content: 00 - Atlas Index.md
@@ -417,6 +540,9 @@ func BuildObsidianVault(input VaultInput) ([]byte, error) {
 	fmt.Fprintf(&idx, "topics: %d\n", len(topics))
 	fmt.Fprintf(&idx, "sources: %d\n", len(sources))
 	fmt.Fprintf(&idx, "claims: %d\n", len(claims))
+	if len(concepts) > 0 {
+		fmt.Fprintf(&idx, "concepts: %d\n", len(concepts))
+	}
 	fmt.Fprintf(&idx, "bridge_sources: %d\n", len(bridgeSources))
 	fmt.Fprintf(&idx, "contradictions: %d\n", len(contradictions))
 	idx.WriteString("---\n\n")
@@ -462,6 +588,17 @@ func BuildObsidianVault(input VaultInput) ([]byte, error) {
 			fmt.Fprintf(&idx, "> - [[Claims/%s|%s]] vs [[Claims/%s|%s]]\n",
 				claimNote[cp.a.ID], collapseSpaces(cp.a.Text),
 				claimNote[cp.b.ID], collapseSpaces(cp.b.Text))
+		}
+		idx.WriteByte('\n')
+	}
+
+	if len(concepts) > 0 {
+		idx.WriteString("## Concepts\n\n")
+		for _, c := range concepts {
+			authorship := cmp.Or(strings.TrimSpace(c.Authorship), knowledge.AuthorshipVerified)
+			kind := cmp.Or(strings.TrimSpace(c.Kind), knowledge.KindConcept)
+			fmt.Fprintf(&idx, "- [[Concepts/%s|%s]] (`%s`, `%s`)\n",
+				c.Slug, cmp.Or(c.Title, c.Slug), kind, authorship)
 		}
 		idx.WriteByte('\n')
 	}
@@ -721,7 +858,187 @@ func BuildObsidianVault(input VaultInput) ([]byte, error) {
 		})
 	}
 
-	// 5. References/library.bib
+	// 5. Concepts/<slug>.md
+	for _, c := range concepts {
+		kind := strings.TrimSpace(c.Kind)
+		if kind == "" {
+			kind = knowledge.KindConcept
+		}
+		authorship := strings.TrimSpace(c.Authorship)
+		if authorship == "" {
+			if kind == knowledge.KindUserNote {
+				authorship = knowledge.AuthorshipUserNote
+			} else {
+				authorship = knowledge.AuthorshipVerified
+			}
+		}
+		status := strings.TrimSpace(c.EpistemicStatus)
+		if status == "" {
+			switch {
+			case authorship == knowledge.AuthorshipUserNote:
+				status = knowledge.StatusPersonal
+			case c.Contested:
+				status = knowledge.StatusContested
+			case c.IndependentTexts >= 2:
+				status = knowledge.StatusConsensus
+			default:
+				status = knowledge.StatusThin
+			}
+		}
+
+		themeSet := map[string]struct{}{}
+		themeNames := make([]string, 0, len(c.Themes)+len(c.TopicIDs))
+		addTheme := func(name string) {
+			name = collapseSpaces(name)
+			if name == "" {
+				return
+			}
+			key := strings.ToLower(name)
+			if _, ok := themeSet[key]; ok {
+				return
+			}
+			themeSet[key] = struct{}{}
+			themeNames = append(themeNames, name)
+		}
+		for _, name := range c.Themes {
+			addTheme(name)
+		}
+		var topicLinks []string
+		seenTopicLink := map[string]bool{}
+		for _, tid := range c.TopicIDs {
+			nt := strings.ToLower(strings.TrimSpace(tid))
+			if t, ok := topicByID[nt]; ok {
+				addTheme(t.Name)
+				if !seenTopicLink[nt] {
+					seenTopicLink[nt] = true
+					topicLinks = append(topicLinks, fmt.Sprintf("[[Topics/%s|%s]]", topicNote[nt], collapseSpaces(cmp.Or(t.Name, topicNote[nt]))))
+				}
+			}
+		}
+		slices.Sort(themeNames)
+		slices.Sort(topicLinks)
+
+		tags := cleanTags(c.Tags)
+		title := cmp.Or(c.Title, c.Slug)
+
+		var b strings.Builder
+		b.WriteString("---\n")
+		b.WriteString("type: concept\n")
+		fmt.Fprintf(&b, "title: %s\n", yamlString(title))
+		fmt.Fprintf(&b, "kind: %s\n", yamlString(kind))
+		fmt.Fprintf(&b, "authorship: %s\n", yamlString(authorship))
+		fmt.Fprintf(&b, "epistemic_status: %s\n", yamlString(status))
+		fmt.Fprintf(&b, "independent_texts: %d\n", max(0, c.IndependentTexts))
+		fmt.Fprintf(&b, "contested: %t\n", c.Contested)
+		writeYAMLStringList(&b, "tags", tags)
+		writeYAMLStringList(&b, "themes", themeNames)
+		b.WriteString("---\n\n")
+
+		fmt.Fprintf(&b, "# %s\n\n", title)
+		if summary := strings.TrimSpace(c.Summary); summary != "" {
+			b.WriteString(summary)
+			b.WriteString("\n\n")
+		}
+		if body := strings.TrimSpace(c.BodyMarkdown); body != "" {
+			b.WriteString(body)
+			b.WriteString("\n\n")
+		}
+
+		if len(c.Relations) > 0 {
+			rels := slices.Clone(c.Relations)
+			slices.SortFunc(rels, func(a, b VaultConceptRelation) int {
+				return cmp.Or(
+					cmp.Compare(a.Relation, b.Relation),
+					cmp.Compare(strings.ToLower(a.TargetTitle), strings.ToLower(b.TargetTitle)),
+					cmp.Compare(strings.ToLower(a.TargetSlug), strings.ToLower(b.TargetSlug)),
+					cmp.Compare(a.TargetID, b.TargetID),
+				)
+			})
+			b.WriteString("## Relations\n\n")
+			for _, rel := range rels {
+				relName := cmp.Or(strings.TrimSpace(rel.Relation), knowledge.RelRelatesTo)
+				targetNote := ""
+				if id := strings.ToLower(strings.TrimSpace(rel.TargetID)); id != "" {
+					targetNote = conceptNote[id]
+				}
+				if targetNote == "" && strings.TrimSpace(rel.TargetSlug) != "" {
+					targetNote = conceptNoteBySlug[strings.ToLower(strings.TrimSpace(rel.TargetSlug))]
+					if targetNote == "" {
+						targetNote = SanitizeFilename(rel.TargetSlug)
+					}
+				}
+				if targetNote == "" {
+					targetNote = SanitizeFilename(cmp.Or(rel.TargetTitle, rel.TargetID))
+				}
+				targetTitle := collapseSpaces(rel.TargetTitle)
+				if targetTitle == "" && rel.TargetID != "" {
+					targetTitle = conceptTitleByID[strings.ToLower(strings.TrimSpace(rel.TargetID))]
+				}
+				if targetTitle == "" {
+					targetTitle = targetNote
+				}
+				fmt.Fprintf(&b, "- %s:: [[Concepts/%s|%s]]", relName, targetNote, targetTitle)
+				if rationale := collapseSpaces(rel.Rationale); rationale != "" {
+					fmt.Fprintf(&b, " — %s", rationale)
+				}
+				b.WriteByte('\n')
+			}
+			b.WriteByte('\n')
+		}
+
+		if len(c.OpenQuestions) > 0 {
+			b.WriteString("## Open Questions\n\n")
+			for _, q := range c.OpenQuestions {
+				if trimmed := collapseSpaces(q); trimmed != "" {
+					fmt.Fprintf(&b, "- %s\n", trimmed)
+				}
+			}
+			b.WriteByte('\n')
+		}
+
+		if len(topicLinks) > 0 {
+			b.WriteString("## Themes\n\n")
+			for _, link := range topicLinks {
+				fmt.Fprintf(&b, "- %s\n", link)
+			}
+			b.WriteByte('\n')
+		}
+
+		if len(c.SourceURLs) > 0 {
+			b.WriteString("## Sources\n\n")
+			var footnotes []string
+			for idx, rawURL := range c.SourceURLs {
+				u := strings.TrimSpace(rawURL)
+				if u == "" {
+					continue
+				}
+				n := idx + 1
+				if sn, ok := sourceNote[u]; ok {
+					src := sourceByURL[u]
+					srcTitle := collapseSpaces(cmp.Or(src.Title, u))
+					fmt.Fprintf(&b, "- [[Sources/%s|%s]][^%d]\n", sn, srcTitle, n)
+					footnotes = append(footnotes, fmt.Sprintf("[^%d]: %s — %s", n, srcTitle, u))
+				} else {
+					fmt.Fprintf(&b, "- %s[^%d]\n", u, n)
+					footnotes = append(footnotes, fmt.Sprintf("[^%d]: %s", n, u))
+				}
+			}
+			if len(footnotes) > 0 {
+				b.WriteByte('\n')
+				for _, fn := range footnotes {
+					b.WriteString(fn)
+					b.WriteByte('\n')
+				}
+			}
+		}
+
+		entries = append(entries, vaultZipEntry{
+			name: "Concepts/" + c.Slug + ".md",
+			data: []byte(b.String()),
+		})
+	}
+
+	// 6. References/library.bib
 	entries = append(entries, vaultZipEntry{
 		name: "References/library.bib",
 		data: []byte(ExportBibTeX(keyedBib)),

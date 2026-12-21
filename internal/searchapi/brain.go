@@ -48,6 +48,7 @@ type BrainService interface {
 type brainHandler struct {
 	logger         *zap.SugaredLogger
 	service        BrainService
+	hierarchy      BrainHierarchyService
 	answerer       Answerer
 	harness        HarnessAnswerer
 	searcher       Searcher
@@ -741,6 +742,10 @@ func (h *brainHandler) brainFailure(err error) (int, string) {
 	switch {
 	case errors.Is(err, brain.ErrNotFound):
 		return http.StatusNotFound, err.Error()
+	case errors.Is(err, brain.ErrCycle):
+		return http.StatusConflict, err.Error()
+	case errors.Is(err, brain.ErrUnsupported):
+		return http.StatusServiceUnavailable, err.Error()
 	case errors.Is(err, brain.ErrInvalid):
 		return http.StatusBadRequest, err.Error()
 	case errors.Is(err, context.DeadlineExceeded):

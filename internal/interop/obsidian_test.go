@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 	"web-crawler/internal/atlas"
+	"web-crawler/internal/knowledge"
 )
 
 func readZipMap(t *testing.T, raw []byte) map[string]string {
@@ -293,6 +294,125 @@ func TestVaultInputFromAtlas(t *testing.T) {
 	}
 	if _, ok := files["Claims/Loss scales smoothly.md"]; !ok {
 		t.Errorf("expected claim note from Atlas")
+	}
+}
+
+func TestBuildObsidianVaultWithConcepts(t *testing.T) {
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	concepts := []knowledge.Concept{
+		{
+			ID:               "c1",
+			Slug:             "flash-attention",
+			Title:            "FlashAttention",
+			Kind:             knowledge.KindMechanism,
+			Summary:          "IO-aware tiled attention.",
+			BodyMarkdown:     "Avoids materializing the full attention matrix in HBM.",
+			Authorship:       knowledge.AuthorshipVerified,
+			EpistemicStatus:  knowledge.StatusConsensus,
+			IndependentTexts: 3,
+			Contested:        false,
+			Tags:             []string{"gpu", "transformers"},
+			TopicIDs:         []string{"t1"},
+			SourceURLs:       []string{"https://arxiv.org/abs/2205.14135"},
+			OpenQuestions:    []string{"Does FP8 hurt long-context recall?"},
+		},
+		{
+			ID:               "c2",
+			Slug:             "linear-attention",
+			Title:            "Linear Attention",
+			Kind:             knowledge.KindUserNote,
+			Summary:          "Personal note comparing kernelized attention.",
+			Authorship:       knowledge.AuthorshipUserNote,
+			EpistemicStatus:  knowledge.StatusPersonal,
+			IndependentTexts: 0,
+			Contested:        true,
+			Tags:             []string{"ideas"},
+			TopicIDs:         []string{"t1"},
+		},
+	}
+	edges := []knowledge.Edge{
+		{
+			ID:            "e1",
+			FromConceptID: "c1",
+			ToConceptID:   "c2",
+			Relation:      knowledge.RelContrastsWith,
+			Rationale:     "Exact softmax vs kernel approximation.",
+		},
+		{
+			ID:            "e2",
+			FromConceptID: "c2",
+			ToConceptID:   "c1",
+			Relation:      knowledge.RelCauses,
+			Rationale:     "Motivates hardware-aware exact kernels.",
+		},
+	}
+
+	input := VaultInput{
+		Title:       "Research Brain",
+		GeneratedAt: now,
+		Topics:      []VaultTopic{{ID: "t1", Name: "Systems", Slug: "systems", UpdatedAt: now}},
+		Sources:     []VaultSource{{URL: "https://arxiv.org/abs/2205.14135", Title: "FlashAttention Paper", Year: 2022, TopicIDs: []string{"t1"}}},
+		Concepts:    VaultConceptsFromKnowledge(concepts, edges),
+	}
+
+	raw1, err := BuildObsidianVault(input)
+	if err != nil {
+		t.Fatalf("BuildObsidianVault with concepts: %v", err)
+	}
+	files := readZipMap(t, raw1)
+
+	indexMD := files["00 - Atlas Index.md"]
+	if !strings.Contains(indexMD, "concepts: 2") || !strings.Contains(indexMD, "[[Concepts/flash-attention|FlashAttention]]") {
+		t.Errorf("index missing concepts section:\n%s", indexMD)
+	}
+
+	c1MD, ok := files["Concepts/flash-attention.md"]
+	if !ok {
+		t.Fatalf("missing Concepts/flash-attention.md; keys=%v", mapKeys(files))
+	}
+	for _, want := range []string{
+		"type: concept",
+		`title: "FlashAttention"`,
+		`kind: "mechanism"`,
+		`authorship: "verified"`,
+		`epistemic_status: "consensus"`,
+		"independent_texts: 3",
+		"contested: false",
+		`  - "gpu"`,
+		`  - "Systems"`,
+		"contrasts_with:: [[Concepts/linear-attention|Linear Attention]]",
+		"Does FP8 hurt long-context recall?",
+		"[[Topics/Systems|Systems]]",
+		"[[Sources/FlashAttention Paper|FlashAttention Paper]][^1]",
+		"[^1]: FlashAttention Paper — https://arxiv.org/abs/2205.14135",
+	} {
+		if !strings.Contains(c1MD, want) {
+			t.Errorf("Concepts/flash-attention.md missing %q:\n%s", want, c1MD)
+		}
+	}
+
+	c2MD, ok := files["Concepts/linear-attention.md"]
+	if !ok {
+		t.Fatalf("missing Concepts/linear-attention.md")
+	}
+	for _, want := range []string{
+		`authorship: "user_note"`,
+		`epistemic_status: "personal"`,
+		"causes:: [[Concepts/flash-attention|FlashAttention]]",
+	} {
+		if !strings.Contains(c2MD, want) {
+			t.Errorf("Concepts/linear-attention.md missing %q:\n%s", want, c2MD)
+		}
+	}
+
+	// Deterministic across reversed concept input order.
+	slices.Reverse(input.Concepts)
+	raw2, err := BuildObsidianVault(input)
+	if err != nil {
+		t.Fatalf("BuildObsidianVault reversed: %v", err)
+	}
+	if !bytes.Equal(raw1, raw2) {
+		t.Fatalf("BuildObsidianVault with concepts was not deterministic")
 	}
 }
 

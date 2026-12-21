@@ -39,6 +39,7 @@ Use lab_protocol to read or update a lab's inclusion/exclusion protocol and insp
 Use brain_scope_preview and brain_ask to query across the unified knowledge brain with tri-state topic include/exclude algebra (exclude always wins on overlap), topic_entry to read or refresh a topic's Living Encyclopedia (with frontier shelf, conflicts, and [[wikilinks]]), topic_agent_dispatch to launch parallel topic agent missions or list recent missions, list_briefings to review or scan proactive agent briefings, and atlas_graph to inspect the whole-brain Atlas (topic hubs, bridge sources, cross-topic contradictions, timeline frontier).
 Use list_threads, read_thread, and thread_ask to conduct persistent multi-turn Research Threads with follow-up contextualization, auto-routing, and an aggregated Live Evidence Rail (sources, conflicts, counter-evidence); thread_ask never auto-fetches from the web and instead flags gaps with needs_web_lookup and suggested #tags.
 Use list_bookmarks and save_bookmark for private personal bookmarks and reading collections (strictly separate from canonical agent-owned #tags), and topic_backlinks to inspect zero-LLM automatic Zettelkasten cross-topic links (shared_tags, shared_subjects, shared_sources, score).
+Use knowledge_concepts to list, inspect, create, update, delete, bootstrap (zero-LLM from facts), or crystallize concepts and personal notes; use knowledge_graph to inspect the Atlas overview, ideas graph, Swanson-ABC hidden bridges, shortest paths, and create/remove typed concept relations; and use theme_hierarchy to view the theme DAG, detect overlaps, nest/unnest themes, or merge duplicate themes losslessly.
 You steer, you never write what a lab knows: add sources by URL, ask, research, request reports. Long work (crawling sources, research, reports, matrices, topic agent missions) runs in the background: check on it with get_lab, read_map, read_report, read_matrix or topic_agent_dispatch.`
 
 // mcpTools are the same services as the pages, as tools for agents that sign
@@ -64,6 +65,7 @@ type mcpTools struct {
 	atlas       *atlasInteropHandler
 	threads     *threadsHandler
 	bookmarks   *bookmarksHandler
+	knowledge   *knowledgeHandler
 	history     HistoryService
 	facts       FactService
 	usage       UsageService
@@ -292,6 +294,15 @@ func (t *mcpTools) register(s *mcp.Server) {
 	addTool(s, &mcp.Tool{Name: "topic_backlinks", Annotations: readOnly("Inspect automatic topic backlinks"),
 		Description: "Return zero-LLM automatic Zettelkasten cross-topic backlinks for a topic UUID, scored by shared_tags, shared_subjects, shared_sources, shared_domains, shared_citations, and shared_claims."},
 		t.topicBacklinks)
+	addTextTool(s, &mcp.Tool{Name: "knowledge_concepts", Annotations: changes("Manage knowledge concepts and user notes", false),
+		Description: "Read, write, bootstrap, and crystallize knowledge concepts and personal user notes (action: list, get, create, update, delete, bootstrap, or crystallize). Verified concepts require grounded sources or facts; personal user_note entries remain strictly separated."},
+		t.knowledgeConcepts)
+	addTextTool(s, &mcp.Tool{Name: "knowledge_graph", Annotations: changes("Inspect and link the knowledge graph", false),
+		Description: "Inspect the conceptual knowledge graph and manage typed concept edges (action: overview, ideas, hidden, path, link, or unlink), including Swanson-ABC hidden bridges and shortest-path discovery."},
+		t.knowledgeGraph)
+	addTextTool(s, &mcp.Tool{Name: "theme_hierarchy", Annotations: changes("Inspect and organize theme hierarchy", false),
+		Description: "Inspect and organize the theme DAG hierarchy (action: hierarchy, overlaps, nest, unnest, or merge) with cycle protection, deterministic overlap detection, and lossless theme merging."},
+		t.themeHierarchy)
 }
 
 // progressOf reports how a long call is going when the agent asked to hear.

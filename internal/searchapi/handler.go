@@ -86,6 +86,7 @@ type Services struct {
 	Usage           UsageService
 	Diagnostics     DiagnosticsService
 	Brain           BrainService
+	Knowledge       KnowledgeService
 	TopicAgent      TopicAgentService
 	Atlas           AtlasService
 	Threads         ThreadsService
@@ -239,9 +240,15 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/harness/claims", signIn.api(harnessWritebackAPI.submitClaims))
 	mux.Handle("POST /api/harness/synthesis", signIn.api(harnessWritebackAPI.submitSynthesis))
 
+	var brainHierarchy BrainHierarchyService
+	if hs, ok := services.Brain.(BrainHierarchyService); ok {
+		brainHierarchy = hs
+	}
+
 	brainAPI := &brainHandler{
 		logger:         logger,
 		service:        services.Brain,
+		hierarchy:      brainHierarchy,
 		answerer:       services.Answerer,
 		harness:        harnessAnswer,
 		searcher:       searcher,
@@ -262,6 +269,30 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/brain/search", signIn.api(brainAPI.search))
 	mux.Handle("POST /api/brain/topics/{id}/pages", signIn.api(brainAPI.tagPage))
 	mux.Handle("DELETE /api/brain/topics/{id}/pages", signIn.api(brainAPI.untagPage))
+	mux.Handle("GET /api/brain/hierarchy", signIn.api(brainAPI.getHierarchy))
+	mux.Handle("POST /api/brain/themes/nest", signIn.api(brainAPI.nestTheme))
+	mux.Handle("DELETE /api/brain/themes/nest", signIn.api(brainAPI.unnestTheme))
+	mux.Handle("POST /api/brain/themes/merge", signIn.api(brainAPI.mergeThemes))
+	mux.Handle("GET /api/brain/topics/{id}/overlaps", signIn.api(brainAPI.topicOverlaps))
+
+	knowledgeAPI := &knowledgeHandler{
+		logger:         logger,
+		service:        services.Knowledge,
+		requestTimeout: cfg.RequestTimeout,
+	}
+	mux.Handle("GET /api/knowledge/concepts", signIn.api(knowledgeAPI.listConcepts))
+	mux.Handle("POST /api/knowledge/concepts", signIn.api(knowledgeAPI.createConcept))
+	mux.Handle("GET /api/knowledge/concepts/{id}", signIn.api(knowledgeAPI.getConcept))
+	mux.Handle("PUT /api/knowledge/concepts/{id}", signIn.api(knowledgeAPI.updateConcept))
+	mux.Handle("DELETE /api/knowledge/concepts/{id}", signIn.api(knowledgeAPI.deleteConcept))
+	mux.Handle("POST /api/knowledge/edges", signIn.api(knowledgeAPI.createEdge))
+	mux.Handle("DELETE /api/knowledge/edges/{id}", signIn.api(knowledgeAPI.deleteEdge))
+	mux.Handle("POST /api/knowledge/bootstrap", signIn.api(knowledgeAPI.bootstrap))
+	mux.Handle("POST /api/knowledge/crystallize", signIn.api(knowledgeAPI.crystallize))
+	mux.Handle("GET /api/knowledge/hidden", signIn.api(knowledgeAPI.hiddenBridges))
+	mux.Handle("GET /api/knowledge/path", signIn.api(knowledgeAPI.shortestPath))
+	mux.Handle("GET /api/atlas/overview", signIn.api(knowledgeAPI.overview))
+	mux.Handle("GET /api/atlas/ideas", signIn.api(knowledgeAPI.ideasGraph))
 
 	topicAgentAPI := &topicAgentHandler{
 		logger:         logger,
@@ -281,10 +312,11 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/briefings/scan", signIn.api(topicAgentAPI.scanBriefings))
 
 	atlasAPI := &atlasInteropHandler{
-		logger:   logger,
-		atlas:    services.Atlas,
-		importer: services.Labs,
-		zotero:   services.ZoteroFetcher,
+		logger:    logger,
+		atlas:     services.Atlas,
+		importer:  services.Labs,
+		zotero:    services.ZoteroFetcher,
+		knowledge: services.Knowledge,
 	}
 	mux.Handle("GET /api/atlas/graph", signIn.api(atlasAPI.atlasGraph))
 	mux.Handle("GET /api/topics/{id}/backlinks", signIn.api(atlasAPI.topicBacklinks))
@@ -369,6 +401,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 			counter: counterAPI, hypotheses: hypothesesAPI, matrices: matricesAPI, protocol: protocolAPI, diagnostics: diagnosticsAPI, harness: harnessAPI,
 			harnessAPI: harnessWritebackAPI,
 			brain:      brainAPI, topicAgent: topicAgentAPI, atlas: atlasAPI, threads: threadsAPI, bookmarks: bookmarksAPI,
+			knowledge:  knowledgeAPI,
 			history: services.History, facts: services.Facts, usage: services.Usage,
 		}))
 	}
