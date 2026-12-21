@@ -8,7 +8,6 @@ comma := ,
 space := $(subst ,, )
 
 COMPOSE      ?= docker compose
-COMPOSE_HOST := $(COMPOSE) -f docker-compose.yml -f deployments/compose.host.yml
 COMPOSE_LITE := $(COMPOSE) -f docker-compose.lite.yml
 GO           ?= go
 ENV_FILE     ?= main.env
@@ -16,24 +15,20 @@ LITE_ENV_FILE ?= lite.env
 EMBEDDERS    := ollama vllm
 # Every optional profile, so down and reset stop whatever a previous run started.
 ALL_PROFILES := ollama,vllm,llama-embed,reranker,documents,observability,tools
-# Opt-in tracing and Kafka UI (OBSERVABILITY=1); off by default to keep single-node
+# Opt-in tracing (OBSERVABILITY=1); off by default to keep single-node
 # deployments lean. Tracing exports asynchronously when Jaeger is absent.
 OBSERVABILITY ?= 0
 OBSERVABILITY_PROFILE := $(if $(filter 1 true yes,$(OBSERVABILITY)),observability)
 JAEGER_SERVICE        := $(if $(OBSERVABILITY_PROFILE),jaeger)
-# Not waited on: nothing depends on the UI, and it fails its first start whenever
-# it beats the broker up.
-UI := $(if $(OBSERVABILITY_PROFILE),kafka-ui)
 
-REDIS_PASSWORD             ?= arachne-redis
-POSTGRES_PASSWORD          ?= arachne-postgres
+REDIS_PASSWORD      ?= arachne-redis
+POSTGRES_PASSWORD   ?= arachne-postgres
 export POSTGRES_PASSWORD
-KAFKA_USERNAME             ?= arachne
-KAFKA_PASSWORD             ?= arachne-secret
-KAFKA_TOPIC_TASKS          ?= arachne.tasks
-KAFKA_TOPIC_RUNS           ?= arachne.runs
-KAFKA_TASKS_CONSUMER_GROUP ?= arachne-tasks
-KAFKA_RUNS_CONSUMER_GROUP  ?= arachne-runs
+NATS_TOKEN          ?=
+NATS_SUBJECT_TASKS  ?= arachne.tasks
+NATS_SUBJECT_RUNS   ?= arachne.runs
+NATS_CONSUMER_TASKS ?= arachne-tasks
+NATS_CONSUMER_RUNS  ?= arachne-runs
 
 # Embedding backend: ollama (fastest on Apple Silicon), vllm (x86 servers), or
 # external (EMBEDDING_BASE_URL). Giving EMBEDDING_BASE_URL alone means external.
@@ -98,7 +93,7 @@ endif
 
 export COMPOSE_PROFILES := $(subst $(space),$(comma),$(strip $(MODEL_SERVICES) $(DOCUMENTS_PROFILE) $(OBSERVABILITY_PROFILE)))
 
-INFRA := $(strip vault postgres redis broker $(JAEGER_SERVICE) milvus searxng $(MODEL_SERVICES) $(DOCUMENTS_SERVICE))
+INFRA := $(strip vault postgres redis nats $(JAEGER_SERVICE) milvus searxng $(MODEL_SERVICES) $(DOCUMENTS_SERVICE))
 
 
 EMBEDDING_MODEL ?= $(call config_value,embedding,model)
@@ -116,10 +111,10 @@ AUTH_HEADER := printf 'Authorization: Bearer %s\n' "$$ARACHNE_TOKEN"
 BOOTSTRAP := ENV_FILE=$(ENV_FILE) COMPOSE="$(COMPOSE)" \
 	REDIS_PASSWORD=$(REDIS_PASSWORD) \
 	POSTGRES_PASSWORD=$(POSTGRES_PASSWORD) \
-	KAFKA_USERNAME=$(KAFKA_USERNAME) KAFKA_PASSWORD=$(KAFKA_PASSWORD) \
-	KAFKA_TOPIC_TASKS=$(KAFKA_TOPIC_TASKS) KAFKA_TOPIC_RUNS=$(KAFKA_TOPIC_RUNS) \
-	KAFKA_TASKS_CONSUMER_GROUP=$(KAFKA_TASKS_CONSUMER_GROUP) \
-	KAFKA_RUNS_CONSUMER_GROUP=$(KAFKA_RUNS_CONSUMER_GROUP) \
+	NATS_TOKEN="$(NATS_TOKEN)" \
+	NATS_SUBJECT_TASKS=$(NATS_SUBJECT_TASKS) NATS_SUBJECT_RUNS=$(NATS_SUBJECT_RUNS) \
+	NATS_CONSUMER_TASKS=$(NATS_CONSUMER_TASKS) \
+	NATS_CONSUMER_RUNS=$(NATS_CONSUMER_RUNS) \
 	CONFIG_PATH=$(CONFIG_PATH) EMBEDDER=$(EMBEDDER) CHAT=$(CHAT) RERANKER=$(RERANKER) \
 	EMBEDDING_BASE_URL="$(EMBEDDING_BASE_URL)" EMBEDDING_API_KEY="$(EMBEDDING_API_KEY)" \
 	MILVUS_TOKEN="$(MILVUS_TOKEN)" \
@@ -132,7 +127,7 @@ BOOTSTRAP := ENV_FILE=$(ENV_FILE) COMPOSE="$(COMPOSE)" \
 
 help:
 	@echo "make up        full stack in docker (crawler included)"
-	@echo "make up-lite   single-node lite stack (no Kafka, Vault, or Jaeger)"
+	@echo "make up-lite   single-node lite stack (no NATS, Vault, or Jaeger)"
 	@echo "make dev       infra only, addressed for a host-run crawler"
 	@echo "make run       go run the crawler on the host (after make dev)"
 	@echo "make crawl URL=https://example.com/ [DEPTH=2] [LINKS=25] [SCOPE=https://example.com/docs/]"
@@ -178,9 +173,10 @@ help:
 	@echo "research:  make up OPENALEX_API_KEY=...   free key from openalex.org: 10x the keyless daily budget"
 	@echo ""
 	@echo "observability (off by default to save RAM on single-node hosts):"
-	@echo "         OBSERVABILITY=1 make up   also start Jaeger and Kafka UI"
+	@echo "         OBSERVABILITY=1 make up   also start Jaeger"
 	@echo ""
-	@echo "UI: kafka-ui http://localhost:8080  jaeger http://localhost:16686 (with OBSERVABILITY=1)"
+	@echo "UI: jaeger   http://localhost:16686 (with OBSERVABILITY=1)"
+	@echo "    nats     localhost:4222         (monitor http://localhost:8222)"
 	@echo "    postgres localhost:5432          vault  http://localhost:8200"
 	@echo "    milvus   localhost:19530         ollama http://localhost:11434  vllm http://localhost:8001"
 
@@ -199,9 +195,6 @@ $(ENV_FILE):
 up: env
 	@$(MAKE) --no-print-directory stop-other-embedders
 	$(COMPOSE) up -d --wait $(INFRA)
-ifneq ($(UI),)
-	$(COMPOSE) up -d $(UI)
-endif
 	$(BOOTSTRAP) docker
 	$(MAKE) models
 	$(COMPOSE) up -d --build crawler search ranker
@@ -221,10 +214,7 @@ up-lite:
 dev: env
 	@$(COMPOSE) stop crawler 2>/dev/null || true
 	@$(MAKE) --no-print-directory stop-other-embedders
-	$(COMPOSE_HOST) up -d --wait $(INFRA)
-ifneq ($(UI),)
-	$(COMPOSE_HOST) up -d $(UI)
-endif
+	$(COMPOSE) up -d --wait $(INFRA)
 	$(BOOTSTRAP) host
 	$(MAKE) models
 	@echo ""
@@ -276,9 +266,7 @@ token:
 	echo "ARACHNE_TOKEN=$$token" >> $(ENV_FILE) && echo "saved in $(ENV_FILE)"
 
 crawl:
-	@COMPOSE="$(COMPOSE)" KAFKA_TOPIC_RUNS=$(KAFKA_TOPIC_RUNS) \
-		KAFKA_USERNAME=$(KAFKA_USERNAME) KAFKA_PASSWORD=$(KAFKA_PASSWORD) \
-		scripts/submit-run.sh "$(or $(URL),https://example.com/)" $(or $(DEPTH),2) $(or $(LINKS),25) "$(SCOPE)"
+	@scripts/submit-run.sh "$(or $(URL),https://example.com/)" $(or $(DEPTH),2) $(or $(LINKS),25) "$(SCOPE)"
 
 vault-bootstrap: env
 	$(BOOTSTRAP) $(or $(PROFILE),docker)

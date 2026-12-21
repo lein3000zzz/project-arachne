@@ -25,7 +25,7 @@ type TaskState struct {
 }
 
 // RunStateManager coordinates runs across nodes. Every method is a single atomic
-// Redis operation, and every task-level method is idempotent, because Kafka
+// Redis operation, and every task-level method is idempotent, because JetStream
 // delivers a task at least once.
 type RunStateManager interface {
 	// AcquireRunSlot is idempotent per run. It first frees slots whose lease has

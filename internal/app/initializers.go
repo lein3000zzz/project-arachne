@@ -82,7 +82,7 @@ func InitApp() *CrawlerApp {
 
 	runStateManager := runstates.NewRedisRunStateManager(redisRunStateClient, logger, nodeID, cfg.RunState.TTL.Std())
 
-	processorQueue := processor.NewTaskProcessorKafka(logger, tasksQueue, runsQueue, runStateManager)
+	processorQueue := processor.NewTaskProcessor(logger, tasksQueue, runsQueue, runStateManager)
 
 	fetcher := uploads.NewFetcher(networker.NewNetworker(logger, cfg.Crawler.UserAgent, cfg.Crawler.FetchTimeout.Std()), db)
 
@@ -207,29 +207,22 @@ func initRedisClient(logger *zap.SugaredLogger, uri, password string, db int, cf
 }
 
 func initTasksQueue(logger *zap.SugaredLogger, sm manager.SecretManager, cfg appconfig.Config) queue.Queue {
-	addr, err1 := sm.GetSecretStringFromConfig("KAFKA_ADDR")
-	kafkaUser, err2 := sm.GetSecretStringFromConfig("KAFKA_USERNAME")
-	kafkaPassword, err3 := sm.GetSecretStringFromConfig("KAFKA_PASSWORD")
-	tasksConsumerGroup, err4 := sm.GetSecretStringFromConfig("KAFKA_TASKS_CONSUMER_GROUP")
-	tasksConsumerTopic, err5 := sm.GetSecretStringFromConfig("KAFKA_TOPIC_TASKS")
-
-	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil {
-		logger.Fatal("Error initializing tasks queue: one or more Kafka keys missing in Vault")
+	natsURL, err := sm.GetSecretStringFromConfig("NATS_URL")
+	if err != nil || strings.TrimSpace(natsURL) == "" {
+		logger.Fatal("Error initializing tasks queue: NATS_URL missing in Vault")
 	}
 
-	kafkaTasksCfg := queue.KafkaConfig{
-		Seeds:         []string{addr},
-		ConsumerGroup: tasksConsumerGroup,
-		Topic:         tasksConsumerTopic,
-		User:          kafkaUser,
-		Password:      kafkaPassword,
-
+	natsCfg := queue.NATSConfig{
+		URL:            natsURL,
+		Token:          optionalSecret(sm, "NATS_TOKEN"),
+		Stream:         queue.DefaultTasksStream,
+		Subject:        optionalSecretOrDefault(sm, "NATS_SUBJECT_TASKS", queue.DefaultTasksSubject),
+		Consumer:       optionalSecretOrDefault(sm, "NATS_CONSUMER_TASKS", queue.DefaultTasksConsumer),
 		ChannelBuffer:  cfg.Queue.ChannelBuffer,
 		RequestTimeout: cfg.Queue.RequestTimeout.Std(),
-		FlushInterval:  cfg.Queue.FlushInterval.Std(),
 	}
 
-	tasksQueue, err := queue.NewKafkaQueue(logger, &kafkaTasksCfg)
+	tasksQueue, err := queue.NewNATSQueue(logger, &natsCfg)
 	if err != nil {
 		logger.Fatal("Error initializing tasks queue:", err)
 	}
@@ -238,34 +231,42 @@ func initTasksQueue(logger *zap.SugaredLogger, sm manager.SecretManager, cfg app
 }
 
 func initRunsQueue(logger *zap.SugaredLogger, sm manager.SecretManager, cfg appconfig.Config) queue.Queue {
-	addr, err1 := sm.GetSecretStringFromConfig("KAFKA_ADDR")
-	kafkaUser, err2 := sm.GetSecretStringFromConfig("KAFKA_USERNAME")
-	kafkaPassword, err3 := sm.GetSecretStringFromConfig("KAFKA_PASSWORD")
-	runsConsumerGroup, err4 := sm.GetSecretStringFromConfig("KAFKA_RUNS_CONSUMER_GROUP")
-	runsConsumerTopic, err5 := sm.GetSecretStringFromConfig("KAFKA_TOPIC_RUNS")
-
-	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil {
-		logger.Fatal("Error: One or more Kafka keys missing in Vault config")
+	natsURL, err := sm.GetSecretStringFromConfig("NATS_URL")
+	if err != nil || strings.TrimSpace(natsURL) == "" {
+		logger.Fatal("Error initializing runs queue: NATS_URL missing in Vault")
 	}
 
-	kafkaRunsCfg := queue.KafkaConfig{
-		Seeds:         []string{addr},
-		ConsumerGroup: runsConsumerGroup,
-		Topic:         runsConsumerTopic,
-		User:          kafkaUser,
-		Password:      kafkaPassword,
-
+	natsCfg := queue.NATSConfig{
+		URL:            natsURL,
+		Token:          optionalSecret(sm, "NATS_TOKEN"),
+		Stream:         queue.DefaultRunsStream,
+		Subject:        optionalSecretOrDefault(sm, "NATS_SUBJECT_RUNS", queue.DefaultRunsSubject),
+		Consumer:       optionalSecretOrDefault(sm, "NATS_CONSUMER_RUNS", queue.DefaultRunsConsumer),
 		ChannelBuffer:  cfg.Queue.ChannelBuffer,
 		RequestTimeout: cfg.Queue.RequestTimeout.Std(),
-		FlushInterval:  cfg.Queue.FlushInterval.Std(),
 	}
 
-	runsQueue, err := queue.NewKafkaQueue(logger, &kafkaRunsCfg)
+	runsQueue, err := queue.NewNATSQueue(logger, &natsCfg)
 	if err != nil {
 		logger.Fatal("Error initializing runs queue:", err)
 	}
 
 	return runsQueue
+}
+
+func optionalSecret(sm manager.SecretManager, key string) string {
+	val, err := sm.GetSecretStringFromConfig(key)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(val)
+}
+
+func optionalSecretOrDefault(sm manager.SecretManager, key, fallback string) string {
+	if val := optionalSecret(sm, key); val != "" {
+		return val
+	}
+	return fallback
 }
 
 func initGraphSchema(logger *zap.SugaredLogger, pageRepo pages.PageRepo, sink documents.Sink, excluded func(string) bool, patterns []string) {

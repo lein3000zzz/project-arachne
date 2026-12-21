@@ -1,5 +1,5 @@
 // Command arachne-lite runs the search HTTP server and crawler worker in a
-// single process using env/file secrets and in-process queues (no Vault, Kafka,
+// single process using env/file secrets and in-process queues (no Vault, NATS,
 // or Jaeger required).
 package main
 

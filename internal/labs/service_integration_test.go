@@ -16,7 +16,6 @@ import (
 	"web-crawler/internal/runs"
 	"web-crawler/internal/uploads"
 
-	"github.com/twmb/franz-go/pkg/kgo"
 	"go.uber.org/zap"
 )
 
@@ -24,16 +23,14 @@ type fakeProducer struct {
 	runs []config.Run
 }
 
-func (p *fakeProducer) ProduceSync(_ context.Context, rs ...*kgo.Record) kgo.ProduceResults {
-	results := make(kgo.ProduceResults, len(rs))
-
-	for i, r := range rs {
-		var run config.Run
-		results[i] = kgo.ProduceResult{Record: r, Err: json.Unmarshal(r.Value, &run)}
-		p.runs = append(p.runs, run)
+func (p *fakeProducer) Publish(_ context.Context, payload []byte) error {
+	var run config.Run
+	if err := json.Unmarshal(payload, &run); err != nil {
+		return err
 	}
 
-	return results
+	p.runs = append(p.runs, run)
+	return nil
 }
 
 // A lab's source is crawled through the real runs service; the crawler saving

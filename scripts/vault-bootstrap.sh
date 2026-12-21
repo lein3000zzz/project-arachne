@@ -12,12 +12,11 @@ COMPOSE="${COMPOSE:-docker compose}"
 
 REDIS_PASSWORD="${REDIS_PASSWORD:-arachne-redis}"
 POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-arachne-postgres}"
-KAFKA_USERNAME="${KAFKA_USERNAME:-arachne}"
-KAFKA_PASSWORD="${KAFKA_PASSWORD:-arachne-secret}"
-KAFKA_TOPIC_TASKS="${KAFKA_TOPIC_TASKS:-arachne.tasks}"
-KAFKA_TOPIC_RUNS="${KAFKA_TOPIC_RUNS:-arachne.runs}"
-KAFKA_TASKS_CONSUMER_GROUP="${KAFKA_TASKS_CONSUMER_GROUP:-arachne-tasks}"
-KAFKA_RUNS_CONSUMER_GROUP="${KAFKA_RUNS_CONSUMER_GROUP:-arachne-runs}"
+NATS_TOKEN="${NATS_TOKEN:-}"
+NATS_SUBJECT_TASKS="${NATS_SUBJECT_TASKS:-arachne.tasks}"
+NATS_SUBJECT_RUNS="${NATS_SUBJECT_RUNS:-arachne.runs}"
+NATS_CONSUMER_TASKS="${NATS_CONSUMER_TASKS:-arachne-tasks}"
+NATS_CONSUMER_RUNS="${NATS_CONSUMER_RUNS:-arachne-runs}"
 CONFIG_PATH="${CONFIG_PATH:-configs/config.yml}"
 EMBEDDER="${EMBEDDER:-ollama}"
 CHAT="${CHAT:-local}"
@@ -38,7 +37,7 @@ case "$PROFILE" in
     VAULT_ADDRESS=http://vault:8200
     REDIS_URI=redis:6379
     POSTGRES_HOST=postgres:5432
-    KAFKA_ADDR=broker:9092
+    NATS_URL=nats://nats:4222
     OTLP_ENDPOINT=jaeger:4318
     MILVUS_ADDR=milvus:19530
     OLLAMA_URL=http://ollama:11434/v1
@@ -52,7 +51,7 @@ case "$PROFILE" in
     VAULT_ADDRESS=http://127.0.0.1:8200
     REDIS_URI=localhost:6379
     POSTGRES_HOST=localhost:5432
-    KAFKA_ADDR=localhost:29092
+    NATS_URL=nats://localhost:4222
     OTLP_ENDPOINT=localhost:4318
     MILVUS_ADDR=localhost:19530
     OLLAMA_URL=http://localhost:11434/v1
@@ -172,16 +171,25 @@ vault_auth kv put kv/main/redis \
   REDIS_PASSWORD="$REDIS_PASSWORD" >/dev/null
 vault_auth kv put kv/main/postgres \
   POSTGRES_DSN="postgres://arachne:${POSTGRES_PASSWORD}@${POSTGRES_HOST}/arachne?sslmode=disable" >/dev/null
-# Left behind by the Neo4j era; vault-config-manager would keep loading it.
+# Left behind by the Neo4j/Kafka eras; vault-config-manager would keep loading them.
 vault_auth kv metadata delete kv/main/neo4j >/dev/null 2>&1 || true
-vault_auth kv put kv/main/kafka \
-  KAFKA_ADDR="$KAFKA_ADDR" \
-  KAFKA_USERNAME="$KAFKA_USERNAME" \
-  KAFKA_PASSWORD="$KAFKA_PASSWORD" \
-  KAFKA_TOPIC_TASKS="$KAFKA_TOPIC_TASKS" \
-  KAFKA_TOPIC_RUNS="$KAFKA_TOPIC_RUNS" \
-  KAFKA_TASKS_CONSUMER_GROUP="$KAFKA_TASKS_CONSUMER_GROUP" \
-  KAFKA_RUNS_CONSUMER_GROUP="$KAFKA_RUNS_CONSUMER_GROUP" >/dev/null
+vault_auth kv metadata delete kv/main/kafka >/dev/null 2>&1 || true
+if [ -n "$NATS_TOKEN" ]; then
+  vault_auth kv put kv/main/nats \
+    NATS_URL="$NATS_URL" \
+    NATS_TOKEN="$NATS_TOKEN" \
+    NATS_SUBJECT_TASKS="$NATS_SUBJECT_TASKS" \
+    NATS_SUBJECT_RUNS="$NATS_SUBJECT_RUNS" \
+    NATS_CONSUMER_TASKS="$NATS_CONSUMER_TASKS" \
+    NATS_CONSUMER_RUNS="$NATS_CONSUMER_RUNS" >/dev/null
+else
+  vault_auth kv put kv/main/nats \
+    NATS_URL="$NATS_URL" \
+    NATS_SUBJECT_TASKS="$NATS_SUBJECT_TASKS" \
+    NATS_SUBJECT_RUNS="$NATS_SUBJECT_RUNS" \
+    NATS_CONSUMER_TASKS="$NATS_CONSUMER_TASKS" \
+    NATS_CONSUMER_RUNS="$NATS_CONSUMER_RUNS" >/dev/null
+fi
 vault_auth kv put kv/main/otel \
   OTLP_ENDPOINT="$OTLP_ENDPOINT" >/dev/null
 vault_auth kv put kv/main/milvus \

@@ -27,8 +27,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      broker:
-        condition: service_started
+      nats:
+        condition: service_healthy
       milvus:
         condition: service_healthy
       # Only the embedder picked by EMBEDDER (the compose profile) runs, and neither
@@ -62,6 +62,8 @@ services:
       GOMEMLIMIT: 1600MiB
     depends_on:
       postgres:
+        condition: service_healthy
+      nats:
         condition: service_healthy
       milvus:
         condition: service_healthy
@@ -173,25 +175,19 @@ services:
       retries: 5
       start_period: 5s
 
-  broker:
-    image: apache/kafka:latest
-    container_name: broker
-    env_file:
-      - deployments/kafka/kafka.env
+  nats:
+    image: nats:2.11-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
     volumes:
-      - ./deployments/kafka/kafka_server_jaas.conf:/etc/kafka/kafka_server_jaas.conf
+      - ./deployments/opt/nats:/data
     ports:
-      - "${KAFKA_PORT:-29092}:29092"
-
-  kafka-ui:
-    image: provectuslabs/kafka-ui:latest
-    profiles: [observability]
-    env_file:
-      - deployments/kafka/kafkaui.env
-    ports:
-      - "${KAFKA_UI_PORT:-8080}:8080"
-    depends_on:
-      - broker
+      - "${NATS_PORT:-4222}:4222"
+      - "${NATS_MONITOR_PORT:-8222}:8222"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8222/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     restart: unless-stopped
 
   jaeger:

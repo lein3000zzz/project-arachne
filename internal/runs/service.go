@@ -10,8 +10,6 @@ import (
 	"web-crawler/internal/uploads"
 	"web-crawler/internal/urlnorm"
 	"web-crawler/internal/utils"
-
-	"github.com/twmb/franz-go/pkg/kgo"
 )
 
 // Scope presets, besides an explicit URL prefix.
@@ -46,7 +44,7 @@ type Limits struct {
 }
 
 type Producer interface {
-	ProduceSync(ctx context.Context, rs ...*kgo.Record) kgo.ProduceResults
+	Publish(ctx context.Context, payload []byte) error
 }
 
 type Service struct {
@@ -82,7 +80,7 @@ func (s *Service) Prepare(req Request) (Request, error) {
 	return Request{URL: run.StartURL, Depth: run.MaxDepth, Links: run.MaxLinks, Scope: req.Scope, UseCache: req.UseCache, Render: req.Render}, nil
 }
 
-// Submit records the run, then puts it on the runs topic, where the crawler takes
+// Submit records the run, then puts it on the runs queue, where the crawler takes
 // it as it would one from `make crawl`.
 func (s *Service) Submit(ctx context.Context, req Request, origin Origin) (Run, error) {
 	run, err := s.build(req)
@@ -101,7 +99,7 @@ func (s *Service) Submit(ctx context.Context, req Request, origin Origin) (Run, 
 		return Run{}, err
 	}
 
-	if err := s.producer.ProduceSync(ctx, &kgo.Record{Value: payload}).FirstErr(); err != nil {
+	if err := s.producer.Publish(ctx, payload); err != nil {
 		_ = s.store.Finished(context.WithoutCancel(ctx), run, "could not be queued")
 		return Run{}, fmt.Errorf("queueing the run: %w", err)
 	}

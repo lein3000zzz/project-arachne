@@ -24,7 +24,7 @@ type QueueProcessor struct {
 	runsConsumer  chan *config.Run
 }
 
-func NewTaskProcessorKafka(logger *zap.SugaredLogger, tasksQueue queue.Queue, runQueue queue.Queue, runStateManager runstates.RunStateManager) *QueueProcessor {
+func NewTaskProcessor(logger *zap.SugaredLogger, tasksQueue queue.Queue, runQueue queue.Queue, runStateManager runstates.RunStateManager) *QueueProcessor {
 	return &QueueProcessor{
 		logger:          logger,
 		tasksQueue:      tasksQueue,
@@ -105,15 +105,15 @@ func (p *QueueProcessor) QueueRun(run *config.Run) {
 }
 
 // StartTaskConsumer hands tasks to the crawl workers with the message's ack
-// attached. A message that is not a valid task is acked at once: left unacked it
-// would hold back the commit point of its partition forever.
+// attached. A message that is not a valid task is acked at once so it is not
+// redelivered indefinitely.
 func (p *QueueProcessor) StartTaskConsumer() {
 	go p.tasksQueue.StartQueueConsumer()
 	go p.tasksQueue.StartQueueProducer()
 
 	defer close(p.tasksConsumer)
 
-	p.logger.Info("StartTaskConsumer started, waiting for tasks from Kafka...")
+	p.logger.Info("StartTaskConsumer started, waiting for tasks from queue...")
 
 	for msg := range p.tasksQueue.GetConsumerChan() {
 		task := new(config.Task)

@@ -17,15 +17,12 @@ import (
 	"web-crawler/internal/endpoints"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/openalex"
+	"web-crawler/internal/processor/queue"
 	"web-crawler/internal/rerank"
 	"web-crawler/internal/review"
 	"web-crawler/internal/tika"
 	"web-crawler/internal/vectorstore"
 	"web-crawler/internal/websearch"
-
-	"github.com/twmb/franz-go/pkg/kgo"
-	"github.com/twmb/franz-go/pkg/sasl/plain"
-	"github.com/twmb/franz-go/plugin/kotel"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -413,27 +410,27 @@ func NewReranker(logger *zap.SugaredLogger, cfg appconfig.Config, sm manager.Sec
 	return client
 }
 
-// NewRunsProducer publishes to the runs topic, where the crawler takes runs from.
-func NewRunsProducer(logger *zap.SugaredLogger, sm manager.SecretManager) *kgo.Client {
-	addr, err1 := sm.GetSecretStringFromConfig("KAFKA_ADDR")
-	user, err2 := sm.GetSecretStringFromConfig("KAFKA_USERNAME")
-	password, err3 := sm.GetSecretStringFromConfig("KAFKA_PASSWORD")
-	topic, err4 := sm.GetSecretStringFromConfig("KAFKA_TOPIC_RUNS")
-
-	if err := errors.Join(err1, err2, err3, err4); err != nil {
-		logger.Fatal("Kafka settings missing in Vault:", err)
+// NewRunsProducer publishes to the runs JetStream stream, where the crawler takes runs from.
+func NewRunsProducer(logger *zap.SugaredLogger, sm manager.SecretManager) *queue.NATSPublisher {
+	natsURL, err := sm.GetSecretStringFromConfig("NATS_URL")
+	if err != nil || strings.TrimSpace(natsURL) == "" {
+		logger.Fatal("NATS_URL is missing in Vault")
 	}
 
-	client, err := kgo.NewClient(
-		kgo.SeedBrokers(addr),
-		kgo.DefaultProduceTopic(topic),
-		kgo.AllowAutoTopicCreation(),
-		kgo.SASL(plain.Auth{User: user, Pass: password}.AsMechanism()),
-		kgo.WithHooks(kotel.NewKotel().Hooks()),
-	)
+	subject := strings.TrimSpace(optionalSecret(sm, "NATS_SUBJECT_RUNS"))
+	if subject == "" {
+		subject = queue.DefaultRunsSubject
+	}
+
+	publisher, err := queue.NewNATSPublisher(logger, &queue.NATSConfig{
+		URL:     natsURL,
+		Token:   optionalSecret(sm, "NATS_TOKEN"),
+		Stream:  queue.DefaultRunsStream,
+		Subject: subject,
+	})
 	if err != nil {
-		logger.Fatal("Error creating the Kafka producer:", err)
+		logger.Fatal("Error creating the NATS runs publisher:", err)
 	}
 
-	return client
+	return publisher
 }
