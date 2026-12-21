@@ -3934,7 +3934,6 @@ body.v2-atlas-body {
   font-size: 0.96rem;
   line-height: 1.65;
   color: var(--fg);
-  white-space: pre-wrap;
   word-break: break-word;
 }
 
