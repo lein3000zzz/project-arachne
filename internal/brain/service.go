@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -137,6 +138,23 @@ func (s *Service) Resolve(ctx context.Context, ownerID string, filter ScopeFilte
 		}
 	}
 
+	var relations []ThemeRelation
+	if hs, ok := s.store.(HierarchyStore); ok && (len(filter.Include) > 0 || len(filter.Exclude) > 0) {
+		rawRels, err := hs.ListThemeRelations(ctx, ownerID)
+		if err != nil {
+			return ScopeResolution{}, err
+		}
+		for _, rel := range rawRels {
+			if _, okP := owned[rel.ParentID]; !okP {
+				continue
+			}
+			if _, okC := owned[rel.ChildID]; !okC {
+				continue
+			}
+			relations = append(relations, rel)
+		}
+	}
+
 	incTags := NormalizeTags(filter.IncludeTags)
 	excTags := NormalizeTags(filter.ExcludeTags)
 	hasTagFilter := len(incTags) > 0 || len(excTags) > 0
@@ -145,7 +163,9 @@ func (s *Service) Resolve(ctx context.Context, ownerID string, filter ScopeFilte
 	if len(filter.Include) == 0 || hasTagFilter {
 		needed = ownedIDs
 	} else {
-		needed = dedupeUUIDs(append(slices.Clone(filter.Include), filter.Exclude...))
+		incExpanded := ExpandDescendants(relations, filter.Include)
+		excExpanded := ExpandDescendants(relations, filter.Exclude)
+		needed = dedupeUUIDs(append(incExpanded, excExpanded...))
 	}
 
 	var topicToPages map[uuid.UUID][]string
@@ -167,6 +187,34 @@ func (s *Service) Resolve(ctx context.Context, ownerID string, filter ScopeFilte
 			return ScopeResolution{}, err
 		}
 		tagToPages = BuildTagToPages(topicTags, topicToPages, pageTags)
+	}
+
+	effectiveTopicToPages := topicToPages
+	if len(relations) > 0 && len(topicToPages) > 0 {
+		// Expand each included/excluded topic's effective page set to cover its
+		// 'contains' descendants so MatchAll intersects theme subtrees properly
+		// while explicit -Exclude still overrides included ancestors.
+		effectiveTopicToPages = maps.Clone(topicToPages)
+		expandInto := func(seeds []uuid.UUID) {
+			for _, id := range dedupeUUIDs(seeds) {
+				desc := ExpandDescendants(relations, []uuid.UUID{id})
+				if len(desc) <= 1 {
+					continue
+				}
+				merged := make(map[string]struct{})
+				for _, d := range desc {
+					addTopicPages(merged, topicToPages[d])
+				}
+				urls := make([]string, 0, len(merged))
+				for u := range merged {
+					urls = append(urls, u)
+				}
+				slices.Sort(urls)
+				effectiveTopicToPages[id] = urls
+			}
+		}
+		expandInto(filter.Include)
+		expandInto(filter.Exclude)
 	}
 
 	urlSet := make(map[string]struct{})
@@ -199,7 +247,7 @@ func (s *Service) Resolve(ctx context.Context, ownerID string, filter ScopeFilte
 		}
 	}
 
-	return ResolveScopeWithTags(filter, ownedIDs, topicToPages, tagToPages, claimCounts), nil
+	return ResolveScopeWithTags(filter, ownedIDs, effectiveTopicToPages, tagToPages, claimCounts), nil
 }
 
 func (s *Service) ListTags(ctx context.Context, ownerID string) ([]TagSummary, error) {
@@ -488,4 +536,155 @@ func (s *Service) TopicsForPage(ctx context.Context, ownerID string, pageURL str
 	}
 
 	return topics, nil
+}
+
+func (s *Service) GetHierarchy(ctx context.Context, ownerID string) (ThemeHierarchy, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return ThemeHierarchy{}, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+
+	topics, err := s.store.ListTopics(ctx, ownerID)
+	if err != nil {
+		return ThemeHierarchy{}, err
+	}
+
+	var relations []ThemeRelation
+	if hs, ok := s.store.(HierarchyStore); ok {
+		relations, err = hs.ListThemeRelations(ctx, ownerID)
+		if err != nil {
+			return ThemeHierarchy{}, err
+		}
+	}
+
+	return BuildThemeHierarchy(topics, relations), nil
+}
+
+func (s *Service) NestTheme(ctx context.Context, ownerID string, parentID, childID uuid.UUID, relation string) error {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if parentID == uuid.Nil || childID == uuid.Nil {
+		return fmt.Errorf("%w: parent_id and child_id are required", ErrInvalid)
+	}
+
+	rel, err := NormalizeRelation(relation)
+	if err != nil {
+		return err
+	}
+	if parentID == childID {
+		if rel == RelationContains {
+			return ErrCycle
+		}
+		return fmt.Errorf("%w: parent_id and child_id must differ", ErrInvalid)
+	}
+
+	hs, ok := s.store.(HierarchyStore)
+	if !ok {
+		return ErrUnsupported
+	}
+
+	return hs.UpsertThemeRelation(ctx, ownerID, parentID, childID, rel)
+}
+
+func (s *Service) UnnestTheme(ctx context.Context, ownerID string, parentID, childID uuid.UUID) error {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if parentID == uuid.Nil || childID == uuid.Nil {
+		return fmt.Errorf("%w: parent_id and child_id are required", ErrInvalid)
+	}
+
+	hs, ok := s.store.(HierarchyStore)
+	if !ok {
+		return ErrUnsupported
+	}
+
+	return hs.DeleteThemeRelation(ctx, ownerID, parentID, childID)
+}
+
+func (s *Service) MergeThemes(ctx context.Context, ownerID string, targetID, sourceID uuid.UUID) (MergeResult, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return MergeResult{}, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if targetID == uuid.Nil || sourceID == uuid.Nil {
+		return MergeResult{}, fmt.Errorf("%w: target_id and source_id are required", ErrInvalid)
+	}
+	if targetID == sourceID {
+		return MergeResult{}, fmt.Errorf("%w: cannot merge a theme into itself", ErrInvalid)
+	}
+
+	hs, ok := s.store.(HierarchyStore)
+	if !ok {
+		return MergeResult{}, ErrUnsupported
+	}
+
+	res, err := hs.MergeThemes(ctx, ownerID, targetID, sourceID)
+	if err != nil {
+		return MergeResult{}, err
+	}
+
+	if recomputed, rErr := s.RecomputeTopicTags(ctx, ownerID, targetID); rErr == nil {
+		res.Tags = recomputed
+	}
+	if res.Tags == nil {
+		res.Tags = []string{}
+	}
+
+	return res, nil
+}
+
+func (s *Service) SuggestOverlaps(ctx context.Context, ownerID string, topicID uuid.UUID) ([]ThemeOverlap, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, fmt.Errorf("%w: owner_id is required", ErrInvalid)
+	}
+	if topicID == uuid.Nil {
+		return nil, fmt.Errorf("%w: topic_id is required", ErrInvalid)
+	}
+
+	topics, err := s.store.ListTopics(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		target TopicSummary
+		found  bool
+	)
+	for _, t := range topics {
+		if t.ID == topicID {
+			target = t
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, ErrNotFound
+	}
+
+	var (
+		relations    []ThemeRelation
+		sharedCounts map[uuid.UUID]int
+	)
+	if hs, ok := s.store.(HierarchyStore); ok {
+		relations, err = hs.ListThemeRelations(ctx, ownerID)
+		if err != nil {
+			return nil, err
+		}
+		sharedCounts, err = hs.SharedSourceCounts(ctx, ownerID, topicID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	overlaps := ComputeThemeOverlaps(target, topics, relations, sharedCounts)
+	if overlaps == nil {
+		return []ThemeOverlap{}, nil
+	}
+
+	return overlaps, nil
 }
