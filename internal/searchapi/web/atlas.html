@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Atlas · Arachne</title>
-<meta name="description" content="Whole-brain Obsidian-style visual knowledge atlas across topics, citations, and claims">
+<meta name="description" content="Whole-brain visual knowledge atlas across overview, ideas graph, sources graph, nested themes, and timeline">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <script>
 (function () {
@@ -66,7 +66,9 @@
 <section class="v2-atlas-bar" aria-label="Atlas controls">
   <div class="v2-atlas-group">
     <div class="v2-mode-pills" id="atlasModeSwitch" role="group" aria-label="Visualization mode">
-      <button type="button" class="v2-mode-pill" data-atlas-mode="constellation" aria-pressed="true">Graph</button>
+      <button type="button" class="v2-mode-pill" data-atlas-mode="overview" aria-pressed="true">Overview</button>
+      <button type="button" class="v2-mode-pill" data-atlas-mode="ideas" aria-pressed="false">Ideas</button>
+      <button type="button" class="v2-mode-pill" data-atlas-mode="constellation" aria-pressed="false">Sources</button>
       <button type="button" class="v2-mode-pill" data-atlas-mode="tree" aria-pressed="false">Tree</button>
       <button type="button" class="v2-mode-pill" data-atlas-mode="timeline" aria-pressed="false">Timeline</button>
     </div>
@@ -82,17 +84,19 @@
   </div>
 
   <div class="v2-atlas-group">
-    <button type="button" class="v2-toggle-pill" id="layerClaims" aria-pressed="false">Claims</button>
+    <button type="button" class="v2-toggle-pill" id="layerClaims" aria-pressed="false" hidden>Claims</button>
     <button type="button" class="v2-toggle-pill red-pill" id="filterContradictions" aria-pressed="false" hidden>Contested</button>
-    <input id="atlasSearch" class="v2-search-inline" type="search" placeholder="Search…" autocomplete="off" aria-label="Search nodes">
+    <input id="atlasSearch" class="v2-search-inline" type="search" placeholder="Search…" autocomplete="off" aria-label="Search atlas">
     <span class="v2-atlas-counter" id="atlasCounter" aria-live="polite"></span>
-    <button type="button" class="v2-btn subtle xs" id="atlasFit" title="Fit graph to viewport">Fit</button>
+    <button type="button" class="v2-btn subtle xs" id="atlasFit" title="Fit graph to viewport" hidden>Fit</button>
+    <button type="button" class="v2-btn primary xs" id="atlasNewNoteBtn" title="Create personal note or open question">+ New Note</button>
   </div>
 </section>
 
 <!-- Full-Viewport Stage -->
 <main id="atlasStage" class="v2-atlas-stage">
-  <div id="atlasCanvas" class="v2-atlas-canvas" role="img" aria-label="Global knowledge graph"></div>
+  <div id="atlasOverview" class="v2-atlas-overview" aria-label="Atlas overview dashboard"></div>
+  <div id="atlasCanvas" class="v2-atlas-canvas" hidden role="img" aria-label="Global knowledge graph"></div>
   <div id="atlasTree" class="v2-atlas-tree" hidden aria-label="Knowledge taxonomy tree"></div>
   <div id="atlasTimeline" class="v2-atlas-timeline" hidden></div>
 
@@ -112,6 +116,65 @@
   </aside>
 </main>
 
+<!-- New Personal Note / Concept Modal -->
+<div class="v2-backdrop" id="newNoteBackdrop" hidden></div>
+<div class="v2-modal v2-note-modal" id="newNoteModal" role="dialog" aria-modal="true" aria-labelledby="newNoteTitle" hidden>
+  <div class="v2-drawer-head">
+    <h2 class="v2-drawer-title" id="newNoteTitle">New Personal Note / Concept</h2>
+    <button type="button" class="v2-btn subtle xs" id="closeNewNoteBtn" aria-label="Close modal">Esc ✕</button>
+  </div>
+  <form id="newNoteForm" class="v2-modal-body">
+    <p class="v2-field-hint">Saved with <code>user_note</code> authorship so personal thoughts stay distinct from source-verified concepts.</p>
+    <div class="v2-form-grid-2">
+      <div class="v2-field">
+        <label class="v2-field-label" for="nnTitle">Title</label>
+        <input id="nnTitle" class="v2-input" type="text" placeholder="e.g. Retrieval latency vs recall trade-off" maxlength="180" required autocomplete="off">
+      </div>
+      <div class="v2-field">
+        <label class="v2-field-label" for="nnKind">Kind</label>
+        <select id="nnKind" class="v2-select">
+          <option value="user_note">User Note</option>
+          <option value="question">Open Question</option>
+          <option value="thesis">Thesis / Hypothesis</option>
+          <option value="concept">Concept Draft</option>
+          <option value="mechanism">Mechanism</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="v2-field">
+      <label class="v2-field-label" for="nnSummary">Summary (1–2 sentences)</label>
+      <input id="nnSummary" class="v2-input" type="text" placeholder="Concise synthesis or claim…" maxlength="400" autocomplete="off">
+    </div>
+
+    <div class="v2-field">
+      <label class="v2-field-label" for="nnBody">Markdown Notes</label>
+      <textarea id="nnBody" class="v2-textarea" placeholder="Write Markdown notes, hypotheses, or evidence sketches…" maxlength="12000"></textarea>
+    </div>
+
+    <div class="v2-field">
+      <label class="v2-field-label" for="nnTags">Tags (comma-separated)</label>
+      <input id="nnTags" class="v2-input" type="text" placeholder="e.g. retrieval, latency, benchmarks" autocomplete="off">
+    </div>
+
+    <div class="v2-field">
+      <label class="v2-field-label" for="nnQuestions">Open Questions (optional, one per line)</label>
+      <textarea id="nnQuestions" class="v2-textarea" placeholder="What remains unverified or needs a follow-up test?"></textarea>
+    </div>
+
+    <div class="v2-field" id="nnThemesField">
+      <span class="v2-field-label">Link to Themes</span>
+      <div class="v2-note-theme-picks" id="nnThemesList"></div>
+    </div>
+
+    <div class="v2-form-row">
+      <button type="submit" class="v2-btn primary sm" id="nnSubmit">Save Note</button>
+      <button type="button" class="v2-btn subtle sm" id="nnCancel">Cancel</button>
+      <span class="v2-inline-status" id="nnStatus" aria-live="polite"></span>
+    </div>
+  </form>
+</div>
+
 <!-- Provenance Chain Slide-Over Drawer -->
 <div class="v2-backdrop" id="provBackdrop" hidden></div>
 <aside class="v2-drawer" id="provDrawer" role="dialog" aria-modal="true" aria-labelledby="provTitle" hidden>
@@ -128,22 +191,52 @@
 <script src="/static/cytoscape.min.js"></script>
 <script>
 (function () {
+  const RELATION_OPTIONS = [
+    { id: "relates_to", label: "relates to" },
+    { id: "part_of", label: "part of" },
+    { id: "causes", label: "causes" },
+    { id: "enables", label: "enables" },
+    { id: "depends_on", label: "depends on" },
+    { id: "evolves_from", label: "evolves from" },
+    { id: "answers", label: "answers" },
+    { id: "contrasts_with", label: "contrasts with" },
+    { id: "refutes", label: "refutes" },
+  ];
+
   let userTags = []; // [{ tag, topic_count, page_count }]
+  let overviewData = null;
+  let overviewLoaded = false;
+
+  let ideasGraph = { nodes: [], edges: [], stats: {} };
+  let ideasNodeByID = new Map();
+  let ideasLoaded = false;
+
   let graph = { nodes: [], edges: [], timeline: [], stats: {} };
   let nodeByID = new Map();
-  let cy = null;
+  let sourcesLoaded = false;
 
-  let vizMode = "constellation"; // constellation | tree | timeline
+  let hierarchyData = { topics: [], relations: [], roots: [], children_by_parent: {}, parents_by_child: {} };
+  let hierarchyLoaded = false;
+
+  let cy = null;
+  let cyOwnerMode = ""; // "ideas" | "constellation"
+
+  let vizMode = "overview"; // overview | ideas | constellation | tree | timeline
+  let treeSubMode = "ideas"; // ideas | sources
   let matchMode = "any";
   const tagState = new Map(); // tag -> "include" | "exclude"
   let initialTopicInclude = "";
+  let initialConceptID = "";
   let showClaims = false;
   let onlyContradictions = false;
   let selectedNodeID = "";
+  let selectedConceptID = "";
   let usagePaused = false;
   const treeExpanded = new Set();
   const treeShowAll = new Set();
   let treeInitialized = false;
+  let overviewStatusMsg = "";
+  let overviewStatusErr = false;
 
   function bmBtn(item, opts) {
     return window.ArachneBookmarks ? window.ArachneBookmarks.makeButton(item, opts) : null;
@@ -176,6 +269,111 @@
     return b - a;
   }
 
+  function truncate(s, max) {
+    s = String(s || "").trim();
+    return s.length > max ? s.slice(0, max - 1) + "…" : s;
+  }
+
+  function fmtCompact(n) {
+    n = Number(n) || 0;
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+    if (n >= 1000) return (n / 1000).toFixed(1) + "k";
+    return String(n);
+  }
+
+  function isUserNoteObj(c) {
+    if (!c) return false;
+    return c.authorship === "user_note" || c.kind === "user_note";
+  }
+
+  function authorshipBadge(c) {
+    if (isUserNoteObj(c)) {
+      return el("span", { class: "v2-auth-badge is-user-note" }, "User note");
+    }
+    const lbl = c && c.authorship === "agent_verified" ? "Agent-verified" : "Source-verified";
+    return el("span", { class: "v2-auth-badge is-verified" }, lbl);
+  }
+
+  function epistemicPill(status, contested) {
+    const st = contested ? "contested" : (status || "thin");
+    const cls = st === "contested" ? "v2-pill red"
+      : st === "consensus" ? "v2-pill ok"
+      : st === "thin" ? "v2-pill warn"
+      : "v2-pill";
+    return el("span", { class: cls }, st.replaceAll("_", " "));
+  }
+
+  function matchesTagScope(itemTags) {
+    const { include_tags, exclude_tags } = getTagScopeArrays();
+    if (!include_tags.length && !exclude_tags.length) return true;
+    const set = new Set((Array.isArray(itemTags) ? itemTags : []).map(normalizeTag));
+    for (const ex of exclude_tags) {
+      if (set.has(ex)) return false;
+    }
+    if (!include_tags.length) return true;
+    if (matchMode === "all") return include_tags.every((tg) => set.has(tg));
+    return include_tags.some((tg) => set.has(tg));
+  }
+
+  // ---- Safe Minimal Markdown Renderer for Concept Bodies ----
+  function renderConceptInline(text) {
+    const nodes = [];
+    const re = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) nodes.push(text.slice(last, m.index));
+      const tok = m[0];
+      if (tok.startsWith("**") && tok.endsWith("**")) nodes.push(el("strong", {}, tok.slice(2, -2)));
+      else if (tok.startsWith("`") && tok.endsWith("`")) nodes.push(el("code", {}, tok.slice(1, -1)));
+      else if (tok.startsWith("*") && tok.endsWith("*")) nodes.push(el("em", {}, tok.slice(1, -1)));
+      last = m.index + tok.length;
+    }
+    if (last < text.length) nodes.push(text.slice(last));
+    return nodes;
+  }
+
+  function renderConceptMarkdown(md) {
+    const wrap = el("div", { class: "v2-prose v2-concept-prose" });
+    const raw = String(md || "").trim();
+    if (!raw) return wrap;
+    const blocks = raw.split(/\n{2,}/);
+    for (const block of blocks) {
+      const lines = block.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
+      if (!lines.length) continue;
+      if (lines[0].trim().startsWith("```")) {
+        const codeLines = lines.slice(1, lines[lines.length - 1].trim().startsWith("```") ? -1 : undefined);
+        wrap.append(el("pre", {}, el("code", {}, codeLines.join("\n"))));
+        continue;
+      }
+      if (lines.every((l) => /^[-*•]\s+/.test(l.trim()))) {
+        wrap.append(el("ul", {}, lines.map((l) => el("li", {}, ...renderConceptInline(l.trim().replace(/^[-*•]\s+/, ""))))));
+        continue;
+      }
+      if (lines.every((l) => /^\d+\.\s+/.test(l.trim()))) {
+        wrap.append(el("ol", {}, lines.map((l) => el("li", {}, ...renderConceptInline(l.trim().replace(/^\d+\.\s+/, ""))))));
+        continue;
+      }
+      if (lines.every((l) => l.trim().startsWith(">"))) {
+        wrap.append(el("blockquote", {}, ...renderConceptInline(lines.map((l) => l.trim().replace(/^>\s?/, "")).join(" "))));
+        continue;
+      }
+      const hm = lines[0].trim().match(/^(#{1,4})\s+(.+)/);
+      if (lines.length === 1 && hm) {
+        const tag = "h" + Math.min(4, hm[1].length + 1);
+        wrap.append(el(tag, {}, ...renderConceptInline(hm[2])));
+        continue;
+      }
+      const pNodes = [];
+      lines.forEach((line, i) => {
+        if (i > 0) pNodes.push(el("br", {}));
+        pNodes.push(...renderConceptInline(line.trim()));
+      });
+      wrap.append(el("p", {}, ...pNodes));
+    }
+    return wrap;
+  }
+
   // ---- Topbar Auth, Menu & Usage ----
   api("/api/me").then((me) => {
     if (me && me.username) {
@@ -192,13 +390,6 @@
     const menu = $("topMenu");
     if (menu.open && !menu.contains(e.target)) menu.open = false;
   });
-
-  function fmtCompact(n) {
-    n = Number(n) || 0;
-    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
-    if (n >= 1000) return (n / 1000).toFixed(1) + "k";
-    return String(n);
-  }
 
   async function loadUsage() {
     try {
@@ -269,6 +460,15 @@
     $("atlasTagSuggestions").replaceChildren(...opts);
   }
 
+  function onScopeChanged() {
+    sourcesLoaded = false;
+    if (vizMode === "constellation" || vizMode === "timeline" || (vizMode === "tree" && treeSubMode === "sources")) {
+      loadSourcesGraph().then(() => renderCurrentView());
+    } else {
+      renderCurrentView();
+    }
+  }
+
   function renderTagPills() {
     const { include_tags, exclude_tags } = getTagScopeArrays();
     const hasActive = include_tags.length > 0 || exclude_tags.length > 0 || Boolean(initialTopicInclude);
@@ -295,7 +495,7 @@
           else if (st === "include") tagState.set(tag, "exclude");
           else tagState.delete(tag);
           renderTagPills();
-          loadGraph();
+          onScopeChanged();
         },
       }, prefix ? `${prefix}#${tag}` : `#${tag}`);
     }));
@@ -315,21 +515,21 @@
       if (op.state === "exclude") tagState.set(op.tag, "exclude");
     }
     renderTagPills();
-    loadGraph();
+    onScopeChanged();
   });
 
   $("atlasMatchAny").addEventListener("click", () => {
     matchMode = "any";
     $("atlasMatchAny").setAttribute("aria-pressed", "true");
     $("atlasMatchAll").setAttribute("aria-pressed", "false");
-    loadGraph();
+    onScopeChanged();
   });
 
   $("atlasMatchAll").addEventListener("click", () => {
     matchMode = "all";
     $("atlasMatchAny").setAttribute("aria-pressed", "false");
     $("atlasMatchAll").setAttribute("aria-pressed", "true");
-    loadGraph();
+    onScopeChanged();
   });
 
   $("atlasClearScope").addEventListener("click", () => {
@@ -339,18 +539,28 @@
     $("atlasMatchAny").setAttribute("aria-pressed", "true");
     $("atlasMatchAll").setAttribute("aria-pressed", "false");
     renderTagPills();
-    loadGraph();
+    onScopeChanged();
   });
 
-  // ---- Mode & Claims Toggle ----
-  $("atlasModeSwitch").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-atlas-mode]");
-    if (!btn) return;
-    vizMode = btn.dataset.atlasMode;
+  // ---- Mode Switching (Lazy-Loading) ----
+  function syncModePills() {
     document.querySelectorAll("#atlasModeSwitch .v2-mode-pill").forEach((b) => {
       b.setAttribute("aria-pressed", String(b.dataset.atlasMode === vizMode));
     });
+  }
+
+  async function switchMode(nextMode) {
+    if (!["overview", "ideas", "constellation", "tree", "timeline"].includes(nextMode)) return;
+    vizMode = nextMode;
+    syncModePills();
+    await ensureDataForMode(vizMode);
     renderCurrentView();
+  }
+
+  $("atlasModeSwitch").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-atlas-mode]");
+    if (!btn) return;
+    switchMode(btn.dataset.atlasMode);
   });
 
   $("layerClaims").addEventListener("click", () => {
@@ -362,10 +572,8 @@
       $("filterContradictions").setAttribute("aria-pressed", "false");
     }
     if (showClaims && vizMode === "timeline") {
-      vizMode = "constellation";
-      document.querySelectorAll("#atlasModeSwitch .v2-mode-pill").forEach((b) => {
-        b.setAttribute("aria-pressed", String(b.dataset.atlasMode === "constellation"));
-      });
+      switchMode("constellation");
+      return;
     }
     renderCurrentView();
   });
@@ -390,8 +598,9 @@
       const lbl = String(n.data("label") || "").toLowerCase();
       const dom = String(n.data("domain") || "").toLowerCase();
       const subj = String(n.data("subject") || "").toLowerCase();
+      const summary = String(n.data("summary") || "").toLowerCase();
       const tags = String(n.data("tagsText") || "").toLowerCase();
-      return lbl.includes(q) || dom.includes(q) || subj.includes(q) || tags.includes(q);
+      return lbl.includes(q) || dom.includes(q) || subj.includes(q) || summary.includes(q) || tags.includes(q);
     });
     if (matched.length) {
       cy.elements().addClass("is-dim");
@@ -426,6 +635,10 @@
   }
 
   $("atlasSearch").addEventListener("input", () => {
+    if (vizMode === "overview") {
+      renderOverview();
+      return;
+    }
     if (vizMode === "timeline") {
       renderTimeline();
       return;
@@ -438,7 +651,7 @@
     applyAtlasSearchFilter(true);
   });
 
-  // ---- Load Tags & Atlas Graph ----
+  // ---- Lazy Data Loaders ----
   async function loadTags() {
     try {
       const res = await api("/api/brain/tags");
@@ -450,7 +663,48 @@
     renderTagPills();
   }
 
-  async function loadGraph() {
+  async function loadOverview(force) {
+    if (overviewLoaded && !force) return;
+    $("atlasEmpty").hidden = false;
+    $("atlasEmptyMsg").textContent = "Loading atlas overview…";
+    try {
+      overviewData = await api("/api/atlas/overview");
+      overviewLoaded = true;
+    } catch (err) {
+      overviewData = {
+        stats: {},
+        themes: [],
+        keystone_concepts: [],
+        hidden_bridges: [],
+        contested_concepts: [],
+        open_questions: [],
+        theme_suggestions: [],
+      };
+      overviewLoaded = true;
+      overviewStatusErr = true;
+      overviewStatusMsg = err.message || "Overview unavailable.";
+    }
+    $("atlasEmpty").hidden = true;
+  }
+
+  async function loadIdeasGraph(force) {
+    if (ideasLoaded && !force) return;
+    $("atlasEmpty").hidden = false;
+    $("atlasEmptyMsg").textContent = "Loading ideas graph…";
+    try {
+      ideasGraph = await api("/api/atlas/ideas");
+      ideasLoaded = true;
+    } catch (err) {
+      ideasGraph = { nodes: [], edges: [], stats: {} };
+      ideasLoaded = true;
+      $("atlasEmpty").hidden = false;
+      $("atlasEmptyMsg").textContent = err.message || "Ideas graph is unavailable.";
+    }
+    ideasNodeByID = new Map((ideasGraph.nodes || []).map((n) => [n.id, n]));
+  }
+
+  async function loadSourcesGraph(force) {
+    if (sourcesLoaded && !force) return;
     const { include_tags, exclude_tags } = getTagScopeArrays();
     const params = new URLSearchParams();
     if (include_tags.length) params.set("include_tags", include_tags.join(","));
@@ -461,26 +715,88 @@
     }
 
     $("atlasEmpty").hidden = false;
-    $("atlasEmptyMsg").textContent = "Loading atlas…";
+    $("atlasEmptyMsg").textContent = "Loading sources graph…";
 
     try {
       graph = await api("/api/atlas/graph" + (params.toString() ? "?" + params : ""));
+      sourcesLoaded = true;
     } catch (err) {
       graph = { nodes: [], edges: [], timeline: [], stats: {} };
+      sourcesLoaded = true;
       $("atlasEmpty").hidden = false;
-      $("atlasEmptyMsg").textContent = err.message || "Atlas graph is unavailable.";
-      return;
+      $("atlasEmptyMsg").textContent = err.message || "Sources graph is unavailable.";
     }
-
     nodeByID = new Map((graph.nodes || []).map((n) => [n.id, n]));
-    updateStats();
-    renderCurrentView();
-    if (selectedNodeID && nodeByID.has(selectedNodeID)) {
-      inspectNode(nodeByID.get(selectedNodeID));
+  }
+
+  async function loadHierarchy(force) {
+    if (hierarchyLoaded && !force) return;
+    try {
+      const h = await api("/api/brain/hierarchy");
+      hierarchyData = h || { topics: [], relations: [], roots: [], children_by_parent: {}, parents_by_child: {} };
+    } catch (_) {
+      hierarchyData = { topics: [], relations: [], roots: [], children_by_parent: {}, parents_by_child: {} };
+    }
+    hierarchyLoaded = true;
+  }
+
+  async function ensureDataForMode(mode) {
+    if (mode === "overview") {
+      await loadOverview(false);
+    } else if (mode === "ideas") {
+      await loadIdeasGraph(false);
+    } else if (mode === "constellation" || mode === "timeline") {
+      await loadSourcesGraph(false);
+    } else if (mode === "tree") {
+      const jobs = [loadHierarchy(false)];
+      if (treeSubMode === "ideas") jobs.push(loadIdeasGraph(false));
+      else jobs.push(loadSourcesGraph(false));
+      await Promise.all(jobs);
     }
   }
 
+  async function refreshKnowledgeViews() {
+    overviewLoaded = false;
+    ideasLoaded = false;
+    hierarchyLoaded = false;
+    await ensureDataForMode(vizMode);
+    renderCurrentView();
+  }
+
+  // ---- Stats Counter in Toolbar ----
   function updateStats() {
+    if (vizMode === "overview" && overviewData) {
+      const st = overviewData.stats || {};
+      const parts = [
+        `${st.topics || 0} topics`,
+        `${st.concepts || 0} concepts`,
+        `${st.user_notes || 0} notes`,
+        `${st.hidden_bridges || 0} bridges`,
+      ];
+      const nodes = [parts.join(" · ")];
+      if ((st.contested_concepts || 0) > 0) {
+        nodes.push(" · ", el("span", { class: "v2-atlas-counter-red" }, `${st.contested_concepts} contested`));
+      }
+      $("atlasCounter").replaceChildren(...nodes);
+      return;
+    }
+
+    if (vizMode === "ideas" || (vizMode === "tree" && treeSubMode === "ideas")) {
+      const st = ideasGraph.stats || {};
+      const parts = [
+        `${st.themes || 0} themes`,
+        `${st.concepts || 0} concepts`,
+        `${st.user_notes || 0} notes`,
+        `${st.relations || 0} relations`,
+      ];
+      const nodes = [parts.join(" · ")];
+      if ((st.contested || 0) > 0) {
+        nodes.push(" · ", el("span", { class: "v2-atlas-counter-red" }, `${st.contested} contested`));
+      }
+      $("atlasCounter").replaceChildren(...nodes);
+      return;
+    }
+
     const st = graph.stats || {};
     const t = st.total_topics || 0;
     const s = st.total_sources || 0;
@@ -500,6 +816,7 @@
     $("atlasCounter").replaceChildren(...nodes);
   }
 
+  // ---- Unified Cytoscape Stylesheet (Ideas Graph + Sources Graph) ----
   function buildCyStyle() {
     const c = themeColors();
     return [
@@ -512,7 +829,7 @@
           "text-valign": "bottom",
           "text-halign": "center",
           "text-margin-y": 7,
-          "text-max-width": "110px",
+          "text-max-width": "120px",
           "text-wrap": "ellipsis",
           "text-background-color": c.bg,
           "text-background-opacity": 0.88,
@@ -524,6 +841,95 @@
           "label": "data(shortLabel)",
         },
       },
+      /* ---- Ideas Graph Nodes ---- */
+      {
+        selector: 'node[kind = "theme"]',
+        style: {
+          "shape": "ellipse",
+          "width": 24,
+          "height": 24,
+          "background-color": c.fg,
+          "border-color": c.fg,
+          "border-width": 2,
+          "color": c.fg,
+          "font-size": 11,
+          "font-weight": 600,
+          "z-index": 12,
+        },
+      },
+      {
+        selector: 'node[kind = "theme"][contested = 1]',
+        style: {
+          "border-color": c.red,
+          "border-width": 2.5,
+        },
+      },
+      {
+        selector: 'node[kind = "concept"], node[kind = "thesis"]',
+        style: {
+          "shape": "round-rectangle",
+          "width": 16,
+          "height": 16,
+          "background-color": c.surface2,
+          "border-color": c.fg,
+          "border-width": 1.6,
+          "color": c.fg,
+          "font-size": 9.5,
+          "z-index": 9,
+        },
+      },
+      {
+        selector: 'node[kind = "mechanism"]',
+        style: {
+          "shape": "diamond",
+          "width": 17,
+          "height": 17,
+          "background-color": c.surface2,
+          "border-color": c.fg,
+          "border-width": 1.6,
+          "color": c.fg,
+          "font-size": 9.5,
+          "z-index": 9,
+        },
+      },
+      {
+        selector: 'node[kind = "concept"][contested = 1], node[kind = "mechanism"][contested = 1], node[kind = "thesis"][contested = 1]',
+        style: {
+          "border-color": c.red,
+          "border-width": 2.2,
+        },
+      },
+      {
+        selector: 'node[kind = "question"]',
+        style: {
+          "shape": "ellipse",
+          "width": 14,
+          "height": 14,
+          "background-color": c.bg,
+          "border-color": c.red,
+          "border-style": "dashed",
+          "border-width": 2,
+          "color": c.fg,
+          "font-size": 9,
+          "z-index": 9,
+        },
+      },
+      {
+        selector: 'node[authorship = "user_note"], node[kind = "user_note"]',
+        style: {
+          "shape": "rectangle",
+          "width": 15,
+          "height": 15,
+          "background-color": c.bg,
+          "border-color": c.fg,
+          "border-style": "dashed",
+          "border-width": 2,
+          "color": c.fg,
+          "font-size": 9.5,
+          "z-index": 10,
+        },
+      },
+      /* ---- Sources Graph Nodes ---- */
       {
         selector: 'node[kind = "brain"]',
         style: {
@@ -622,6 +1028,7 @@
           "color": c.fg,
         },
       },
+      /* ---- Edges ---- */
       {
         selector: "edge",
         style: {
@@ -630,6 +1037,64 @@
           "target-arrow-color": c.line,
           "curve-style": "bezier",
           "opacity": 0.55,
+          "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+          "font-size": 8,
+          "color": c.muted,
+          "text-background-color": c.bg,
+          "text-background-opacity": 0.85,
+          "text-background-padding": "2px",
+          "text-rotation": "autorotate",
+        },
+      },
+      {
+        selector: 'edge[kind = "contains_theme"]',
+        style: {
+          "width": 2,
+          "line-color": c.fg,
+          "target-arrow-color": c.fg,
+          "target-arrow-shape": "triangle",
+          "arrow-scale": 0.75,
+          "opacity": 0.78,
+        },
+      },
+      {
+        selector: 'edge[kind = "in_theme"]',
+        style: {
+          "width": 1,
+          "line-color": c.line,
+          "opacity": 0.4,
+        },
+      },
+      {
+        selector: 'edge[isTypedRel = 1]',
+        style: {
+          "width": 1.4,
+          "line-color": c.lineStrong,
+          "target-arrow-color": c.lineStrong,
+          "target-arrow-shape": "triangle",
+          "arrow-scale": 0.7,
+          "opacity": 0.72,
+        },
+      },
+      {
+        selector: 'edge[kind = "refutes"], edge[kind = "contrasts_with"]',
+        style: {
+          "width": 2,
+          "line-color": c.red,
+          "target-arrow-color": c.red,
+          "target-arrow-shape": "triangle",
+          "arrow-scale": 0.75,
+          "opacity": 0.92,
+        },
+      },
+      {
+        selector: 'edge[kind = "hidden_bridge"]',
+        style: {
+          "width": 1.6,
+          "line-style": "dashed",
+          "line-dash-pattern": [5, 4],
+          "line-color": c.red,
+          "opacity": 0.7,
         },
       },
       {
@@ -672,16 +1137,18 @@
       {
         selector: ".is-dim",
         style: {
-          "opacity": 0.2,
+          "opacity": 0.18,
         },
       },
       {
-        selector: "edge.is-focus",
+        selector: "edge.is-focus, edge.is-hover",
         style: {
-          "opacity": 0.92,
-          "width": 1.6,
-          "line-color": c.lineStrong,
-          "target-arrow-color": c.lineStrong,
+          "opacity": 0.95,
+          "width": 1.8,
+          "line-color": c.fg,
+          "target-arrow-color": c.fg,
+          "label": "data(relLabel)",
+          "color": c.fg,
         },
       },
       {
@@ -695,12 +1162,14 @@
         },
       },
       {
-        selector: 'edge[kind = "contradicts"].is-focus',
+        selector: 'edge[kind = "contradicts"].is-focus, edge[kind = "refutes"].is-focus, edge[kind = "contrasts_with"].is-focus, edge[kind = "hidden_bridge"].is-focus',
         style: {
           "line-color": c.red,
           "target-arrow-color": c.red,
           "width": 2.4,
           "opacity": 1,
+          "label": "data(relLabel)",
+          "color": c.red,
         },
       },
       {
@@ -734,33 +1203,540 @@
     ];
   }
 
-  function truncate(s, max) {
-    s = String(s || "").trim();
-    return s.length > max ? s.slice(0, max - 1) + "…" : s;
-  }
-
+  // ---- Main View Switcher ----
   function renderCurrentView() {
+    const isOverview = vizMode === "overview";
+    const isIdeas = vizMode === "ideas";
+    const isSources = vizMode === "constellation";
     const isTree = vizMode === "tree";
     const isTimeline = vizMode === "timeline";
-    $("atlasCanvas").hidden = isTree || isTimeline;
+    const isGraph = isIdeas || isSources;
+
+    $("atlasOverview").hidden = !isOverview;
+    $("atlasCanvas").hidden = !isGraph;
     $("atlasTree").hidden = !isTree;
     $("atlasTimeline").hidden = !isTimeline;
-    $("atlasFit").hidden = isTree || isTimeline;
+    $("atlasFit").hidden = !isGraph;
 
-    if (isTimeline) {
-      renderTimeline();
+    const showClaimsToggle = isSources || (isTree && treeSubMode === "sources");
+    $("layerClaims").hidden = !showClaimsToggle;
+    $("filterContradictions").hidden = !showClaimsToggle || !showClaims;
+
+    if (!isGraph && cy) {
+      cy.destroy();
+      cy = null;
+      cyOwnerMode = "";
+    }
+
+    updateStats();
+
+    if (isOverview) {
+      renderOverview();
+      return;
+    }
+    if (isIdeas) {
+      renderIdeasGraph();
+      return;
+    }
+    if (isSources) {
+      renderSourcesGraph();
       return;
     }
     if (isTree) {
       renderTree();
       return;
     }
+    if (isTimeline) {
+      renderTimeline();
+    }
+  }
 
+  // ---- MODE 1: Lightweight-First Atlas Overview Dashboard ----
+  async function runDistill(btn) {
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Distilling…";
+    }
+    overviewStatusErr = false;
+    overviewStatusMsg = "Distilling verified concepts from Fact Ledger (0 LLM calls)…";
+    renderOverview();
+    try {
+      const res = await send("POST", "/api/knowledge/bootstrap", { topic_id: "" });
+      overviewStatusErr = false;
+      overviewStatusMsg = `Distilled: ${res.created_concepts || 0} created, ${res.updated_concepts || 0} updated, ${res.created_edges || 0} relations (${res.topics_scanned || 0} topics scanned).`;
+      await refreshKnowledgeViews();
+    } catch (err) {
+      overviewStatusErr = true;
+      overviewStatusMsg = err.message || "Distillation failed.";
+      renderOverview();
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Distill from facts (0 LLM)";
+      }
+    }
+  }
+
+  function renderOverview() {
+    const ov = overviewData || {};
+    const st = ov.stats || {};
+    const q = ($("atlasSearch").value || "").trim().toLowerCase();
+    $("atlasEmpty").hidden = true;
+
+    const matchStr = (...fields) => {
+      if (!q) return true;
+      return fields.filter(Boolean).join(" ").toLowerCase().includes(q);
+    };
+
+    // 1. Stats Strip + Quick Actions
+    const statItems = [
+      { label: "Topics", val: st.topics || 0 },
+      { label: "Sources", val: st.sources || 0 },
+      { label: "Claims", val: st.claims || 0 },
+      { label: "Concepts", val: st.concepts || 0 },
+      { label: "User Notes", val: st.user_notes || 0 },
+      { label: "Relations", val: st.relations || 0 },
+      { label: "Hidden Bridges", val: st.hidden_bridges || 0, accent: (st.hidden_bridges || 0) > 0 },
+      { label: "Open Questions", val: st.open_questions || 0 },
+    ];
+    if ((st.contested_concepts || 0) > 0) {
+      statItems.push({ label: "Contested", val: st.contested_concepts, red: true });
+    }
+
+    const distillBtn = el("button", {
+      type: "button",
+      class: "v2-btn sm",
+      onclick: (e) => runDistill(e.currentTarget),
+    }, "Distill from facts (0 LLM)");
+
+    const statsSection = el("section", { class: "v2-overview-top" },
+      el("div", { class: "v2-overview-head" },
+        el("div", {},
+          el("h1", { class: "v2-overview-title" }, "Knowledge Atlas"),
+          el("p", { class: "v2-muted v2-mono" }, "Lightweight overview — graphs load on demand.")),
+        el("div", { class: "v2-overview-actions" },
+          el("button", { type: "button", class: "v2-btn primary sm", onclick: () => switchMode("ideas") }, "Open Ideas Graph"),
+          el("button", { type: "button", class: "v2-btn sm", onclick: () => switchMode("constellation") }, "Open Sources Graph"),
+          distillBtn,
+          el("button", { type: "button", class: "v2-btn sm", onclick: () => openNewNoteModal() }, "+ New Note"))),
+      overviewStatusMsg
+        ? el("p", { class: "v2-inline-status" + (overviewStatusErr ? " error" : "") }, overviewStatusMsg)
+        : null,
+      el("div", { class: "v2-overview-stats" },
+        ...statItems.map((it) => el("div", { class: "v2-stat-box" + (it.red ? " is-red" : "") },
+          el("span", { class: "v2-stat-val" }, String(it.val)),
+          el("span", { class: "v2-stat-lbl" }, it.label)))));
+
+    // 2. Theme Hierarchy & Overlap Suggestions
+    const allThemes = Array.isArray(ov.themes) ? ov.themes : [];
+    const themeByID = new Map(allThemes.map((t) => [t.id, t]));
+    const filteredThemes = allThemes.filter((t) =>
+      matchesTagScope(t.tags) && matchStr(t.name, t.description, ...(t.tags || [])));
+    const filteredThemeIDs = new Set(filteredThemes.map((t) => t.id));
+
+    const rootThemes = filteredThemes.filter((t) =>
+      !(Array.isArray(t.parent_ids) && t.parent_ids.some((pid) => filteredThemeIDs.has(pid))));
+
+    const renderThemeBranch = (t, depth, parentID, visited) => {
+      const nextVisited = new Set(visited);
+      nextVisited.add(t.id);
+      const children = (Array.isArray(t.child_ids) ? t.child_ids : [])
+        .map((cid) => themeByID.get(cid))
+        .filter((ch) => ch && filteredThemeIDs.has(ch.id) && !nextVisited.has(ch.id));
+
+      const row = el("div", { class: "v2-theme-hier-row" + (depth > 0 ? " is-nested" : "") },
+        el("div", { class: "v2-theme-hier-main" },
+          el("span", { class: "v2-tree-topic-dot" + ((t.contested_count || 0) > 0 ? " is-contested" : ""), "aria-hidden": "true" }),
+          el("a", { class: "v2-theme-hier-name", href: "/topics/" + encodeURIComponent(t.id) }, t.name || t.id),
+          depth > 0 ? el("span", { class: "v2-pill" }, "sub-theme") : null,
+          ...(t.tags || []).slice(0, 4).map((tg) => el("span", { class: "v2-inline-tag" }, "#" + tg))),
+        el("div", { class: "v2-theme-hier-meta" },
+          el("span", { class: "v2-tree-count" }, `${t.concept_count || 0} concepts`),
+          el("span", { class: "v2-tree-count" }, `${t.source_count || 0} sources`),
+          (t.claim_count || 0) > 0 ? el("span", { class: "v2-tree-count" }, `${t.claim_count} claims`) : null,
+          (t.contested_count || 0) > 0 ? el("span", { class: "v2-pill red" }, `${t.contested_count} contested`) : null,
+          parentID ? el("button", {
+            type: "button",
+            class: "v2-link-btn",
+            title: "Remove nesting relation",
+            onclick: async (e) => {
+              e.currentTarget.disabled = true;
+              try {
+                await send("DELETE", `/api/brain/themes/nest?parent_id=${encodeURIComponent(parentID)}&child_id=${encodeURIComponent(t.id)}`);
+                await refreshKnowledgeViews();
+              } catch (err) {
+                overviewStatusErr = true;
+                overviewStatusMsg = err.message || "Unnest failed.";
+                renderOverview();
+              }
+            },
+          }, "Unnest") : null));
+
+      if (!children.length) return el("div", { class: "v2-theme-hier-node" }, row);
+      return el("div", { class: "v2-theme-hier-node" },
+        row,
+        el("div", { class: "v2-theme-hier-children" },
+          ...children.map((ch) => renderThemeBranch(ch, depth + 1, t.id, nextVisited))));
+    };
+
+    const suggestions = (Array.isArray(ov.theme_suggestions) ? ov.theme_suggestions : [])
+      .filter((sg) => matchStr(sg.theme_a_name, sg.theme_b_name, sg.reason, ...(sg.shared_tags || [])));
+
+    const suggestionsBlock = suggestions.length
+      ? el("div", { class: "v2-overview-suggestions" },
+          el("h3", { class: "v2-card-title" }, `Overlap & Hierarchy Suggestions (${suggestions.length})`),
+          ...suggestions.map((sg) => {
+            const stEl = el("span", { class: "v2-inline-status" }, "");
+            const metaParts = [
+              sg.shared_sources ? `${sg.shared_sources} shared sources` : null,
+              sg.shared_concepts ? `${sg.shared_concepts} shared concepts` : null,
+              ...(sg.shared_tags || []).slice(0, 3).map((t) => "#" + t),
+            ].filter(Boolean);
+            return el("div", { class: "v2-bridge-card" },
+              el("div", { class: "v2-bridge-head" },
+                el("strong", {}, `${sg.theme_a_name} ↔ ${sg.theme_b_name}`),
+                metaParts.length ? el("span", { class: "v2-mono v2-muted" }, metaParts.join(" · ")) : null),
+              sg.reason ? el("p", { class: "v2-bridge-rationale" }, sg.reason) : null,
+              el("div", { class: "v2-form-row" },
+                el("button", {
+                  type: "button",
+                  class: "v2-btn subtle xs",
+                  onclick: async (e) => {
+                    e.currentTarget.disabled = true;
+                    stEl.textContent = "Nesting…";
+                    try {
+                      await send("POST", "/api/brain/themes/nest", {
+                        parent_id: sg.theme_a_id,
+                        child_id: sg.theme_b_id,
+                        relation: "contains",
+                      });
+                      await refreshKnowledgeViews();
+                    } catch (err) {
+                      stEl.className = "v2-inline-status error";
+                      stEl.textContent = err.message || "Nest failed";
+                      e.currentTarget.disabled = false;
+                    }
+                  },
+                }, `Nest ${truncate(sg.theme_b_name, 18)} under ${truncate(sg.theme_a_name, 18)}`),
+                el("button", {
+                  type: "button",
+                  class: "v2-btn subtle xs",
+                  onclick: async (e) => {
+                    const btn = e.currentTarget;
+                    if (!(await confirmInline(btn, `Merge “${sg.theme_b_name}” into “${sg.theme_a_name}”?`, "merge"))) return;
+                    btn.disabled = true;
+                    stEl.textContent = "Merging…";
+                    try {
+                      await send("POST", "/api/brain/themes/merge", {
+                        target_id: sg.theme_a_id,
+                        source_id: sg.theme_b_id,
+                      });
+                      await refreshKnowledgeViews();
+                    } catch (err) {
+                      stEl.className = "v2-inline-status error";
+                      stEl.textContent = err.message || "Merge failed";
+                      btn.disabled = false;
+                    }
+                  },
+                }, "Merge"),
+                stEl));
+          }))
+      : null;
+
+    const themesCard = el("section", { class: "v2-card v2-overview-card" },
+      el("div", { class: "v2-inspector-head" },
+        el("h2", { class: "v2-card-title" }, `Themes (${filteredThemes.length})`),
+        el("button", { type: "button", class: "v2-link-btn", onclick: () => switchMode("tree") }, "Open Tree →")),
+      rootThemes.length
+        ? el("div", { class: "v2-theme-hier-list" }, ...rootThemes.map((t) => renderThemeBranch(t, 0, "", new Set())))
+        : el("p", { class: "v2-muted" }, allThemes.length ? "No themes match the active filter." : "Create a Topic on Home to start building themes."),
+      suggestionsBlock);
+
+    // 3. Hidden Knowledge Bridges (Swanson ABC)
+    const bridges = (Array.isArray(ov.hidden_bridges) ? ov.hidden_bridges : []).filter((b) =>
+      matchStr(
+        b.concept_a && b.concept_a.title,
+        b.concept_b && b.concept_b.title,
+        b.theme_a,
+        b.theme_b,
+        b.rationale,
+        b.via_source,
+        ...(b.shared_tags || [])));
+
+    const bridgesCard = el("section", { class: "v2-card v2-overview-card" },
+      el("div", { class: "v2-inspector-head" },
+        el("h2", { class: "v2-card-title" }, `Hidden Bridges · Swanson ABC (${bridges.length})`),
+        el("button", { type: "button", class: "v2-link-btn", onclick: () => switchMode("ideas") }, "View in Ideas →")),
+      bridges.length
+        ? el("div", { class: "v2-overview-list" }, ...bridges.map((b) => {
+            const ca = b.concept_a || {};
+            const cb = b.concept_b || {};
+            const viaLabel = b.via_kind === "concept" && b.via_concept
+              ? `via ${b.via_concept.title}`
+              : b.via_kind === "source"
+                ? `via shared source`
+                : b.via_kind === "shared_tag" && (b.shared_tags || []).length
+                  ? `via ${b.shared_tags.map((t) => "#" + t).join(" ")}`
+                  : b.via_kind || "indirect";
+            const linkStatus = el("span", { class: "v2-inline-status" }, "");
+            const linkBtn = el("button", {
+              type: "button",
+              class: "v2-btn subtle xs",
+              onclick: async () => {
+                linkBtn.disabled = true;
+                linkBtn.textContent = "Linking…";
+                try {
+                  await send("POST", "/api/knowledge/edges", {
+                    from_concept_id: ca.id,
+                    to_concept_id: cb.id,
+                    relation: "relates_to",
+                    rationale: b.rationale || `Linked from hidden bridge (${viaLabel})`,
+                    authorship: "user_note",
+                  });
+                  linkBtn.textContent = "✓ Linked";
+                  await refreshKnowledgeViews();
+                } catch (err) {
+                  linkBtn.disabled = false;
+                  linkBtn.textContent = "Link as relation";
+                  linkStatus.className = "v2-inline-status error";
+                  linkStatus.textContent = err.message || "Link failed";
+                }
+              },
+            }, "Link as relation");
+
+            return el("article", { class: "v2-bridge-card" },
+              el("div", { class: "v2-bridge-pair" },
+                el("button", {
+                  type: "button",
+                  class: "v2-bridge-concept-btn",
+                  onclick: () => inspectConceptByID(ca.id),
+                }, ca.title || ca.id),
+                el("span", { class: "v2-bridge-arrow", "aria-hidden": "true" }, "↔"),
+                el("button", {
+                  type: "button",
+                  class: "v2-bridge-concept-btn",
+                  onclick: () => inspectConceptByID(cb.id),
+                }, cb.title || cb.id)),
+              el("div", { class: "v2-form-row" },
+                b.theme_a ? el("span", { class: "v2-pill" }, b.theme_a) : null,
+                b.theme_b && b.theme_b !== b.theme_a ? el("span", { class: "v2-pill" }, b.theme_b) : null,
+                el("span", { class: "v2-pill solid" }, viaLabel)),
+              b.rationale ? el("p", { class: "v2-bridge-rationale" }, b.rationale) : null,
+              el("div", { class: "v2-form-row" }, linkBtn, linkStatus));
+          }))
+        : el("p", { class: "v2-muted" }, "No cross-theme indirect bridges yet. Distill concepts across multiple themes to surface Swanson ABC connections."));
+
+    // 4. Keystone Ideas & Contested Concepts
+    const keystones = (Array.isArray(ov.keystone_concepts) ? ov.keystone_concepts : []).filter((c) =>
+      matchesTagScope(c.tags) && matchStr(c.title, c.summary, c.kind, ...(c.tags || [])));
+    const contested = (Array.isArray(ov.contested_concepts) ? ov.contested_concepts : []).filter((c) =>
+      matchesTagScope(c.tags) && matchStr(c.title, c.summary, c.kind, ...(c.tags || [])));
+
+    const renderConceptCard = (c) => el("button", {
+      type: "button",
+      class: "v2-concept-card" + (c.contested ? " is-contested" : "") + (isUserNoteObj(c) ? " is-user-note" : "") + (selectedConceptID === c.id ? " is-selected" : ""),
+      onclick: () => inspectConceptByID(c.id),
+    },
+    el("div", { class: "v2-concept-card-head" },
+      el("strong", { class: "v2-concept-card-title" }, c.title || c.id),
+      el("span", { class: "v2-concept-card-badges" },
+        authorshipBadge(c),
+        epistemicPill(c.epistemic_status, c.contested))),
+    c.summary ? el("p", { class: "v2-concept-card-summary" }, truncate(c.summary, 160)) : null,
+    el("div", { class: "v2-concept-card-meta" },
+      el("span", {}, c.kind || "concept"),
+      c.independent_texts > 0 ? el("span", {}, `${c.independent_texts} independent`) : null,
+      c.source_count > 0 ? el("span", {}, `${c.source_count} sources`) : null,
+      c.degree > 0 ? el("span", {}, `${c.degree} links`) : null,
+      ...(c.tags || []).slice(0, 3).map((t) => el("span", { class: "v2-tree-tag" }, "#" + t))));
+
+    const keystonesCard = el("section", { class: "v2-card v2-overview-card" },
+      el("div", { class: "v2-inspector-head" },
+        el("h2", { class: "v2-card-title" }, `Keystone Ideas (${keystones.length})`),
+        el("button", { type: "button", class: "v2-link-btn", onclick: () => openNewNoteModal() }, "+ Add note")),
+      keystones.length
+        ? el("div", { class: "v2-overview-list" }, ...keystones.map(renderConceptCard))
+        : el("p", { class: "v2-muted" }, "No concepts distilled yet. Click “Distill from facts (0 LLM)” or “+ New Note”."),
+      contested.length
+        ? el("div", { class: "v2-overview-contested" },
+            el("h3", { class: "v2-card-title v2-red" }, `Contested Concepts (${contested.length})`),
+            el("div", { class: "v2-overview-list" }, ...contested.map(renderConceptCard)))
+        : null);
+
+    // 5. Open Questions (Research Frontier)
+    const openQs = (Array.isArray(ov.open_questions) ? ov.open_questions : []).filter((oq) =>
+      matchStr(oq.question, oq.concept_title, oq.theme_name));
+
+    const questionsCard = el("section", { class: "v2-card v2-overview-card" },
+      el("div", { class: "v2-inspector-head" },
+        el("h2", { class: "v2-card-title" }, `Open Questions · Research Frontier (${openQs.length})`),
+        el("button", { type: "button", class: "v2-link-btn", onclick: () => openNewNoteModal({ kind: "question" }) }, "+ Add question")),
+      openQs.length
+        ? el("div", { class: "v2-overview-list" }, ...openQs.map((oq) => el("div", { class: "v2-question-row" },
+            el("div", { class: "v2-question-main" },
+              el("p", { class: "v2-question-text" }, oq.question),
+              el("div", { class: "v2-question-meta" },
+                oq.concept_id ? el("button", {
+                  type: "button",
+                  class: "v2-link-btn",
+                  onclick: () => inspectConceptByID(oq.concept_id),
+                }, oq.concept_title || "Inspect concept") : null,
+                oq.theme_name ? el("span", { class: "v2-pill" }, oq.theme_name) : null)),
+            el("a", {
+              class: "v2-btn subtle xs",
+              href: "/?q=" + encodeURIComponent(oq.question),
+              title: "Ask this question in Home workspace",
+            }, "Ask →"))))
+        : el("p", { class: "v2-muted" }, "No open questions recorded yet. Add unresolved questions to concepts or create a Question note."));
+
+    $("atlasOverview").replaceChildren(
+      statsSection,
+      el("div", { class: "v2-overview-grid" },
+        themesCard,
+        bridgesCard,
+        keystonesCard,
+        questionsCard));
+  }
+
+  // ---- MODE 2: Separate Ideas & Themes Knowledge Graph ----
+  function renderIdeasGraph() {
+    const allNodes = ideasGraph.nodes || [];
+    const allEdges = ideasGraph.edges || [];
+
+    if (!allNodes.length) {
+      if (cy) { cy.destroy(); cy = null; cyOwnerMode = ""; }
+      $("atlasEmpty").hidden = false;
+      $("atlasEmptyMsg").textContent = "No themes or concepts yet. Use Overview → Distill from facts (0 LLM) or + New Note.";
+      return;
+    }
+
+    const { include_tags, exclude_tags } = getTagScopeArrays();
+    const hasTagFilter = include_tags.length > 0 || exclude_tags.length > 0;
+
+    const elements = [];
+    const keptNodeIDs = new Set();
+
+    for (const n of allNodes) {
+      if (hasTagFilter && !matchesTagScope(n.tags)) continue;
+      keptNodeIDs.add(n.id);
+      elements.push({
+        data: {
+          id: n.id,
+          kind: n.kind || "concept",
+          authorship: n.authorship || "",
+          epistemicStatus: n.epistemic_status || "",
+          label: n.label || n.id,
+          shortLabel: truncate(n.label || n.id, n.kind === "theme" ? 28 : 24),
+          summary: n.summary || "",
+          tagsText: (Array.isArray(n.tags) ? n.tags : []).map((t) => "#" + t).join(" "),
+          contested: n.contested ? 1 : 0,
+          degree: n.degree || 0,
+        },
+      });
+    }
+
+    const typedRels = new Set(RELATION_OPTIONS.map((r) => r.id));
+    for (const e of allEdges) {
+      if (!keptNodeIDs.has(e.from) || !keptNodeIDs.has(e.to)) continue;
+      const isTyped = typedRels.has(e.kind);
+      const relLabel = e.kind === "contains_theme" ? "contains"
+        : e.kind === "in_theme" ? ""
+        : e.kind === "hidden_bridge" ? "hidden bridge"
+        : String(e.kind || "").replaceAll("_", " ");
+      elements.push({
+        data: {
+          id: e.id || `${e.from}:${e.kind}:${e.to}`,
+          source: e.from,
+          target: e.to,
+          kind: e.kind || "relates_to",
+          isTypedRel: isTyped ? 1 : 0,
+          relLabel,
+          rationale: e.rationale || "",
+        },
+      });
+    }
+
+    if (!keptNodeIDs.size) {
+      if (cy) { cy.destroy(); cy = null; cyOwnerMode = ""; }
+      $("atlasEmpty").hidden = false;
+      $("atlasEmptyMsg").textContent = "No ideas match the active tag filter.";
+      return;
+    }
+
+    $("atlasEmpty").hidden = true;
+    if (cy) { cy.destroy(); cy = null; }
+    cyOwnerMode = "ideas";
+
+    const layout = {
+      name: "cose",
+      nodeDimensionsIncludeLabels: true,
+      nodeRepulsion: 240000,
+      idealEdgeLength: 145,
+      edgeElasticity: 80,
+      nodeOverlap: 38,
+      componentSpacing: 160,
+      gravity: 0.25,
+      numIter: 1100,
+      padding: 52,
+      animate: false,
+    };
+
+    cy = cytoscape({
+      container: $("atlasCanvas"),
+      elements,
+      style: buildCyStyle(),
+      layout,
+      minZoom: 0.18,
+      maxZoom: 3.2,
+    });
+
+    cy.on("mouseover", "node", (evt) => {
+      evt.target.addClass("is-hover");
+      if (!selectedNodeID && !($("atlasSearch").value || "").trim()) {
+        highlightAtlasNeighborhood(evt.target);
+      }
+    });
+
+    cy.on("mouseout", "node", (evt) => {
+      evt.target.removeClass("is-hover");
+      restoreAtlasHighlight();
+    });
+
+    cy.on("mouseover", "edge", (evt) => {
+      evt.target.addClass("is-hover");
+    });
+
+    cy.on("mouseout", "edge", (evt) => {
+      evt.target.removeClass("is-hover");
+    });
+
+    cy.on("tap", "node", (evt) => {
+      const id = evt.target.id();
+      selectedNodeID = id;
+      highlightAtlasNeighborhood(evt.target);
+      const raw = ideasNodeByID.get(id);
+      if (!raw) return;
+      if (raw.kind === "theme") {
+        inspectIdeaThemeNode(raw);
+      } else {
+        inspectConceptByID(raw.id);
+      }
+    });
+
+    cy.on("tap", (evt) => {
+      if (evt.target === cy) closeInspector();
+    });
+
+    restoreAtlasHighlight();
+  }
+
+  // ---- MODE 3: Existing Sources / Citations / Bridges / Claims Graph (Preserved Intact) ----
+  function renderSourcesGraph() {
     const allNodes = graph.nodes || [];
     const allEdges = graph.edges || [];
 
     if (!allNodes.length) {
-      if (cy) { cy.destroy(); cy = null; }
+      if (cy) { cy.destroy(); cy = null; cyOwnerMode = ""; }
       $("atlasEmpty").hidden = false;
       $("atlasEmptyMsg").textContent = "No nodes match this filter.";
       return;
@@ -810,20 +1786,22 @@
           source: e.from,
           target: e.to,
           kind: e.kind,
+          relLabel: e.kind === "contradicts" ? "contradicts" : e.kind === "cites" ? "cites" : "",
           crossTopic: e.cross_topic ? 1 : 0,
         },
       });
     }
 
     if (elements.length === 0) {
-      if (cy) { cy.destroy(); cy = null; }
+      if (cy) { cy.destroy(); cy = null; cyOwnerMode = ""; }
       $("atlasEmpty").hidden = false;
       $("atlasEmptyMsg").textContent = "No nodes match the active filters.";
       return;
     }
 
     $("atlasEmpty").hidden = true;
-    if (cy) cy.destroy();
+    if (cy) { cy.destroy(); cy = null; }
+    cyOwnerMode = "constellation";
 
     let nodeCount = 0;
     let topicCount = 0;
@@ -914,22 +1892,299 @@
     restoreAtlasHighlight();
   }
 
-  // ---- Interactive Taxonomy Tree View ----
+  // ---- MODE 4: Nested Theme Taxonomy Tree (with Ideas | Sources Sub-Toggle) ----
+  function buildThemeHierarchyMaps() {
+    const childrenByParent = new Map();
+    const parentsByChild = new Map();
+    const rels = Array.isArray(hierarchyData.relations) ? hierarchyData.relations : [];
+    for (const r of rels) {
+      if (r.relation && r.relation !== "contains") continue;
+      if (!r.parent_id || !r.child_id || r.parent_id === r.child_id) continue;
+      if (!childrenByParent.has(r.parent_id)) childrenByParent.set(r.parent_id, []);
+      if (!childrenByParent.get(r.parent_id).includes(r.child_id)) childrenByParent.get(r.parent_id).push(r.child_id);
+      if (!parentsByChild.has(r.child_id)) parentsByChild.set(r.child_id, []);
+      if (!parentsByChild.get(r.child_id).includes(r.parent_id)) parentsByChild.get(r.child_id).push(r.parent_id);
+    }
+    // Also incorporate edges from ideasGraph (contains_theme) if hierarchyData is empty
+    if (childrenByParent.size === 0 && Array.isArray(ideasGraph.edges)) {
+      for (const e of ideasGraph.edges) {
+        if (e.kind !== "contains_theme" || !e.from || !e.to || e.from === e.to) continue;
+        if (!childrenByParent.has(e.from)) childrenByParent.set(e.from, []);
+        if (!childrenByParent.get(e.from).includes(e.to)) childrenByParent.get(e.from).push(e.to);
+        if (!parentsByChild.has(e.to)) parentsByChild.set(e.to, []);
+        if (!parentsByChild.get(e.to).includes(e.from)) parentsByChild.get(e.to).push(e.from);
+      }
+    }
+    return { childrenByParent, parentsByChild };
+  }
+
+  function makeTreeSubToggle() {
+    return el("div", { class: "v2-tree-subtoggle", role: "group", "aria-label": "Tree content mode" },
+      el("button", {
+        type: "button",
+        class: "v2-mode-pill",
+        "aria-pressed": String(treeSubMode === "ideas"),
+        onclick: async () => {
+          treeSubMode = "ideas";
+          await ensureDataForMode("tree");
+          renderCurrentView();
+        },
+      }, "Ideas"),
+      el("button", {
+        type: "button",
+        class: "v2-mode-pill",
+        "aria-pressed": String(treeSubMode === "sources"),
+        onclick: async () => {
+          treeSubMode = "sources";
+          await ensureDataForMode("tree");
+          renderCurrentView();
+        },
+      }, "Sources"));
+  }
+
   function renderTree() {
+    if (treeSubMode === "ideas") {
+      renderIdeasTree();
+    } else {
+      renderSourcesTree();
+    }
+  }
+
+  function renderIdeasTree() {
+    const q = ($("atlasSearch").value || "").trim().toLowerCase();
+    const allNodes = ideasGraph.nodes || [];
+    const themes = allNodes.filter((n) => n.kind === "theme");
+    const concepts = allNodes.filter((n) => n.kind !== "theme");
+    const { childrenByParent, parentsByChild } = buildThemeHierarchyMaps();
+
+    const matchesText = (n) => {
+      if (!q) return true;
+      const hay = [n.label, n.summary, n.kind, n.authorship, ...(n.tags || []).map((t) => "#" + t)].filter(Boolean).join(" ").toLowerCase();
+      return hay.includes(q);
+    };
+
+    const conceptsByTheme = new Map();
+    const unassignedConcepts = [];
+    const themeByID = new Map(themes.map((t) => [t.id, t]));
+
+    for (const c of concepts) {
+      if (!matchesTagScope(c.tags)) continue;
+      if (!matchesText(c)) continue;
+      const tids = (Array.isArray(c.topic_ids) ? c.topic_ids : []).filter((tid) => themeByID.has(tid));
+      if (!tids.length) {
+        unassignedConcepts.push(c);
+      } else {
+        for (const tid of tids) {
+          if (!conceptsByTheme.has(tid)) conceptsByTheme.set(tid, []);
+          conceptsByTheme.get(tid).push(c);
+        }
+      }
+    }
+
+    const visibleThemeIDs = new Set();
+    for (const t of themes) {
+      if (matchesTagScope(t.tags) && (matchesText(t) || (conceptsByTheme.get(t.id) || []).length > 0)) {
+        visibleThemeIDs.add(t.id);
+      }
+    }
+    // Keep parent themes visible if a descendant is visible
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const tid of [...visibleThemeIDs]) {
+        for (const pid of (parentsByChild.get(tid) || [])) {
+          if (themeByID.has(pid) && !visibleThemeIDs.has(pid)) {
+            visibleThemeIDs.add(pid);
+            changed = true;
+          }
+        }
+      }
+    }
+
+    const rootThemes = themes.filter((t) =>
+      visibleThemeIDs.has(t.id) &&
+      !(parentsByChild.get(t.id) || []).some((pid) => visibleThemeIDs.has(pid)));
+
+    const allExpandable = [...visibleThemeIDs].map((id) => "idea-theme:" + id);
+    if (unassignedConcepts.length) allExpandable.push("idea-theme:unassigned");
+
+    if (!treeInitialized && allExpandable.length) {
+      treeInitialized = true;
+      for (const k of allExpandable.slice(0, 6)) treeExpanded.add(k);
+    }
+
+    const anyCollapsed = allExpandable.some((id) => !treeExpanded.has(id));
+    const shownConcepts = concepts.filter((c) => matchesTagScope(c.tags) && matchesText(c)).length;
+
+    const header = el("div", { class: "v2-tree-head" },
+      el("div", { class: "v2-tree-head-left" },
+        el("span", { class: "v2-tree-root-dot", "aria-hidden": "true" }),
+        el("strong", { class: "v2-tree-root-title" }, "Research Brain · Ideas"),
+        el("span", { class: "v2-tree-head-meta" },
+          `${visibleThemeIDs.size} themes · ${shownConcepts} concepts & notes` + (q ? ` · filtered by “${q}”` : ""))),
+      el("div", { class: "v2-tree-head-actions" },
+        makeTreeSubToggle(),
+        el("button", {
+          type: "button",
+          class: "v2-btn subtle xs",
+          onclick: () => {
+            if (anyCollapsed) {
+              for (const id of allExpandable) treeExpanded.add(id);
+            } else {
+              treeExpanded.clear();
+            }
+            renderTree();
+          },
+        }, anyCollapsed ? "Expand all" : "Collapse all")));
+
+    if (!rootThemes.length && !unassignedConcepts.length) {
+      $("atlasEmpty").hidden = true;
+      $("atlasTree").replaceChildren(
+        header,
+        el("div", { class: "v2-tree-root" },
+          el("div", { class: "v2-card" },
+            el("p", { class: "v2-muted" }, q ? `No ideas match “${q}”.` : "No concepts distilled yet. Switch to Overview to distill from facts or add a personal note."))));
+      return;
+    }
+
+    $("atlasEmpty").hidden = true;
+
+    const renderConceptLeaf = (c) => el("div", { class: "v2-tree-leaf-wrap" },
+      el("button", {
+        type: "button",
+        class: "v2-tree-leaf" + (selectedConceptID === c.id ? " is-selected" : "") + (c.contested ? " is-contested" : "") + (isUserNoteObj(c) ? " is-user-note" : ""),
+        onclick: () => {
+          selectedNodeID = c.id;
+          inspectConceptByID(c.id);
+          renderTree();
+        },
+      },
+      el("span", { class: "v2-tree-leaf-dot", "aria-hidden": "true" }),
+      el("span", { class: "v2-tree-leaf-body" },
+        el("span", { class: "v2-tree-leaf-title" }, c.label || c.id),
+        el("span", { class: "v2-tree-leaf-meta" },
+          authorshipBadge(c),
+          epistemicPill(c.epistemic_status, c.contested),
+          el("span", {}, c.kind || "concept"),
+          c.source_count > 0 ? el("span", {}, `${c.source_count} sources`) : null,
+          c.independent_texts > 0 ? el("span", {}, `${c.independent_texts} independent`) : null))));
+
+    const renderThemeSection = (t, parentID, visited) => {
+      const nextVisited = new Set(visited);
+      nextVisited.add(t.id);
+      const key = "idea-theme:" + t.id;
+      const isOpen = Boolean(q) || treeExpanded.has(key);
+      const list = (conceptsByTheme.get(t.id) || []).slice().sort((a, b) => (b.degree || 0) - (a.degree || 0));
+      const childThemes = (childrenByParent.get(t.id) || [])
+        .map((cid) => themeByID.get(cid))
+        .filter((ch) => ch && visibleThemeIDs.has(ch.id) && !nextVisited.has(ch.id));
+      const hasChildren = list.length > 0 || childThemes.length > 0;
+
+      const childrenEls = [];
+      if (isOpen && hasChildren) {
+        for (const ch of childThemes) {
+          childrenEls.push(renderThemeSection(ch, t.id, nextVisited));
+        }
+        for (const c of list) {
+          childrenEls.push(renderConceptLeaf(c));
+        }
+      }
+
+      return el("section", { class: "v2-tree-topic" + (isOpen ? " is-open" : "") + (parentID ? " is-nested-theme" : "") },
+        el("div", { class: "v2-tree-topic-row" + (selectedNodeID === t.id ? " is-selected" : "") },
+          el("button", {
+            type: "button",
+            class: "v2-tree-toggle",
+            disabled: !hasChildren,
+            "aria-expanded": String(isOpen),
+            onclick: () => {
+              if (treeExpanded.has(key)) treeExpanded.delete(key);
+              else treeExpanded.add(key);
+              renderTree();
+            },
+          }, hasChildren ? (isOpen ? "▾" : "▸") : "·"),
+          el("button", {
+            type: "button",
+            class: "v2-tree-topic-btn",
+            onclick: () => {
+              selectedNodeID = t.id;
+              inspectIdeaThemeNode(t);
+              renderTree();
+            },
+          },
+          el("span", { class: "v2-tree-topic-dot" + (t.contested ? " is-contested" : ""), "aria-hidden": "true" }),
+          el("span", { class: "v2-tree-topic-title" }, t.label || t.id),
+          parentID ? el("span", { class: "v2-pill" }, "sub-theme") : null,
+          ...(t.tags || []).slice(0, 4).map((tg) => el("span", { class: "v2-tree-tag" }, "#" + tg))),
+          el("div", { class: "v2-tree-topic-meta" },
+            el("span", { class: "v2-tree-count" }, `${list.length} ${list.length === 1 ? "idea" : "ideas"}`),
+            childThemes.length ? el("span", { class: "v2-tree-count" }, `${childThemes.length} sub-themes`) : null,
+            parentID ? el("button", {
+              type: "button",
+              class: "v2-link-btn",
+              onclick: async () => {
+                try {
+                  await send("DELETE", `/api/brain/themes/nest?parent_id=${encodeURIComponent(parentID)}&child_id=${encodeURIComponent(t.id)}`);
+                  await refreshKnowledgeViews();
+                } catch (_) {}
+              },
+            }, "Unnest") : null,
+            el("a", { class: "v2-tree-open-link", href: `/topics/${t.id}` }, "Open →"))),
+        isOpen && childrenEls.length
+          ? el("div", { class: "v2-tree-children" }, ...childrenEls)
+          : null);
+    };
+
+    const rootSections = rootThemes.map((t) => renderThemeSection(t, "", new Set()));
+    if (unassignedConcepts.length) {
+      const uKey = "idea-theme:unassigned";
+      const uOpen = Boolean(q) || treeExpanded.has(uKey);
+      rootSections.push(el("section", { class: "v2-tree-topic" + (uOpen ? " is-open" : "") },
+        el("div", { class: "v2-tree-topic-row" },
+          el("button", {
+            type: "button",
+            class: "v2-tree-toggle",
+            "aria-expanded": String(uOpen),
+            onclick: () => {
+              if (treeExpanded.has(uKey)) treeExpanded.delete(uKey);
+              else treeExpanded.add(uKey);
+              renderTree();
+            },
+          }, uOpen ? "▾" : "▸"),
+          el("span", { class: "v2-tree-topic-btn" },
+            el("span", { class: "v2-tree-topic-dot", "aria-hidden": "true" }),
+            el("span", { class: "v2-tree-topic-title" }, "Personal & Cross-Theme Notes")),
+          el("div", { class: "v2-tree-topic-meta" },
+            el("span", { class: "v2-tree-count" }, `${unassignedConcepts.length} notes`))),
+        uOpen ? el("div", { class: "v2-tree-children" }, ...unassignedConcepts.map(renderConceptLeaf)) : null));
+    }
+
+    $("atlasTree").replaceChildren(header, el("div", { class: "v2-tree-root" }, ...rootSections));
+  }
+
+  function renderSourcesTree() {
     const allNodes = graph.nodes || [];
     const allEdges = graph.edges || [];
     const q = ($("atlasSearch").value || "").trim().toLowerCase();
     const TREE_PAGE_SIZE = 15;
+    const { childrenByParent, parentsByChild } = buildThemeHierarchyMaps();
 
     if (!allNodes.length) {
-      $("atlasEmpty").hidden = false;
-      $("atlasEmptyMsg").textContent = "No nodes match this filter.";
-      $("atlasTree").replaceChildren();
+      $("atlasEmpty").hidden = true;
+      $("atlasTree").replaceChildren(
+        el("div", { class: "v2-tree-head" },
+          el("div", { class: "v2-tree-head-left" },
+            el("span", { class: "v2-tree-root-dot", "aria-hidden": "true" }),
+            el("strong", { class: "v2-tree-root-title" }, "Research Brain · Sources")),
+          el("div", { class: "v2-tree-head-actions" }, makeTreeSubToggle())),
+        el("div", { class: "v2-tree-root" },
+          el("div", { class: "v2-card" }, el("p", { class: "v2-muted" }, "No sources match this filter."))));
       return;
     }
 
     const topics = [];
     const topicByID = new Map();
+    const topicByRawID = new Map();
     const subtopicsByTopic = new Map();
     const sources = [];
     const claimsByID = new Map();
@@ -938,6 +2193,7 @@
       if (n.kind === "topic") {
         topics.push(n);
         topicByID.set(n.id, n);
+        if (n.topic_id) topicByRawID.set(n.topic_id, n);
       } else if (n.kind === "subtopic") {
         const pid = n.parent_id || "";
         if (!subtopicsByTopic.has(pid)) subtopicsByTopic.set(pid, []);
@@ -949,7 +2205,6 @@
       }
     }
 
-    // Link claims -> sources via supports edges and detect contested sources.
     const claimsBySource = new Map();
     const contestedSources = new Set();
     for (const e of allEdges) {
@@ -980,7 +2235,6 @@
       return String(a.title || a.label || "").localeCompare(String(b.title || b.label || ""));
     });
 
-    // Group sources by topic -> subtopic (or direct under topic).
     const sourcesBySubtopic = new Map();
     const directSourcesByTopic = new Map();
     const orphanSources = [];
@@ -1033,7 +2287,7 @@
       return out;
     };
 
-    // Build filtered view-models per topic.
+    const topicModelByRawID = new Map();
     const topicModels = [];
     for (const t of topics) {
       const topicHit = matchesText(t);
@@ -1061,13 +2315,16 @@
       if (q && !topicHit && !branches.length && !directItems.length) continue;
       if (showClaims && onlyContradictions && !branches.length && !directItems.length && !(t.contested_count > 0)) continue;
 
-      topicModels.push({
+      const tm = {
         node: t,
+        rawID: t.topic_id || "",
         branches,
         directItems,
         totalSources,
         totalBridges,
-      });
+      };
+      topicModels.push(tm);
+      if (tm.rawID) topicModelByRawID.set(tm.rawID, tm);
     }
 
     topicModels.sort((a, b) => (b.totalSources - a.totalSources) || String(a.node.label || "").localeCompare(String(b.node.label || "")));
@@ -1076,6 +2333,7 @@
     if (orphanItems.length) {
       topicModels.push({
         node: { id: "topic:uncategorized", kind: "topic", label: "Uncategorized sources", tags: [], contested_count: 0 },
+        rawID: "",
         branches: [],
         directItems: orphanItems,
         totalSources: orphanItems.length,
@@ -1083,15 +2341,16 @@
       });
     }
 
-    if (!topicModels.length) {
-      $("atlasEmpty").hidden = false;
-      $("atlasEmptyMsg").textContent = q ? `No tree items match “${q}”.` : "No nodes match the active filters.";
-      $("atlasTree").replaceChildren();
-      return;
-    }
-    $("atlasEmpty").hidden = true;
+    const totalShownSources = topicModels.reduce((acc, tm) => acc + tm.totalSources, 0);
+    const totalBridges = sources.filter((s) => s.is_bridge).length;
 
-    // Default initial state: expand topics (showing subtopics / compact top sources) when <= 6 topics.
+    const allBranchIDs = [];
+    for (const tm of topicModels) {
+      allBranchIDs.push(tm.node.id);
+      for (const b of tm.branches) allBranchIDs.push(b.id);
+      if (tm.branches.length && tm.directItems.length) allBranchIDs.push(tm.node.id + ":direct");
+    }
+
     if (!treeInitialized && topicModels.length) {
       treeInitialized = true;
       if (topicModels.length <= 6) {
@@ -1101,12 +2360,43 @@
       }
     }
 
-    const allBranchIDs = [];
-    for (const tm of topicModels) {
-      allBranchIDs.push(tm.node.id);
-      for (const b of tm.branches) allBranchIDs.push(b.id);
-      if (tm.branches.length && tm.directItems.length) allBranchIDs.push(tm.node.id + ":direct");
+    const anyCollapsed = allBranchIDs.some((id) => !treeExpanded.has(id));
+    const header = el("div", { class: "v2-tree-head" },
+      el("div", { class: "v2-tree-head-left" },
+        el("span", { class: "v2-tree-root-dot", "aria-hidden": "true" }),
+        el("strong", { class: "v2-tree-root-title" }, "Research Brain · Sources"),
+        el("span", { class: "v2-tree-head-meta" },
+          [
+            `${topicModels.length} ${topicModels.length === 1 ? "topic" : "topics"}`,
+            `${totalShownSources} ${totalShownSources === 1 ? "source" : "sources"}`,
+            totalBridges ? `${totalBridges} ${totalBridges === 1 ? "bridge" : "bridges"}` : null,
+            q ? `filtered by “${q}”` : null,
+          ].filter(Boolean).join(" · "))),
+      el("div", { class: "v2-tree-head-actions" },
+        makeTreeSubToggle(),
+        el("button", {
+          type: "button",
+          class: "v2-btn subtle xs",
+          onclick: () => {
+            if (anyCollapsed) {
+              for (const id of allBranchIDs) treeExpanded.add(id);
+            } else {
+              treeExpanded.clear();
+              treeShowAll.clear();
+            }
+            renderTree();
+          },
+        }, anyCollapsed ? "Expand all" : "Collapse all")));
+
+    if (!topicModels.length) {
+      $("atlasEmpty").hidden = true;
+      $("atlasTree").replaceChildren(
+        header,
+        el("div", { class: "v2-tree-root" },
+          el("div", { class: "v2-card" }, el("p", { class: "v2-muted" }, q ? `No tree items match “${q}”.` : "No nodes match the active filters."))));
+      return;
     }
+    $("atlasEmpty").hidden = true;
 
     const selectTreeNode = (n) => {
       selectedNodeID = n.id;
@@ -1176,44 +2466,34 @@
       return rows;
     };
 
-    const totalShownSources = topicModels.reduce((acc, tm) => acc + tm.totalSources, 0);
-    const totalBridges = sources.filter((s) => s.is_bridge).length;
-    const anyCollapsed = allBranchIDs.some((id) => !treeExpanded.has(id));
+    // Determine root topic models respecting nested theme_relations
+    const rootTopicModels = topicModels.filter((tm) => {
+      if (!tm.rawID) return true;
+      const pids = parentsByChild.get(tm.rawID) || [];
+      return !pids.some((pid) => topicModelByRawID.has(pid));
+    });
 
-    const header = el("div", { class: "v2-tree-head" },
-      el("div", { class: "v2-tree-head-left" },
-        el("span", { class: "v2-tree-root-dot", "aria-hidden": "true" }),
-        el("strong", { class: "v2-tree-root-title" }, "Research Brain"),
-        el("span", { class: "v2-tree-head-meta" },
-          [
-            `${topicModels.length} ${topicModels.length === 1 ? "topic" : "topics"}`,
-            `${totalShownSources} ${totalShownSources === 1 ? "source" : "sources"}`,
-            totalBridges ? `${totalBridges} ${totalBridges === 1 ? "bridge" : "bridges"}` : null,
-            q ? `filtered by “${q}”` : null,
-          ].filter(Boolean).join(" · "))),
-      el("div", { class: "v2-tree-head-actions" },
-        el("button", {
-          type: "button",
-          class: "v2-btn subtle xs",
-          onclick: () => {
-            if (anyCollapsed) {
-              for (const id of allBranchIDs) treeExpanded.add(id);
-            } else {
-              treeExpanded.clear();
-              treeShowAll.clear();
-            }
-            renderTree();
-          },
-        }, anyCollapsed ? "Expand all" : "Collapse all")));
-
-    const topicNodes = topicModels.map((tm) => {
+    const renderTopicModel = (tm, parentRawID, visited) => {
       const t = tm.node;
+      const nextVisited = new Set(visited);
+      if (tm.rawID) nextVisited.add(tm.rawID);
+
+      const childTopicModels = tm.rawID
+        ? (childrenByParent.get(tm.rawID) || [])
+            .map((cid) => topicModelByRawID.get(cid))
+            .filter((ch) => ch && !nextVisited.has(ch.rawID))
+        : [];
+
       const isOpen = Boolean(q) || treeExpanded.has(t.id);
-      const hasChildren = tm.branches.length > 0 || tm.directItems.length > 0;
+      const hasChildren = childTopicModels.length > 0 || tm.branches.length > 0 || tm.directItems.length > 0;
       const tags = (Array.isArray(t.tags) ? t.tags : []).slice(0, 4);
 
       const childNodes = [];
       if (isOpen && hasChildren) {
+        for (const ctm of childTopicModels) {
+          childNodes.push(renderTopicModel(ctm, tm.rawID, nextVisited));
+        }
+
         for (const b of tm.branches) {
           const bOpen = Boolean(q) || treeExpanded.has(b.id);
           const bContested = b.items.some((it) => contestedSources.has(it.node.id));
@@ -1244,7 +2524,7 @@
         }
 
         if (tm.directItems.length) {
-          if (tm.branches.length) {
+          if (tm.branches.length || childTopicModels.length) {
             const dKey = t.id + ":direct";
             const dOpen = Boolean(q) || treeExpanded.has(dKey);
             childNodes.push(el("div", { class: "v2-tree-branch" },
@@ -1280,7 +2560,7 @@
         }
       }
 
-      return el("section", { class: "v2-tree-topic" + (isOpen ? " is-open" : "") },
+      return el("section", { class: "v2-tree-topic" + (isOpen ? " is-open" : "") + (parentRawID ? " is-nested-theme" : "") },
         el("div", { class: "v2-tree-topic-row" + (selectedNodeID === t.id ? " is-selected" : "") },
           el("button", {
             type: "button",
@@ -1301,21 +2581,35 @@
           },
           el("span", { class: "v2-tree-topic-dot" + ((t.contested_count || 0) > 0 ? " is-contested" : ""), "aria-hidden": "true" }),
           el("span", { class: "v2-tree-topic-title" }, t.label || t.id),
+          parentRawID ? el("span", { class: "v2-pill" }, "sub-theme") : null,
           ...tags.map((tg) => el("span", { class: "v2-tree-tag" }, "#" + tg))),
           el("div", { class: "v2-tree-topic-meta" },
             el("span", { class: "v2-tree-count" }, `${tm.totalSources} ${tm.totalSources === 1 ? "source" : "sources"}`),
+            childTopicModels.length ? el("span", { class: "v2-tree-count" }, `${childTopicModels.length} sub-themes`) : null,
             tm.branches.length ? el("span", { class: "v2-tree-count" }, `${tm.branches.length} ${tm.branches.length === 1 ? "branch" : "branches"}`) : null,
             (t.contested_count || 0) > 0 ? el("span", { class: "v2-tree-badge is-contested" }, `${t.contested_count} conflicts`) : null,
+            parentRawID && tm.rawID ? el("button", {
+              type: "button",
+              class: "v2-link-btn",
+              onclick: async () => {
+                try {
+                  await send("DELETE", `/api/brain/themes/nest?parent_id=${encodeURIComponent(parentRawID)}&child_id=${encodeURIComponent(tm.rawID)}`);
+                  await refreshKnowledgeViews();
+                } catch (_) {}
+              },
+            }, "Unnest") : null,
             t.topic_id ? el("a", { class: "v2-tree-open-link", href: `/topics/${t.topic_id}` }, "Open →") : null)),
         isOpen && childNodes.length
           ? el("div", { class: "v2-tree-children" }, ...childNodes)
           : null);
-    });
+    };
 
-    $("atlasTree").replaceChildren(header, el("div", { class: "v2-tree-root" }, ...topicNodes));
+    $("atlasTree").replaceChildren(
+      header,
+      el("div", { class: "v2-tree-root" }, ...rootTopicModels.map((tm) => renderTopicModel(tm, "", new Set()))));
   }
 
-  // ---- Timeline View (Newest -> Oldest, Undated last) ----
+  // ---- MODE 5: Timeline View (Preserved) ----
   function renderTimeline() {
     const q = ($("atlasSearch").value || "").trim().toLowerCase();
     let items = (graph.timeline || []).slice();
@@ -1391,7 +2685,7 @@
     $("atlasTimeline").replaceChildren(...laneNodes);
   }
 
-  // ---- Agent-Owned #tags Inspector Helpers (no manual + tag input) ----
+  // ---- Agent-Owned #tags Inspector Helpers ----
   function buildTopicAgentTagsCard(topicNode) {
     let curTags = Array.isArray(topicNode.tags) ? [...topicNode.tags] : [];
     const status = el("span", { class: "v2-inline-status" }, "");
@@ -1418,7 +2712,9 @@
               topicNode.tags = curTags;
               status.textContent = "";
               renderChips();
-              await Promise.all([loadTags(), loadGraph()]);
+              sourcesLoaded = false;
+              await Promise.all([loadTags(), loadSourcesGraph(true)]);
+              renderCurrentView();
             } catch (err) {
               status.className = "v2-inline-status error";
               status.textContent = err.message || "Failed";
@@ -1441,7 +2737,9 @@
           topicNode.tags = curTags;
           status.textContent = "";
           renderChips();
-          await Promise.all([loadTags(), loadGraph()]);
+          sourcesLoaded = false;
+          await Promise.all([loadTags(), loadSourcesGraph(true)]);
+          renderCurrentView();
         } catch (err) {
           status.className = "v2-inline-status error";
           status.textContent = err.message || "Re-tag failed";
@@ -1468,21 +2766,348 @@
       el("div", { class: "v2-inline-tags" }, ...list.map((tg) => el("span", { class: "v2-inline-tag" }, "#" + tg))));
   }
 
-  // ---- Interactive Side Inspector ----
+  // ---- Interactive Side Inspector (Sources Graph + Rich Concept Inspector) ----
   function closeInspector() {
     selectedNodeID = "";
+    selectedConceptID = "";
     $("atlasInspector").hidden = true;
     $("atlasStage").classList.remove("has-inspector");
     if (cy) {
       cy.elements().unselect();
       restoreAtlasHighlight();
     }
-    if (vizMode === "tree") renderTree();
+    if (vizMode === "overview") renderOverview();
+    else if (vizMode === "tree") renderTree();
     else if (vizMode === "timeline") renderTimeline();
   }
   $("closeInspectorBtn").addEventListener("click", closeInspector);
 
+  function inspectIdeaThemeNode(themeNode) {
+    selectedConceptID = "";
+    $("atlasInspector").hidden = false;
+    $("atlasStage").classList.add("has-inspector");
+    $("inspectorKind").textContent = "THEME";
+
+    const themeConcepts = (ideasGraph.nodes || []).filter((n) =>
+      n.kind !== "theme" && Array.isArray(n.topic_ids) && n.topic_ids.includes(themeNode.id));
+
+    const nodes = [
+      el("h3", {}, themeNode.label || themeNode.id),
+      themeNode.summary ? el("p", { class: "v2-muted" }, themeNode.summary) : null,
+      el("div", { class: "v2-form-row" },
+        el("span", { class: "v2-pill" }, `${themeConcepts.length} concepts`),
+        themeNode.source_count > 0 ? el("span", { class: "v2-pill" }, `${themeNode.source_count} sources`) : null),
+      el("div", { class: "v2-form-row" },
+        el("a", { class: "v2-btn primary sm", href: "/topics/" + encodeURIComponent(themeNode.id) }, "Open Topic →"),
+        el("button", {
+          type: "button",
+          class: "v2-btn subtle sm",
+          onclick: () => openNewNoteModal({ topic_ids: [themeNode.id] }),
+        }, "+ Note in Theme")),
+      buildReadOnlyTagsCard(themeNode.tags),
+    ];
+
+    if (themeConcepts.length) {
+      nodes.push(el("div", { class: "v2-card" },
+        el("h4", { class: "v2-card-title" }, `Concepts (${themeConcepts.length})`),
+        ...themeConcepts.map((c) => el("button", {
+          type: "button",
+          class: "v2-concept-card" + (isUserNoteObj(c) ? " is-user-note" : ""),
+          onclick: () => inspectConceptByID(c.id),
+        },
+        el("div", { class: "v2-concept-card-head" },
+          el("strong", { class: "v2-concept-card-title" }, c.label || c.id),
+          authorshipBadge(c))))));
+    }
+
+    $("inspectorBody").replaceChildren(...nodes.filter(Boolean));
+  }
+
+  async function inspectConceptByID(conceptID) {
+    if (!conceptID) return;
+    selectedConceptID = conceptID;
+    selectedNodeID = conceptID;
+    $("atlasInspector").hidden = false;
+    $("atlasStage").classList.add("has-inspector");
+    $("inspectorKind").textContent = "CONCEPT";
+    $("inspectorBody").replaceChildren(el("p", { class: "v2-muted v2-mono" }, "Loading concept…"));
+
+    if (cy && cyOwnerMode === "ideas") {
+      const node = cy.getElementById(conceptID);
+      if (node && node.length) {
+        highlightAtlasNeighborhood(node);
+      }
+    }
+
+    try {
+      const detail = await api(`/api/knowledge/concepts/${encodeURIComponent(conceptID)}`);
+      if (selectedConceptID !== conceptID) return;
+      renderConceptInspector(detail);
+    } catch (err) {
+      $("inspectorBody").replaceChildren(el("div", { class: "v2-alert" },
+        el("div", { class: "v2-alert-head" }, el("span", {}, "Concept unavailable")),
+        el("p", {}, err.message || "Could not load concept.")));
+    }
+  }
+
+  function renderConceptInspector(detail, editMode) {
+    const c = detail.concept || {};
+    const incoming = Array.isArray(detail.incoming) ? detail.incoming : [];
+    const outgoing = Array.isArray(detail.outgoing) ? detail.outgoing : [];
+    const topics = Array.isArray(detail.topics) ? detail.topics : [];
+    const facts = Array.isArray(detail.supporting_facts) ? detail.supporting_facts : [];
+    const isPersonal = c.authorship === "user_note";
+
+    $("inspectorKind").textContent = (c.kind || "concept").replaceAll("_", " ").toUpperCase();
+
+    if (editMode && isPersonal) {
+      const titleInput = el("input", { class: "v2-input", type: "text", value: c.title || "", required: true });
+      const sumInput = el("input", { class: "v2-input", type: "text", value: c.summary || "" });
+      const bodyInput = el("textarea", { class: "v2-textarea" }, c.body_markdown || "");
+      const tagsInput = el("input", { class: "v2-input", type: "text", value: (c.tags || []).join(", ") });
+      const qsInput = el("textarea", { class: "v2-textarea" }, (c.open_questions || []).join("\n"));
+      const saveStatus = el("span", { class: "v2-inline-status" }, "");
+
+      const form = el("form", {
+        class: "v2-card",
+        onsubmit: async (e) => {
+          e.preventDefault();
+          saveStatus.className = "v2-inline-status";
+          saveStatus.textContent = "Saving…";
+          try {
+            await send("PUT", `/api/knowledge/concepts/${encodeURIComponent(c.id)}`, {
+              title: titleInput.value.trim(),
+              summary: sumInput.value.trim(),
+              body_markdown: bodyInput.value,
+              tags: tagsInput.value.split(",").map(normalizeTag).filter(Boolean),
+              open_questions: qsInput.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+              topic_ids: c.topic_ids || [],
+            });
+            await refreshKnowledgeViews();
+            await inspectConceptByID(c.id);
+          } catch (err) {
+            saveStatus.className = "v2-inline-status error";
+            saveStatus.textContent = err.message || "Update failed";
+          }
+        },
+      },
+      el("h4", { class: "v2-card-title" }, "Edit Personal Note"),
+      el("div", { class: "v2-field" }, el("span", { class: "v2-field-label" }, "Title"), titleInput),
+      el("div", { class: "v2-field" }, el("span", { class: "v2-field-label" }, "Summary"), sumInput),
+      el("div", { class: "v2-field" }, el("span", { class: "v2-field-label" }, "Markdown"), bodyInput),
+      el("div", { class: "v2-field" }, el("span", { class: "v2-field-label" }, "Tags"), tagsInput),
+      el("div", { class: "v2-field" }, el("span", { class: "v2-field-label" }, "Open Questions"), qsInput),
+      el("div", { class: "v2-form-row" },
+        el("button", { type: "submit", class: "v2-btn primary sm" }, "Save"),
+        el("button", { type: "button", class: "v2-btn subtle sm", onclick: () => renderConceptInspector(detail, false) }, "Cancel"),
+        saveStatus));
+
+      $("inspectorBody").replaceChildren(form);
+      return;
+    }
+
+    const actionRow = el("div", { class: "v2-form-row" },
+      vizMode !== "ideas" ? el("button", {
+        type: "button",
+        class: "v2-btn subtle xs",
+        onclick: async () => {
+          await switchMode("ideas");
+          if (cy) {
+            const target = cy.getElementById(c.id);
+            if (target && target.length) {
+              highlightAtlasNeighborhood(target);
+              cy.animate({ center: { eles: target }, duration: 220 });
+            }
+          }
+        },
+      }, "Focus in Ideas Graph") : null,
+      isPersonal ? el("button", {
+        type: "button",
+        class: "v2-btn xs",
+        onclick: () => renderConceptInspector(detail, true),
+      }, "Edit") : null,
+      isPersonal ? el("button", {
+        type: "button",
+        class: "v2-btn danger xs",
+        onclick: async (e) => {
+          const btn = e.currentTarget;
+          if (!(await confirmInline(btn, "Delete this note?", "delete"))) return;
+          btn.disabled = true;
+          try {
+            await send("DELETE", `/api/knowledge/concepts/${encodeURIComponent(c.id)}`);
+            closeInspector();
+            await refreshKnowledgeViews();
+          } catch (_) {
+            btn.disabled = false;
+          }
+        },
+      }, "Delete") : null);
+
+    // + Link Concept Form
+    const linkFormWrap = el("div", { class: "v2-concept-link-form", hidden: true });
+    const toggleLinkBtn = el("button", {
+      type: "button",
+      class: "v2-btn subtle xs",
+      onclick: async () => {
+        const opening = linkFormWrap.hidden;
+        linkFormWrap.hidden = !opening;
+        if (!opening) return;
+        linkFormWrap.replaceChildren(el("p", { class: "v2-muted v2-mono" }, "Loading concepts…"));
+        let peers = [];
+        try {
+          const res = await api("/api/knowledge/concepts");
+          peers = (res && Array.isArray(res.concepts)) ? res.concepts.filter((p) => p.id !== c.id) : [];
+        } catch (_) {
+          peers = (ideasGraph.nodes || []).filter((n) => n.kind !== "theme" && n.id !== c.id).map((n) => ({ id: n.id, title: n.label }));
+        }
+        if (!peers.length) {
+          linkFormWrap.replaceChildren(el("p", { class: "v2-muted" }, "No other concepts available to link yet."));
+          return;
+        }
+        const relSel = el("select", { class: "v2-select", "aria-label": "Relation kind" },
+          ...RELATION_OPTIONS.map((r) => el("option", { value: r.id }, r.label)));
+        const targetSel = el("select", { class: "v2-select", "aria-label": "Target concept" },
+          ...peers.map((p) => el("option", { value: p.id }, p.title || p.label || p.id)));
+        const ratInput = el("input", { class: "v2-input", type: "text", placeholder: "Rationale (optional)" });
+        const linkStatus = el("span", { class: "v2-inline-status" }, "");
+        linkFormWrap.replaceChildren(
+          el("form", {
+            class: "v2-field",
+            onsubmit: async (e) => {
+              e.preventDefault();
+              linkStatus.className = "v2-inline-status";
+              linkStatus.textContent = "Linking…";
+              try {
+                await send("POST", "/api/knowledge/edges", {
+                  from_concept_id: c.id,
+                  to_concept_id: targetSel.value,
+                  relation: relSel.value,
+                  rationale: ratInput.value.trim(),
+                  authorship: "user_note",
+                });
+                await refreshKnowledgeViews();
+                await inspectConceptByID(c.id);
+              } catch (err) {
+                linkStatus.className = "v2-inline-status error";
+                linkStatus.textContent = err.message || "Failed to link";
+              }
+            },
+          },
+          relSel,
+          targetSel,
+          ratInput,
+          el("div", { class: "v2-form-row" },
+            el("button", { type: "submit", class: "v2-btn primary xs" }, "Add link"),
+            linkStatus)));
+      },
+    }, "+ Link concept");
+
+    const renderRelRow = (item, dir) => {
+      const edge = item.edge || {};
+      const peer = item.peer || {};
+      const relLabel = String(edge.relation || "relates_to").replaceAll("_", " ");
+      const isNeg = edge.relation === "refutes" || edge.relation === "contrasts_with";
+      return el("div", { class: "v2-rel-row" },
+        el("div", { class: "v2-rel-main" },
+          el("span", { class: isNeg ? "v2-pill red" : "v2-pill" }, dir === "out" ? `→ ${relLabel}` : `← ${relLabel}`),
+          el("button", {
+            type: "button",
+            class: "v2-link-btn",
+            onclick: () => inspectConceptByID(peer.id),
+          }, peer.title || peer.id),
+          edge.rationale ? el("p", { class: "v2-source-meta" }, edge.rationale) : null),
+        edge.id ? el("button", {
+          type: "button",
+          class: "v2-inline-tag-x",
+          title: "Remove relation",
+          "aria-label": "Remove relation",
+          onclick: async () => {
+            try {
+              await send("DELETE", `/api/knowledge/edges/${encodeURIComponent(edge.id)}`);
+              await refreshKnowledgeViews();
+              await inspectConceptByID(c.id);
+            } catch (_) {}
+          },
+        }, "×") : null);
+    };
+
+    const relationsCard = el("div", { class: "v2-card" },
+      el("div", { class: "v2-inspector-head" },
+        el("h4", { class: "v2-card-title" }, `Relations (${outgoing.length + incoming.length})`),
+        toggleLinkBtn),
+      linkFormWrap,
+      outgoing.length || incoming.length
+        ? el("div", { class: "v2-rel-list" },
+            ...outgoing.map((it) => renderRelRow(it, "out")),
+            ...incoming.map((it) => renderRelRow(it, "in")))
+        : el("p", { class: "v2-muted" }, "No typed concept relations yet."));
+
+    const openQs = Array.isArray(c.open_questions) ? c.open_questions : [];
+    const openQsCard = openQs.length
+      ? el("div", { class: "v2-card" },
+          el("h4", { class: "v2-card-title" }, `Open Questions (${openQs.length})`),
+          ...openQs.map((qText) => el("div", { class: "v2-question-row" },
+            el("span", { class: "v2-question-text" }, qText),
+            el("a", { class: "v2-link-btn", href: "/?q=" + encodeURIComponent(qText) }, "Ask →"))))
+      : null;
+
+    // Evidence Floor (Supporting Facts + Source URLs)
+    const sourceURLs = Array.isArray(c.source_urls) ? c.source_urls : [];
+    const evidenceItems = [];
+    for (const f of facts) {
+      const href = f.url ? (f.quote ? textFragment(pageHref(f.url), f.quote) || pageHref(f.url) : pageHref(f.url)) : "";
+      evidenceItems.push(el("div", { class: "v2-source-card" },
+        el("div", { class: "v2-source-main" },
+          el("p", { class: "v2-evidence-claim" }, f.claim),
+          f.quote ? el("blockquote", { class: "v2-conflict-quote" }, `“${f.quote}”`) : null,
+          href ? el("a", {
+            class: "v2-source-title",
+            href,
+            target: "_blank",
+            rel: "noopener noreferrer",
+          }, `${f.title || hostOf(f.url) || f.url} ↗`) : null)));
+    }
+    const factURLSet = new Set(facts.map((f) => f.url).filter(Boolean));
+    for (const u of sourceURLs) {
+      if (factURLSet.has(u)) continue;
+      evidenceItems.push(el("div", { class: "v2-source-card" },
+        el("div", { class: "v2-source-main" },
+          el("a", {
+            class: "v2-source-title",
+            href: pageHref(u),
+            target: "_blank",
+            rel: "noopener noreferrer",
+          }, `${hostOf(u) || u} ↗`))));
+    }
+
+    const evidenceCard = el("div", { class: "v2-card v2-evidence-floor" },
+      el("h4", { class: "v2-card-title" }, `Evidence Floor (${facts.length} facts · ${sourceURLs.length} sources)`),
+      evidenceItems.length
+        ? el("div", { class: "v2-overview-list" }, ...evidenceItems)
+        : el("p", { class: "v2-muted" }, isPersonal ? "Personal note — no verified source facts attached." : "No supporting facts linked."));
+
+    const nodes = [
+      el("h3", {}, c.title || c.id),
+      el("div", { class: "v2-form-row" },
+        authorshipBadge(c),
+        epistemicPill(c.epistemic_status, c.contested),
+        c.independent_texts > 0 ? el("span", { class: "v2-pill" }, `${c.independent_texts} independent`) : null),
+      actionRow,
+      topics.length ? el("div", { class: "v2-form-row" },
+        ...topics.map((tp) => el("a", { class: "v2-pill", href: "/topics/" + encodeURIComponent(tp.id) }, tp.name || tp.id))) : null,
+      c.summary ? el("p", { class: "v2-concept-summary" }, c.summary) : null,
+      c.body_markdown ? el("div", { class: "v2-card" }, renderConceptMarkdown(c.body_markdown)) : null,
+      buildReadOnlyTagsCard(c.tags),
+      relationsCard,
+      openQsCard,
+      evidenceCard,
+    ];
+
+    $("inspectorBody").replaceChildren(...nodes.filter(Boolean));
+  }
+
   function inspectNode(n) {
+    selectedConceptID = "";
     $("atlasInspector").hidden = false;
     $("atlasStage").classList.add("has-inspector");
     $("inspectorKind").textContent = (n.kind || "node").toUpperCase();
@@ -1604,6 +3229,99 @@
       n.topic_id ? el("a", { class: "v2-btn primary sm", href: "/topics/" + n.topic_id }, "Open Topic →") : null);
   }
 
+  // ---- New Note / Concept Modal ----
+  function getAvailableThemesForModal() {
+    if (overviewData && Array.isArray(overviewData.themes) && overviewData.themes.length) {
+      return overviewData.themes.map((t) => ({ id: t.id, name: t.name }));
+    }
+    if (ideasGraph && Array.isArray(ideasGraph.nodes)) {
+      const list = ideasGraph.nodes.filter((n) => n.kind === "theme").map((n) => ({ id: n.id, name: n.label }));
+      if (list.length) return list;
+    }
+    if (hierarchyData && Array.isArray(hierarchyData.topics) && hierarchyData.topics.length) {
+      return hierarchyData.topics.map((t) => ({ id: t.id, name: t.name }));
+    }
+    return [];
+  }
+
+  async function openNewNoteModal(prefill) {
+    const p = prefill || {};
+    $("nnTitle").value = p.title || "";
+    $("nnKind").value = p.kind || "user_note";
+    $("nnSummary").value = p.summary || "";
+    $("nnBody").value = p.body_markdown || "";
+    $("nnTags").value = Array.isArray(p.tags) ? p.tags.join(", ") : "";
+    $("nnQuestions").value = "";
+    $("nnStatus").textContent = "";
+    $("nnStatus").className = "v2-inline-status";
+
+    let themes = getAvailableThemesForModal();
+    if (!themes.length) {
+      await loadHierarchy(false);
+      themes = getAvailableThemesForModal();
+    }
+    const preChecked = new Set(Array.isArray(p.topic_ids) ? p.topic_ids : []);
+    if (themes.length) {
+      $("nnThemesField").hidden = false;
+      $("nnThemesList").replaceChildren(...themes.map((t) => el("label", { class: "v2-check-row" },
+        el("input", { type: "checkbox", name: "nnTheme", value: t.id, checked: preChecked.has(t.id) }),
+        el("span", {}, t.name || t.id))));
+    } else {
+      $("nnThemesField").hidden = true;
+      $("nnThemesList").replaceChildren();
+    }
+
+    $("newNoteBackdrop").hidden = false;
+    $("newNoteModal").hidden = false;
+    $("nnTitle").focus();
+  }
+
+  function closeNewNoteModal() {
+    $("newNoteBackdrop").hidden = true;
+    $("newNoteModal").hidden = true;
+  }
+
+  $("atlasNewNoteBtn").addEventListener("click", () => openNewNoteModal());
+  $("closeNewNoteBtn").addEventListener("click", closeNewNoteModal);
+  $("nnCancel").addEventListener("click", closeNewNoteModal);
+  $("newNoteBackdrop").addEventListener("click", closeNewNoteModal);
+
+  $("newNoteForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = $("nnTitle").value.trim();
+    if (!title) return;
+    const topicIDs = [...$("nnThemesList").querySelectorAll('input[name="nnTheme"]:checked')].map((i) => i.value);
+    const tags = $("nnTags").value.split(",").map(normalizeTag).filter(Boolean);
+    const openQuestions = $("nnQuestions").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+
+    $("nnSubmit").disabled = true;
+    $("nnStatus").className = "v2-inline-status";
+    $("nnStatus").textContent = "Saving note…";
+    try {
+      const created = await send("POST", "/api/knowledge/concepts", {
+        title,
+        kind: $("nnKind").value || "user_note",
+        authorship: "user_note",
+        summary: $("nnSummary").value.trim(),
+        body_markdown: $("nnBody").value,
+        topic_ids: topicIDs,
+        tags,
+        open_questions: openQuestions,
+        source_urls: [],
+      });
+      closeNewNoteModal();
+      await refreshKnowledgeViews();
+      if (created && created.id) {
+        await inspectConceptByID(created.id);
+      }
+    } catch (err) {
+      $("nnStatus").className = "v2-inline-status error";
+      $("nnStatus").textContent = err.message || "Failed to save note.";
+    } finally {
+      $("nnSubmit").disabled = false;
+    }
+  });
+
   // ---- Provenance Chain Drawer ----
   function closeProvenance() {
     $("provBackdrop").hidden = true;
@@ -1669,20 +3387,33 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if ($("topMenu").open) $("topMenu").open = false;
-      if (!$("provDrawer").hidden) closeProvenance();
+      if (!$("newNoteModal").hidden) closeNewNoteModal();
+      else if (!$("provDrawer").hidden) closeProvenance();
       else if (!$("atlasInspector").hidden) closeInspector();
     }
   });
 
-  // ---- Init ----
+  // ---- Init (Lightweight-First: Overview Default) ----
   async function init() {
     const qp = new URLSearchParams(location.search);
-    const modeParam = qp.get("mode");
-    if (modeParam === "graph") vizMode = "constellation";
-    else if (modeParam && ["constellation", "tree", "timeline"].includes(modeParam)) vizMode = modeParam;
-    document.querySelectorAll("#atlasModeSwitch .v2-mode-pill").forEach((b) => {
-      b.setAttribute("aria-pressed", String(b.dataset.atlasMode === vizMode));
-    });
+    const modeParam = (qp.get("mode") || "").toLowerCase();
+    const topicParam = (qp.get("topic") || "").trim();
+    const includeParam = (qp.get("include") || "").trim();
+    initialConceptID = (qp.get("concept") || "").trim();
+
+    if (modeParam === "sources" || modeParam === "graph" || modeParam === "constellation") {
+      vizMode = "constellation";
+    } else if (modeParam && ["overview", "ideas", "tree", "timeline"].includes(modeParam)) {
+      vizMode = modeParam;
+    } else if (initialConceptID) {
+      vizMode = "ideas";
+    } else if (topicParam || includeParam) {
+      vizMode = "constellation";
+    } else {
+      vizMode = "overview";
+    }
+
+    syncModePills();
 
     if (qp.get("match") === "all") {
       matchMode = "all";
@@ -1695,12 +3426,16 @@
     for (const tg of incTags) tagState.set(tg, "include");
     for (const tg of excTags) tagState.set(tg, "exclude"); // exclude overrides include
 
-    if (!incTags.length && !excTags.length && qp.get("include")) {
-      initialTopicInclude = qp.get("include").trim();
+    if (!incTags.length && !excTags.length && (topicParam || includeParam)) {
+      initialTopicInclude = topicParam || includeParam;
     }
 
-    await loadTags();
-    await Promise.all([loadGraph(), loadUsage()]);
+    await Promise.all([loadTags(), loadUsage(), ensureDataForMode(vizMode)]);
+    renderCurrentView();
+
+    if (initialConceptID) {
+      inspectConceptByID(initialConceptID);
+    }
   }
 
   init();

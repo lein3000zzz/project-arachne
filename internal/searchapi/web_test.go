@@ -57,9 +57,12 @@ func TestWebTemplatesCSPAndHarnessUI(t *testing.T) {
 		`v2-epistemic-stamp`,
 		`v2-second-opinion`,
 		`v2-second-opinion-picker`,
+		`/api/knowledge/crystallize`,
+		`Crystallize`,
+		`View in Atlas`,
 	} {
 		if !strings.Contains(index, want) {
-			t.Errorf("index.html missing expected harness element %q", want)
+			t.Errorf("index.html missing expected element %q", want)
 		}
 	}
 
@@ -68,9 +71,51 @@ func TestWebTemplatesCSPAndHarnessUI(t *testing.T) {
 		`id="agentDriverSelect"`,
 		`/api/harness/drivers`,
 		`driver_id`,
+		`/api/brain/hierarchy`,
+		`/overlaps`,
+		`/api/knowledge/concepts?topic_id=`,
+		`/api/knowledge/bootstrap`,
+		`/api/brain/themes/nest`,
+		`/api/brain/themes/merge`,
+		`id="topicThemeCrumbs"`,
+		`id="topicOverlapBanner"`,
+		`id="entryConceptsSection"`,
+		`v2-overlap-banner`,
+		`v2-theme-crumbs`,
 	} {
 		if !strings.Contains(lab, want) {
-			t.Errorf("lab.html missing expected harness element %q", want)
+			t.Errorf("lab.html missing expected element %q", want)
+		}
+	}
+
+	atlas := string(atlasHTML)
+	for _, want := range []string{
+		`data-atlas-mode="overview"`,
+		`data-atlas-mode="ideas"`,
+		`data-atlas-mode="constellation"`,
+		`data-atlas-mode="tree"`,
+		`data-atlas-mode="timeline"`,
+		`/api/atlas/overview`,
+		`/api/atlas/ideas`,
+		`/api/knowledge/concepts`,
+		`/api/knowledge/edges`,
+		`/api/knowledge/bootstrap`,
+		`/api/brain/hierarchy`,
+		`/api/brain/themes/nest`,
+		`/api/brain/themes/merge`,
+		`id="atlasOverview"`,
+		`id="newNoteModal"`,
+		`v2-atlas-overview`,
+		`v2-overview-grid`,
+		`v2-overview-stats`,
+		`v2-bridge-card`,
+		`v2-concept-card`,
+		`v2-auth-badge`,
+		`v2-tree-subtoggle`,
+		`v2-note-modal`,
+	} {
+		if !strings.Contains(atlas, want) {
+			t.Errorf("atlas.html missing expected element %q", want)
 		}
 	}
 
@@ -93,6 +138,16 @@ func TestWebTemplatesCSPAndHarnessUI(t *testing.T) {
 		".v2-atlas-tree",
 		".v2-tree-topic",
 		".v2-tree-leaf",
+		".v2-atlas-overview",
+		".v2-overview-grid",
+		".v2-overview-stats",
+		".v2-bridge-card",
+		".v2-concept-card",
+		".v2-auth-badge",
+		".v2-overlap-banner",
+		".v2-theme-crumbs",
+		".v2-tree-subtoggle",
+		".v2-note-modal",
 	} {
 		if !strings.Contains(css, cls) {
 			t.Errorf("v2.css missing expected class %q", cls)

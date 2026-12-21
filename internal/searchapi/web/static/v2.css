@@ -4966,5 +4966,564 @@ button.v2-cite:hover {
   }
 }
 
+/* ---- Phase E: Atlas Overview, Ideas Graph, Nested Themes, User Notes & Overlaps ---- */
+.v2-atlas-overview {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  padding: 1.35rem 1.5rem 2.75rem;
+  background: var(--bg);
+}
+
+.v2-overview-top {
+  max-width: 78rem;
+  margin: 0 auto 1.25rem;
+  display: grid;
+  gap: 0.85rem;
+}
+
+.v2-overview-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.85rem 1.25rem;
+  flex-wrap: wrap;
+}
+
+.v2-overview-title {
+  font-family: var(--nd);
+  font-size: clamp(1.35rem, 1.05rem + 0.9vw, 1.8rem);
+  font-weight: 500;
+  margin: 0 0 0.2rem;
+  color: var(--fg);
+}
+
+.v2-overview-head p {
+  margin: 0;
+  font-size: 0.74rem;
+}
+
+.v2-overview-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.v2-overview-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.4rem, 1fr));
+  gap: 0.55rem;
+}
+
+.v2-stat-box {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 0.65rem 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+}
+
+.v2-stat-box.is-red {
+  border-color: var(--red);
+  background: var(--red-soft);
+}
+
+.v2-stat-val {
+  font-family: var(--nd);
+  font-size: 1.28rem;
+  line-height: 1.15;
+  color: var(--fg);
+}
+
+.v2-stat-box.is-red .v2-stat-val,
+.v2-stat-box.is-red .v2-stat-lbl {
+  color: var(--red);
+}
+
+.v2-stat-lbl {
+  font-family: var(--mono);
+  font-size: 0.67rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.v2-overview-grid {
+  max-width: 78rem;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.v2-overview-card {
+  min-width: 0;
+  align-content: start;
+}
+
+.v2-overview-list {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.v2-overview-suggestions,
+.v2-overview-contested {
+  margin-top: 0.45rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 0.55rem;
+}
+
+/* Nested Theme Hierarchy inside Overview */
+.v2-theme-hier-list {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.v2-theme-hier-node {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.v2-theme-hier-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.48rem 0.65rem;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.v2-theme-hier-row.is-nested {
+  border-style: dashed;
+}
+
+.v2-theme-hier-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.v2-theme-hier-name {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.v2-theme-hier-name:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.v2-theme-hier-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.v2-theme-hier-children {
+  margin-left: 1.1rem;
+  padding-left: 0.85rem;
+  border-left: 1px solid var(--line);
+  display: grid;
+  gap: 0.35rem;
+}
+
+/* Hidden Bridges (Swanson ABC) & Suggestion Cards */
+.v2-bridge-card {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  padding: 0.68rem 0.78rem;
+  display: grid;
+  gap: 0.42rem;
+}
+
+.v2-bridge-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+}
+
+.v2-bridge-pair {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.v2-bridge-concept-btn {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: var(--sans);
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.16rem 0.5rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.v2-bridge-concept-btn:hover {
+  border-color: var(--fg);
+  background: var(--surface-2);
+}
+
+.v2-bridge-arrow {
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  color: var(--red);
+}
+
+.v2-bridge-rationale {
+  margin: 0;
+  font-size: 0.79rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* Concept Cards & Authorship Badges */
+.v2-concept-card {
+  width: 100%;
+  text-align: left;
+  text-decoration: none;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.65rem 0.78rem;
+  display: grid;
+  gap: 0.34rem;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.v2-concept-card:hover {
+  border-color: var(--fg);
+  background: var(--surface-2);
+  color: var(--fg);
+}
+
+.v2-concept-card.is-selected {
+  border-color: var(--red);
+  background: var(--surface-2);
+}
+
+.v2-concept-card.is-contested {
+  border-left: 2.5px solid var(--red);
+}
+
+.v2-concept-card.is-user-note {
+  border-style: dashed;
+}
+
+.v2-concept-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.v2-concept-card-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--fg);
+}
+
+.v2-concept-card-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+}
+
+.v2-concept-card-summary {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.v2-concept-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  font-family: var(--mono);
+  font-size: 0.69rem;
+  color: var(--muted);
+}
+
+.v2-concept-summary {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--fg-soft);
+}
+
+.v2-concept-prose {
+  font-size: 0.85rem;
+}
+
+.v2-auth-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.48rem;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.v2-auth-badge.is-verified {
+  border: 1px solid var(--fg);
+  background: var(--fg);
+  color: var(--bg);
+}
+
+.v2-auth-badge.is-user-note {
+  border: 1px dashed var(--fg);
+  background: transparent;
+  color: var(--fg);
+}
+
+/* Open Questions Rows */
+.v2-question-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.52rem 0.68rem;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.v2-question-main {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.v2-question-text {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.4;
+  color: var(--fg);
+}
+
+.v2-question-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+/* Concept Inspector Relations & Evidence Floor */
+.v2-rel-list {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.v2-rel-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.42rem 0.55rem;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.v2-rel-main {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.v2-concept-link-form {
+  padding: 0.6rem;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.v2-evidence-floor {
+  border-top: 2px solid var(--fg);
+}
+
+.v2-evidence-claim {
+  margin: 0 0 0.28rem;
+  font-size: 0.82rem;
+  line-height: 1.42;
+  color: var(--fg);
+}
+
+/* Tree Ideas | Sources Sub-Toggle & Nested Theme Accent */
+.v2-tree-subtoggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.14rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+}
+
+.v2-tree-topic.is-nested-theme {
+  border-style: dashed;
+}
+
+.v2-tree-leaf.is-user-note .v2-tree-leaf-dot {
+  border-style: dashed;
+  border-color: var(--fg);
+}
+
+/* New Note Modal */
+.v2-note-modal {
+  width: min(40rem, 94vw);
+}
+
+.v2-note-theme-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.9rem;
+  max-height: 7.5rem;
+  overflow-y: auto;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+/* Thread Turn Crystallize Inline Slot */
+.v2-crystallize-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+/* Topic Page Theme Breadcrumbs & Overlap Banner (lab.html) */
+.v2-theme-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem 1.15rem;
+  flex-wrap: wrap;
+  padding: 0.2rem 0 0.65rem;
+}
+
+.v2-theme-crumb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.v2-theme-crumb-link {
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.v2-theme-crumb-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.v2-overlap-banner {
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--red);
+  background: var(--surface);
+  padding: 0.72rem 0.9rem;
+  margin-bottom: 0.85rem;
+  display: grid;
+  gap: 0.55rem;
+}
+
+.v2-overlap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.v2-overlap-list {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.v2-overlap-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem 0.85rem;
+  flex-wrap: wrap;
+  padding: 0.48rem 0.62rem;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.v2-overlap-info {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.v2-overlap-name {
+  font-weight: 600;
+  font-size: 0.86rem;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.v2-overlap-name:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.v2-overlap-reason {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.v2-overlap-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 960px) {
+  .v2-overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .v2-atlas-overview {
+    padding: 0.9rem 0.85rem 2.2rem;
+  }
+  .v2-theme-hier-children {
+    margin-left: 0.65rem;
+    padding-left: 0.65rem;
+  }
+}
+
+
 
 
