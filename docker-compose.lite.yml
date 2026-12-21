@@ -1,5 +1,5 @@
 # Single-node lite deployment: search + crawler in one binary (arachne-lite)
-# with env/file secrets and in-process queues (no Kafka, Vault, or Jaeger).
+# with env/file secrets and in-process queues (no NATS, Vault, or Jaeger).
 services:
   arachne-lite:
     build:

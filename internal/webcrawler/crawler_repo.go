@@ -109,8 +109,8 @@ func (repo *CrawlerRepo) crawlWorker(tcChan <-chan *config.Task, saverChan chan<
 }
 
 // A task started this often without being done took the crawler down every
-// time - a page that blows up a parser - and Kafka would hand it back forever,
-// with every task behind it waiting. It is given up and the run goes on.
+// time - a page that blows up a parser - and the queue would keep redelivering
+// it. It is given up and the run goes on.
 const maxTaskAttempts = 3
 
 // handleTask completes a task only once its work is fully done, including queueing

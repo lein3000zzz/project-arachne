@@ -10,7 +10,6 @@ import (
 	"web-crawler/internal/processor"
 	"web-crawler/internal/processor/queue"
 
-	"github.com/twmb/franz-go/pkg/kgo"
 	"go.uber.org/zap"
 )
 
@@ -18,15 +17,11 @@ func TestQueueRunsProducerForwardsRecords(t *testing.T) {
 	q := queue.NewMemoryQueue(4)
 	p := NewQueueRunsProducer(q)
 
-	rec1 := &kgo.Record{Value: []byte(`{"id":"r1"}`)}
-	rec2 := &kgo.Record{Value: []byte(`{"id":"r2"}`)}
-
-	res := p.ProduceSync(context.Background(), rec1, rec2)
-	if err := res.FirstErr(); err != nil {
-		t.Fatalf("FirstErr: %v", err)
+	if err := p.Publish(context.Background(), []byte(`{"id":"r1"}`)); err != nil {
+		t.Fatalf("Publish r1: %v", err)
 	}
-	if len(res) != 2 || res[0].Record != rec1 || res[1].Record != rec2 {
-		t.Fatalf("unexpected produce results: %+v", res)
+	if err := p.Publish(context.Background(), []byte(`{"id":"r2"}`)); err != nil {
+		t.Fatalf("Publish r2: %v", err)
 	}
 
 	_ = q.CloseQueue(context.Background())
@@ -41,7 +36,7 @@ func TestQueueRunsProducerForwardsRecords(t *testing.T) {
 		t.Fatalf("consumed = %v, want two JSON payloads", got)
 	}
 
-	err := p.ProduceSync(context.Background(), &kgo.Record{Value: []byte("late")}).FirstErr()
+	err := p.Publish(context.Background(), []byte("late"))
 	if !errors.Is(err, queue.ErrQueueClosed) {
 		t.Fatalf("post-close err = %v, want ErrQueueClosed", err)
 	}
@@ -67,7 +62,7 @@ func TestLiteQueueBuffersRespectMinimums(t *testing.T) {
 func TestLiteRunsQueueProcessorRoundTrip(t *testing.T) {
 	runsQueue := queue.NewMemoryQueue(8)
 	tasksQueue := queue.NewMemoryQueue(8)
-	proc := processor.NewTaskProcessorKafka(zap.NewNop().Sugar(), tasksQueue, runsQueue, nil)
+	proc := processor.NewTaskProcessor(zap.NewNop().Sugar(), tasksQueue, runsQueue, nil)
 
 	done := make(chan struct{})
 	go func() {
@@ -86,8 +81,8 @@ func TestLiteRunsQueueProcessorRoundTrip(t *testing.T) {
 	}
 
 	producer := NewQueueRunsProducer(runsQueue)
-	if err := producer.ProduceSync(context.Background(), &kgo.Record{Value: payload}).FirstErr(); err != nil {
-		t.Fatalf("ProduceSync: %v", err)
+	if err := producer.Publish(context.Background(), payload); err != nil {
+		t.Fatalf("Publish: %v", err)
 	}
 
 	got, ok := <-proc.GetRunsChan()

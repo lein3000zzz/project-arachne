@@ -87,7 +87,7 @@ func TestRunsAPIErrors(t *testing.T) {
 		{&fakeRuns{}, http.MethodPost, "/api/runs", `{"url":"go.dev","depht":2}`, http.StatusBadRequest},
 		{&fakeRuns{}, http.MethodPost, "/api/runs", `{"url":"` + strings.Repeat("a", 5000) + `"}`, http.StatusBadRequest},
 		{&fakeRuns{err: fmt.Errorf("%w: depth", runs.ErrInvalidRequest)}, http.MethodPost, "/api/runs", `{"url":"go.dev"}`, http.StatusBadRequest},
-		{&fakeRuns{err: errors.New("kafka down")}, http.MethodPost, "/api/runs", `{"url":"go.dev"}`, http.StatusInternalServerError},
+		{&fakeRuns{err: errors.New("nats down")}, http.MethodPost, "/api/runs", `{"url":"go.dev"}`, http.StatusInternalServerError},
 		{&fakeRuns{}, http.MethodGet, "/api/runs?limit=0", "", http.StatusBadRequest},
 		{&fakeRuns{}, http.MethodGet, "/api/runs/nope", "", http.StatusNotFound},
 		{&fakeRuns{}, http.MethodGet, "/api/runs/r1", "", http.StatusOK},

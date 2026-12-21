@@ -34,14 +34,14 @@ Arachne is a self-hosted research system built in Go. It is designed to make sma
 | PostgreSQL 18 | Pages, link graph, PageRank/SiteRank, index queue, accounts, personal bookmarks, agent drivers and worker job queue, research threads and turns (with epistemic stamps and second opinions), topics/labs, theme hierarchy DAG relations, knowledge concepts, user notes, and typed concept edges, multi-topic page memberships, Living Encyclopedia entries, agent missions and briefings, Fact Ledger, hypotheses, evidence matrices, reports, history, watches |
 | Milvus 2.6.24 | Standalone vector store (embedded etcd) for dense + BM25 hybrid chunk retrieval |
 | Redis | Page cache, `robots.txt` cache, document hashes, crawl run state |
-| Apache Kafka | Crawl run and task queues (`arachne.runs`, `arachne.tasks`) |
+| NATS JetStream | Crawl run and task queues (`arachne.runs`, `arachne.tasks`) |
 | HashiCorp Vault | Runtime secrets, service endpoints, and key sealing for user-supplied model keys |
 | SearXNG | External web search for lab gathering, web lookup, and counter-evidence (localhost only by default) |
 | Apache Tika (`documents` profile) | Text and OCR extraction for PDF, Office, EPUB, and scanned lab files |
 | OpenAlex | Academic paper search, reference lookup, and citation expansion (optional free `OPENALEX_API_KEY`) |
 | Embedding and chat backends | Bundled Ollama (`qwen3-embedding:0.6b` and `qwen3:4b-instruct` on CPU by default), bundled vLLM CPU (`EMBEDDER=vllm`), or external OpenAI-compatible, OpenAI, and Anthropic APIs |
 | Reranker | Bundled llama.cpp server (`bge-reranker-v2-m3` on CPU by default), external `/v1/rerank` API, or disabled (`RERANKER=off`) |
-| Jaeger and Kafka UI (`observability` profile) | Optional OpenTelemetry trace viewer and Kafka topic UI; off by default to save RAM on single-node hosts |
+| Jaeger (`observability` profile) | Optional OpenTelemetry trace viewer; off by default to save RAM on single-node hosts |
 
 ## Quick start
 
@@ -60,7 +60,7 @@ make smoke
 
 ### Lite single-node mode
 
-For a smaller single-node footprint without Kafka, Vault, or Jaeger, run `arachne-lite` with env/file secrets and in-memory queues:
+For a smaller single-node footprint without NATS, Vault, or Jaeger, run `arachne-lite` with env/file secrets and in-memory queues:
 
 ```bash
 cp configs/lite.env.example lite.env   # set EMBEDDING_BASE_URL and optional keys
@@ -86,13 +86,13 @@ Setting `EMBEDDING_BASE_URL`, `CHAT_BASE_URL`, and `RERANK_BASE_URL` switches th
 
 ### Optional observability and port overrides
 
-Jaeger and Kafka UI are behind the `observability` Compose profile and do not start by default. To enable them:
+Jaeger is behind the `observability` Compose profile and does not start by default. To enable it:
 
 ```bash
 OBSERVABILITY=1 make up
 ```
 
-When enabled, Kafka UI listens on `http://localhost:8080` and Jaeger on `http://localhost:16686`. `make down` and `make reset` stop all optional profiles, including `observability`.
+When enabled, Jaeger listens on `http://localhost:16686`. `make down` and `make reset` stop all optional profiles, including `observability`.
 
 To override host ports without editing `docker-compose.yml`, place overrides in a `.env` file in the repository root:
 
@@ -100,12 +100,12 @@ To override host ports without editing `docker-compose.yml`, place overrides in 
 SEARCH_PORT=8090
 POSTGRES_PORT=5432
 REDIS_PORT=6379
-KAFKA_PORT=29092
+NATS_PORT=4222
+NATS_MONITOR_PORT=8222
 MILVUS_PORT=19530
 VAULT_PORT=8200
 SEARXNG_PORT=8888
 TIKA_PORT=9998
-KAFKA_UI_PORT=8080
 JAEGER_UI_PORT=16686
 ```
 

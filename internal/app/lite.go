@@ -25,7 +25,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lein3000zzz/vault-config-manager/pkg/manager"
-	"github.com/twmb/franz-go/pkg/kgo"
 	tracesdk "go.opentelemetry.io/otel/sdk/trace"
 	"go.uber.org/zap"
 )
@@ -38,7 +37,7 @@ const (
 var _ runs.Producer = (*QueueRunsProducer)(nil)
 
 // QueueRunsProducer adapts a queue.Queue to runs.Producer so search and
-// crawler share an in-process runs queue without Kafka.
+// crawler share an in-process runs queue without NATS.
 type QueueRunsProducer struct {
 	q queue.Queue
 }
@@ -47,21 +46,8 @@ func NewQueueRunsProducer(q queue.Queue) *QueueRunsProducer {
 	return &QueueRunsProducer{q: q}
 }
 
-func (p *QueueRunsProducer) ProduceSync(ctx context.Context, rs ...*kgo.Record) kgo.ProduceResults {
-	results := make(kgo.ProduceResults, len(rs))
-	for i, r := range rs {
-		var value []byte
-		if r != nil {
-			value = r.Value
-		}
-
-		results[i] = kgo.ProduceResult{
-			Record: r,
-			Err:    p.q.Produce(ctx, value),
-		}
-	}
-
-	return results
+func (p *QueueRunsProducer) Publish(ctx context.Context, payload []byte) error {
+	return p.q.Produce(ctx, payload)
 }
 
 func LiteRunQueueBuffer(cfg appconfig.Config) int {
@@ -113,7 +99,7 @@ func InitLiteCrawler(deps LiteCrawlerDeps) *CrawlerApp {
 	}
 
 	runStateManager := runstates.NewRedisRunStateManager(redisRunStateClient, logger, nodeID, cfg.RunState.TTL.Std())
-	processorQueue := processor.NewTaskProcessorKafka(logger, deps.TasksQueue, deps.RunsQueue, runStateManager)
+	processorQueue := processor.NewTaskProcessor(logger, deps.TasksQueue, deps.RunsQueue, runStateManager)
 
 	fetcher := uploads.NewFetcher(networker.NewNetworker(logger, cfg.Crawler.UserAgent, cfg.Crawler.FetchTimeout.Std()), db)
 	contentParser := initParser(logger, cfg.Crawler.ParserEngine)

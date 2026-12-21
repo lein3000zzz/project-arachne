@@ -60,7 +60,7 @@ func task(depth int) *config.Task {
 }
 
 func newProcessor(tasks *fakeQueue, state *fakeRunState) *QueueProcessor {
-	return NewTaskProcessorKafka(zap.NewNop().Sugar(), tasks, &fakeQueue{}, state)
+	return NewTaskProcessor(zap.NewNop().Sugar(), tasks, &fakeQueue{}, state)
 }
 
 func TestSendTaskByAdmission(t *testing.T) {
@@ -126,7 +126,7 @@ func TestSendTaskUndoesAdmissionWhenTheQueueRefuses(t *testing.T) {
 	}
 
 	if len(state.unadmitted) != 1 || state.unadmitted[0] != state.admitted[0] {
-		t.Errorf("admitted %v, unadmitted %v: a task that never reached Kafka must not stay counted",
+		t.Errorf("admitted %v, unadmitted %v: a task that never reached the queue must not stay counted",
 			state.admitted, state.unadmitted)
 	}
 }
@@ -167,14 +167,14 @@ func TestTaskConsumerAcksMalformedMessagesAndAttachesAcks(t *testing.T) {
 
 	delivered[0].Ack()
 	if acked["valid"] != 1 {
-		t.Error("acking the task must ack its Kafka message")
+		t.Error("acking the task must ack its queue message")
 	}
 }
 
 func TestRunConsumerAttachesAcks(t *testing.T) {
 	consumer := make(chan queue.Message, 2)
 	runs := &fakeQueue{consumer: consumer}
-	p := NewTaskProcessorKafka(zap.NewNop().Sugar(), &fakeQueue{}, runs, &fakeRunState{})
+	p := NewTaskProcessor(zap.NewNop().Sugar(), &fakeQueue{}, runs, &fakeRunState{})
 
 	acked := 0
 	payload, _ := json.Marshal(&config.Run{ID: "r", StartURL: "https://example.com/"})
@@ -191,7 +191,7 @@ func TestRunConsumerAttachesAcks(t *testing.T) {
 
 		run.Ack()
 		if acked != 1 {
-			t.Error("acking the run must ack its Kafka message")
+			t.Error("acking the run must ack its queue message")
 		}
 	case <-time.After(time.Second):
 		t.Fatal("run not delivered")
