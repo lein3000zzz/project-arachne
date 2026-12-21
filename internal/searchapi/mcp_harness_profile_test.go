@@ -14,6 +14,7 @@ import (
 	"web-crawler/internal/diagnostics"
 	"web-crawler/internal/facts"
 	"web-crawler/internal/harness"
+	"web-crawler/internal/knowledge"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/research"
 	"web-crawler/internal/threads"
@@ -48,14 +49,14 @@ func connectProfile(t *testing.T, srv *httptest.Server, token, query string) *mc
 func TestMCPHarnessProfileToolListAndDefaultUnchanged(t *testing.T) {
 	srv := mcpServer(t, Services{})
 
-	// Default /mcp keeps all 44 existing tools unchanged.
+	// Default /mcp exposes all 47 tools.
 	fullSession := connectProfile(t, srv, testToken, "")
 	fullTools, err := fullSession.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("ListTools default: %v", err)
 	}
-	if len(fullTools.Tools) != 44 {
-		t.Fatalf("expected 44 tools on default /mcp, got %d", len(fullTools.Tools))
+	if len(fullTools.Tools) != 47 {
+		t.Fatalf("expected 47 tools on default /mcp, got %d", len(fullTools.Tools))
 	}
 
 	// /mcp?profile=harness exposes exactly the 8 curated composite tools.
@@ -290,20 +291,51 @@ func TestMCPHarnessProfileAllEightTools(t *testing.T) {
 		},
 	}
 
-	brSvc := &fakeBrainService{
-		topics: []brain.TopicSummary{{
-			ID:             labUUID,
-			Name:           "Battery Research",
-			Tags:           []string{"battery"},
-			PageCount:      2,
-			ClaimCount:     2,
-			ContestedCount: 1,
+	brSvc := &fakeBrainHierarchyService{
+		fakeBrainService: fakeBrainService{
+			topics: []brain.TopicSummary{{
+				ID:             labUUID,
+				Name:           "Battery Research",
+				Tags:           []string{"battery"},
+				PageCount:      2,
+				ClaimCount:     2,
+				ContestedCount: 1,
+			}},
+			tags: []brain.TagSummary{{
+				Tag:        "battery",
+				TopicCount: 2,
+				PageCount:  4,
+			}},
+		},
+	}
+
+	kSvc := &fakeKnowledgeService{
+		concepts: []knowledge.Concept{{
+			ID:              tid(76),
+			Slug:            "solid-electrolyte-interface",
+			Title:           "Solid Electrolyte Interface",
+			Kind:            knowledge.KindMechanism,
+			Authorship:      knowledge.AuthorshipVerified,
+			EpistemicStatus: knowledge.StatusConsensus,
+			SourceURLs:      []string{"https://example.org/cell"},
 		}},
-		tags: []brain.TagSummary{{
-			Tag:        "battery",
-			TopicCount: 2,
-			PageCount:  4,
+		bootstrapRes: knowledge.BootstrapResult{CreatedConcepts: 2, CreatedEdges: 1, TopicsScanned: 1},
+		bridges: []knowledge.HiddenBridge{{
+			ConceptA:  knowledge.ConceptSummary{ID: tid(76), Title: "Solid Electrolyte Interface"},
+			ConceptB:  knowledge.ConceptSummary{ID: tid(77), Title: "Grid Cycle Life"},
+			ViaKind:   knowledge.BridgeViaSource,
+			ThemeA:    "Battery Research",
+			ThemeB:    "Grid Storage",
+			Score:     0.8,
+			Rationale: "Shared degradation dataset.",
 		}},
+		overviewRes: knowledge.Overview{
+			Stats: knowledge.OverviewStats{Topics: 2, Concepts: 2, Relations: 1, HiddenBridges: 1},
+		},
+		ideasRes: knowledge.IdeasGraph{
+			Nodes: []knowledge.IdeaNode{{ID: tid(76), Label: "Solid Electrolyte Interface", Kind: knowledge.KindMechanism}},
+			Stats: knowledge.IdeasGraphStats{Themes: 2, Concepts: 1},
+		},
 	}
 
 	atlasSvc := &fakeAtlasService{
@@ -333,6 +365,7 @@ func TestMCPHarnessProfileAllEightTools(t *testing.T) {
 		Diagnostics:     diagSvc,
 		Threads:         thSvc,
 		Brain:           brSvc,
+		Knowledge:       kSvc,
 		Atlas:           atlasSvc,
 	})
 
@@ -446,7 +479,7 @@ func TestMCPHarnessProfileAllEightTools(t *testing.T) {
 		}
 	}
 
-	// 7. harness_atlas (topics, tags, backlinks, graph)
+	// 7. harness_atlas (topics, tags, backlinks, graph, overview, ideas, hidden, concepts, bootstrap, nest_theme)
 	for _, tc := range []struct {
 		name     string
 		args     map[string]any
@@ -456,6 +489,12 @@ func TestMCPHarnessProfileAllEightTools(t *testing.T) {
 		{"tags", map[string]any{"action": "tags"}, "#battery"},
 		{"backlinks", map[string]any{"action": "backlinks", "topic_id": labID}, "Grid Storage"},
 		{"graph", map[string]any{"action": "graph"}, "Battery Research"},
+		{"overview", map[string]any{"action": "overview"}, "Knowledge Atlas Overview"},
+		{"ideas", map[string]any{"action": "ideas"}, "Solid Electrolyte Interface"},
+		{"hidden", map[string]any{"action": "hidden"}, "Shared degradation dataset"},
+		{"concepts", map[string]any{"action": "concepts"}, "Solid Electrolyte Interface"},
+		{"bootstrap", map[string]any{"action": "bootstrap", "topic_id": labID}, "Created concepts: 2"},
+		{"nest_theme", map[string]any{"action": "nest_theme", "parent_id": labID, "child_id": peerLabUUID.String(), "relation": "contains"}, "Theme Nested"},
 	} {
 		res, text = call(t, session, "harness_atlas", tc.args, false)
 		if res.IsError || !strings.Contains(text, tc.contains) {

@@ -28,6 +28,7 @@ import (
 	"web-crawler/internal/history"
 	"web-crawler/internal/hypotheses"
 	"web-crawler/internal/interop"
+	"web-crawler/internal/knowledge"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/matrices"
@@ -387,6 +388,13 @@ func main() {
 
 	brainService := brain.NewService(brain.NewPostgresStore(db))
 	services.Brain = brainService
+	knowledgeStore := knowledge.NewPostgresStore(db)
+	services.Knowledge = knowledge.NewService(
+		knowledgeStore,
+		knowledge.WithFactSource(knowledgeStore),
+		knowledge.WithTurnSource(knowledgeStore),
+		knowledge.WithPageVerifier(knowledgeStore),
+	)
 	services.Atlas = atlas.NewService(atlas.NewPostgresStore(db))
 	services.Bookmarks = bookmarks.NewService(bookmarks.NewPostgresStore(db))
 	services.ZoteroFetcher = &interop.ZoteroClient{}

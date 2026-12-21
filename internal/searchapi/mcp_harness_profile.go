@@ -22,7 +22,7 @@ const harnessMCPInstructions = `arachne harness mode exposes 8 composite researc
 3. Persist newly extracted claims via harness_submit_claims — every quote is checked verbatim against indexed chunks before entering the fact ledger.
 4. Persist grounded answers or topic encyclopedia entries via harness_submit_synthesis (kind: thread_turn | encyclopedia) — inline [n] citations and cited URLs are verified against accessible indexed pages and target ownership is enforced.
 5. Use harness_conflicts to inspect contradictions, corpus health/entropy, and load-bearing source fragility for a topic.
-6. Use harness_threads (list | read | create | ask), harness_atlas (topics | tags | backlinks | graph), and harness_export (prisma | obsidian_summary | bibtex | csljson) for structured navigation and export.`
+6. Use harness_threads (list | read | create | ask), harness_atlas (topics | tags | backlinks | graph | overview | ideas | hidden | concepts | bootstrap | nest_theme), and harness_export (prisma | obsidian_summary | bibtex | csljson) for structured navigation, knowledge organization, and export.`
 
 func (t *mcpTools) registerHarnessProfile(s *mcp.Server) {
 	addTool(s, &mcp.Tool{
@@ -63,8 +63,8 @@ func (t *mcpTools) registerHarnessProfile(s *mcp.Server) {
 
 	addTextTool(s, &mcp.Tool{
 		Name:        "harness_atlas",
-		Annotations: readOnly("Navigate topics, tags, backlinks, and knowledge atlas"),
-		Description: "Unified brain and atlas tool supporting action: topics (owned topics with counts), tags (canonical tags), backlinks (automatic Zettelkasten cross-topic links), or graph (whole-brain atlas hubs, bridges, and cross-topic contradictions).",
+		Annotations: changes("Navigate and organize topics, concepts, and knowledge atlas", false),
+		Description: "Unified brain, knowledge graph, and theme hierarchy tool supporting action: topics, tags, backlinks, graph, overview, ideas, hidden, concepts (list/get/create/update/delete via concept_action), bootstrap (zero-LLM distillation from facts), or nest_theme.",
 	}, t.harnessAtlas)
 
 	addTextTool(s, &mcp.Tool{
@@ -384,11 +384,33 @@ func (t *mcpTools) harnessThreads(ctx context.Context, user auth.User, call *mcp
 // ---- 7. harness_atlas ----
 
 type harnessAtlasInput struct {
-	Action  string   `json:"action" jsonschema:"atlas action: topics, tags, backlinks, or graph"`
-	TopicID string   `json:"topic_id,omitempty" jsonschema:"topic/lab UUID (required for action=backlinks)"`
-	Include []string `json:"include,omitempty" jsonschema:"optional topic UUIDs to include (for action=graph)"`
-	Exclude []string `json:"exclude,omitempty" jsonschema:"optional topic UUIDs to exclude (for action=graph)"`
-	Match   string   `json:"match,omitempty" jsonschema:"how include filters combine for action=graph: any (default) or all"`
+	Action           string   `json:"action" jsonschema:"atlas action: topics, tags, backlinks, graph, overview, ideas, hidden, concepts, bootstrap, or nest_theme"`
+	TopicID          string   `json:"topic_id,omitempty" jsonschema:"topic/lab UUID (required for backlinks; optional filter for concepts and bootstrap)"`
+	Include          []string `json:"include,omitempty" jsonschema:"optional topic UUIDs to include (for action=graph)"`
+	Exclude          []string `json:"exclude,omitempty" jsonschema:"optional topic UUIDs to exclude (for action=graph)"`
+	Match            string   `json:"match,omitempty" jsonschema:"how include filters combine for action=graph: any (default) or all"`
+	Limit            int      `json:"limit,omitempty" jsonschema:"max items to return for action=hidden or action=concepts"`
+	ConceptAction    string   `json:"concept_action,omitempty" jsonschema:"sub-action for action=concepts: list (default), get, create, update, or delete"`
+	ConceptID        string   `json:"concept_id,omitempty" jsonschema:"concept UUID for action=concepts with concept_action=get|update|delete"`
+	Kind             string   `json:"kind,omitempty" jsonschema:"concept kind for action=concepts: concept, mechanism, question, thesis, or user_note"`
+	Authorship       string   `json:"authorship,omitempty" jsonschema:"authorship for action=concepts: verified, agent_verified, or user_note"`
+	Status           string   `json:"status,omitempty" jsonschema:"epistemic status for action=concepts: consensus, contested, thin, open, or personal"`
+	Query            string   `json:"query,omitempty" jsonschema:"text filter for action=concepts (list)"`
+	Title            *string  `json:"title,omitempty" jsonschema:"concept title for action=concepts (create/update)"`
+	Summary          *string  `json:"summary,omitempty" jsonschema:"concept summary for action=concepts (create/update)"`
+	BodyMarkdown     *string  `json:"body_markdown,omitempty" jsonschema:"markdown body or note content for action=concepts (create/update)"`
+	OpenQuestions    []string `json:"open_questions,omitempty" jsonschema:"open questions for action=concepts (create/update)"`
+	Tags             []string `json:"tags,omitempty" jsonschema:"tags for action=concepts (create/update)"`
+	SourceURLs       []string `json:"source_urls,omitempty" jsonschema:"grounding source URLs for action=concepts (create/update)"`
+	FactIDs          []string `json:"fact_ids,omitempty" jsonschema:"grounding fact IDs for action=concepts (create/update)"`
+	TopicIDs         []string `json:"topic_ids,omitempty" jsonschema:"topic UUIDs for action=concepts (create/update)"`
+	IndependentTexts *int     `json:"independent_texts,omitempty" jsonschema:"independent supporting text count for action=concepts"`
+	Contested        *bool    `json:"contested,omitempty" jsonschema:"contested flag for action=concepts"`
+	DriverName       string   `json:"driver_name,omitempty" jsonschema:"optional driver name for action=concepts (create)"`
+	Model            string   `json:"model,omitempty" jsonschema:"optional model name for action=concepts (create)"`
+	ParentID         string   `json:"parent_id,omitempty" jsonschema:"parent topic UUID (required for action=nest_theme)"`
+	ChildID          string   `json:"child_id,omitempty" jsonschema:"child topic UUID (required for action=nest_theme)"`
+	Relation         string   `json:"relation,omitempty" jsonschema:"theme relation for action=nest_theme: contains (default) or related"`
 }
 
 func (t *mcpTools) harnessAtlas(ctx context.Context, user auth.User, call *mcp.CallToolRequest, in harnessAtlasInput) (string, error) {
@@ -485,8 +507,59 @@ func (t *mcpTools) harnessAtlas(ctx context.Context, user auth.User, call *mcp.C
 			Match:   in.Match,
 		})
 
+	case "overview":
+		return t.knowledgeGraph(ctx, user, call, knowledgeGraphInput{Action: "overview"})
+
+	case "ideas":
+		return t.knowledgeGraph(ctx, user, call, knowledgeGraphInput{Action: "ideas"})
+
+	case "hidden":
+		return t.knowledgeGraph(ctx, user, call, knowledgeGraphInput{Action: "hidden", Limit: in.Limit})
+
+	case "concepts":
+		subAction := strings.ToLower(strings.TrimSpace(in.ConceptAction))
+		if subAction == "" {
+			subAction = "list"
+		}
+		return t.knowledgeConcepts(ctx, user, call, knowledgeConceptsInput{
+			Action:           subAction,
+			ConceptID:        in.ConceptID,
+			TopicID:          in.TopicID,
+			Kind:             in.Kind,
+			Authorship:       in.Authorship,
+			Status:           in.Status,
+			Query:            in.Query,
+			Limit:            in.Limit,
+			Title:            in.Title,
+			Summary:          in.Summary,
+			BodyMarkdown:     in.BodyMarkdown,
+			OpenQuestions:    in.OpenQuestions,
+			Tags:             in.Tags,
+			SourceURLs:       in.SourceURLs,
+			FactIDs:          in.FactIDs,
+			TopicIDs:         in.TopicIDs,
+			IndependentTexts: in.IndependentTexts,
+			Contested:        in.Contested,
+			DriverName:       in.DriverName,
+			Model:            in.Model,
+		})
+
+	case "bootstrap":
+		return t.knowledgeConcepts(ctx, user, call, knowledgeConceptsInput{
+			Action:  "bootstrap",
+			TopicID: in.TopicID,
+		})
+
+	case "nest_theme":
+		return t.themeHierarchy(ctx, user, call, themeHierarchyInput{
+			Action:   "nest",
+			ParentID: in.ParentID,
+			ChildID:  in.ChildID,
+			Relation: in.Relation,
+		})
+
 	default:
-		return "", errors.New("action must be topics, tags, backlinks, or graph")
+		return "", errors.New("action must be topics, tags, backlinks, graph, overview, ideas, hidden, concepts, bootstrap, or nest_theme")
 	}
 }
 
@@ -527,6 +600,7 @@ func (t *mcpTools) harnessExport(ctx context.Context, user auth.User, call *mcp.
 		switch format {
 		case "obsidian_summary":
 			vault := interop.VaultInputFromAtlas(snap, graph, time.Now().UTC())
+			vault.Concepts = t.atlas.loadVaultConcepts(runCtx, user.ID, topicID)
 			return obsidianSummaryText(vault, topicID), nil
 		case "bibtex":
 			items := interop.ZoteroItemsFromAtlas(snap, graph)
@@ -550,7 +624,11 @@ func obsidianSummaryText(v interop.VaultInput, topicID string) string {
 	if topicID != "" {
 		fmt.Fprintf(&b, "- Filtered topic: `%s`\n", topicID)
 	}
-	fmt.Fprintf(&b, "- Topics: %d | Sources: %d | Claims: %d\n", len(v.Topics), len(v.Sources), len(v.Claims))
+	if len(v.Concepts) > 0 {
+		fmt.Fprintf(&b, "- Topics: %d | Sources: %d | Claims: %d | Concepts: %d\n", len(v.Topics), len(v.Sources), len(v.Claims), len(v.Concepts))
+	} else {
+		fmt.Fprintf(&b, "- Topics: %d | Sources: %d | Claims: %d\n", len(v.Topics), len(v.Sources), len(v.Claims))
+	}
 	if topicID != "" {
 		fmt.Fprintf(&b, "- Full ZIP download: `/api/export/obsidian?topic=%s`\n", topicID)
 	} else {

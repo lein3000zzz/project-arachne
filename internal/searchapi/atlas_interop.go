@@ -15,6 +15,7 @@ import (
 	"web-crawler/internal/auth"
 	"web-crawler/internal/brain"
 	"web-crawler/internal/interop"
+	"web-crawler/internal/knowledge"
 	"web-crawler/internal/labs"
 
 	"github.com/google/uuid"
@@ -45,11 +46,12 @@ type ZoteroFetcher interface {
 }
 
 type atlasInteropHandler struct {
-	logger   *zap.SugaredLogger
-	atlas    AtlasService
-	importer SourceImporter
-	zotero   ZoteroFetcher
-	now      func() time.Time
+	logger    *zap.SugaredLogger
+	atlas     AtlasService
+	importer  SourceImporter
+	zotero    ZoteroFetcher
+	knowledge KnowledgeService
+	now       func() time.Time
 }
 
 func (h *atlasInteropHandler) zoteroClient() ZoteroFetcher {
@@ -148,6 +150,7 @@ func (h *atlasInteropHandler) exportObsidian(w http.ResponseWriter, r *http.Requ
 	}
 
 	input := interop.VaultInputFromAtlas(snap, graph, h.clock())
+	input.Concepts = h.loadVaultConcepts(ctx, user.ID, topicID)
 	raw, err := interop.BuildObsidianVault(input)
 	if err != nil {
 		h.log().Errorw("Failed to build Obsidian vault", "error", err)
@@ -591,6 +594,29 @@ func (h *atlasInteropHandler) loadFilteredExport(ctx context.Context, ownerID, t
 
 	graph := atlas.BuildAtlas(snap, filter)
 	return snap, graph, 0, ""
+}
+
+func (h *atlasInteropHandler) loadVaultConcepts(ctx context.Context, ownerID, topicID string) []interop.VaultConcept {
+	if h.knowledge == nil {
+		return nil
+	}
+
+	concepts, err := h.knowledge.ListConcepts(ctx, ownerID, knowledge.ListFilter{TopicID: topicID})
+	if err != nil {
+		h.log().Warnw("Failed to load concepts for Obsidian export", "error", err)
+		return nil
+	}
+	if len(concepts) == 0 {
+		return nil
+	}
+
+	edges, err := h.knowledge.ListEdges(ctx, ownerID)
+	if err != nil {
+		h.log().Warnw("Failed to load concept edges for Obsidian export", "error", err)
+		edges = nil
+	}
+
+	return interop.VaultConceptsFromKnowledge(concepts, edges)
 }
 
 func readZoteroPayload(w http.ResponseWriter, r *http.Request) ([]byte, error) {
