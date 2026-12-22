@@ -57,7 +57,7 @@ const relatePrompt = `You compare two statements taken from different sources.
 
 Reply with JSON only: {"relation": "same" | "contradict" | "different"}`
 
-const relateTokens = 60
+const defaultRelateTokens = 256
 
 // A judgement takes about a second; a model stalled this long is down.
 const relateTimeout = time.Minute
@@ -112,6 +112,8 @@ type RelateConfig struct {
 	// Pairs asked about per sweep: digesting new pages goes on between.
 	PairsPerSweep int
 	EmbedBatch    int
+	// Max output tokens per relation-judging call (defaults to 256 if <= 0).
+	MaxTokens int
 }
 
 // Relater finds which facts of a lab say the same thing and which cannot
@@ -145,6 +147,9 @@ func NewRelater(logger *zap.SugaredLogger, store RelateStore, embedder embedding
 	cfg.NumberShortlist = cmp.Or(cfg.NumberShortlist, 0.5)
 	cfg.PairsPerSweep = cmp.Or(cfg.PairsPerSweep, 40)
 	cfg.EmbedBatch = cmp.Or(cfg.EmbedBatch, 32)
+	if cfg.MaxTokens <= 0 {
+		cfg.MaxTokens = defaultRelateTokens
+	}
 
 	return &Relater{logger: logger, store: store, embedder: embedder, model: model, sketches: sketches, cfg: cfg, work: map[string]*labWork{}}
 }
@@ -510,7 +515,7 @@ func (r *Relater) ask(ctx context.Context, a, b Claim) (string, error) {
 	resp, err := r.model.Stream(ctx, llm.Request{
 		System:      relatePrompt,
 		Messages:    []llm.Message{{Role: llm.RoleUser, Content: "A: " + claimLine(a) + "\nB: " + claimLine(b)}},
-		MaxTokens:   relateTokens,
+		MaxTokens:   r.cfg.MaxTokens,
 		Temperature: new(float64),
 		JSON:        true,
 	}, nil)
@@ -518,22 +523,36 @@ func (r *Relater) ask(ctx context.Context, a, b Claim) (string, error) {
 		return "", err
 	}
 
-	// An unreadable reply counts as no relation: nothing is claimed of the
-	// pair, and it is not asked about forever.
+	return parseRelation(resp.Text)
+}
+
+func parseRelation(text string) (string, error) {
 	var got struct {
 		Relation string `json:"relation"`
 	}
 
-	text := resp.Text
-	if start, end := strings.Index(text, "{"), strings.LastIndex(text, "}"); start >= 0 && end > start {
-		_ = json.Unmarshal([]byte(text[start:end+1]), &got)
+	end := strings.LastIndex(text, "}")
+	if end < 0 {
+		return "", fmt.Errorf("%w: no JSON object in relate reply: %.200q", ErrReply, text)
+	}
+
+	parsed := false
+	if start := strings.Index(text[:end], "{"); start >= 0 && json.Unmarshal([]byte(text[start:end+1]), &got) == nil {
+		parsed = true
+	} else if lastStart := strings.LastIndex(text[:end], "{"); lastStart >= 0 && json.Unmarshal([]byte(text[lastStart:end+1]), &got) == nil {
+		parsed = true
+	}
+	if !parsed {
+		return "", fmt.Errorf("%w: invalid JSON in relate reply: %.200q", ErrReply, text)
 	}
 
 	switch rel := strings.ToLower(strings.TrimSpace(got.Relation)); rel {
-	case Same, Contradict:
+	case Same, Different:
 		return rel, nil
+	case Contradict, "contradicts":
+		return Contradict, nil
 	default:
-		return Different, nil
+		return "", fmt.Errorf("%w: invalid relation %q in relate reply", ErrReply, got.Relation)
 	}
 }
 

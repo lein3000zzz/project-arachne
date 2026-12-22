@@ -3,11 +3,15 @@ package brain
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type fakeHierarchyStore struct {
@@ -624,4 +628,206 @@ func TestServiceHierarchyWithoutHierarchyStore(t *testing.T) {
 	if _, err := svc.MergeThemes(ctx, "alice", t1, t2); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("MergeThemes err = %v, want ErrUnsupported", err)
 	}
+}
+
+func TestMergeThemesPreservesMergedTags(t *testing.T) {
+	store := newFakeHierarchyStore()
+	svc := NewService(store)
+	ctx := context.Background()
+
+	tTarget, tSource := testUUID(70), testUUID(71)
+	store.addTopic("alice", TopicSummary{
+		ID:   tTarget,
+		Name: "Distributed Storage",
+		Tags: []string{"custom-keep", "storage"},
+	}, "https://storage.example/1")
+	store.addTopic("alice", TopicSummary{
+		ID:   tSource,
+		Name: "Consensus Logs",
+		Tags: []string{"source-curated", "raft"},
+	}, "https://raft.example/1")
+	store.topics[tSource].sourceTitles = []string{"Replicated State Machines and Consensus"}
+
+	merged, err := svc.MergeThemes(ctx, "alice", tTarget, tSource)
+	if err != nil {
+		t.Fatalf("MergeThemes: %v", err)
+	}
+
+	for _, want := range []string{"custom-keep", "storage", "source-curated", "raft"} {
+		if !slices.Contains(merged.Tags, want) {
+			t.Fatalf("expected merged tag %q to be preserved, got %v", want, merged.Tags)
+		}
+		if !slices.Contains(store.topics[tTarget].summary.Tags, want) {
+			t.Fatalf("expected persisted tag %q on target, got %v", want, store.topics[tTarget].summary.Tags)
+		}
+	}
+
+	// Tag cap is respected without dropping existing merged tags.
+	existing := make([]string, 0, maxTagsPerItem)
+	for i := range maxTagsPerItem {
+		existing = append(existing, fmt.Sprintf("tag-%02d", i))
+	}
+	capped := mergePreservingTags(existing, []string{"extra-one", "extra-two"})
+	if len(capped) != maxTagsPerItem {
+		t.Fatalf("len(capped) = %d, want %d", len(capped), maxTagsPerItem)
+	}
+	if slices.Contains(capped, "extra-one") || slices.Contains(capped, "extra-two") {
+		t.Fatalf("expected existing tags to fill cap before adding extras, got %v", capped)
+	}
+}
+
+type recordedExec struct {
+	sql  string
+	args []any
+}
+
+type fakeMergeRows struct {
+	pgx.Rows
+	rows [][]any
+	idx  int
+}
+
+func (r *fakeMergeRows) Close()     {}
+func (r *fakeMergeRows) Err() error { return nil }
+func (r *fakeMergeRows) Next() bool {
+	if r.idx >= len(r.rows) {
+		return false
+	}
+	r.idx++
+	return true
+}
+func (r *fakeMergeRows) Scan(dest ...any) error {
+	row := r.rows[r.idx-1]
+	for i := range dest {
+		switch d := dest[i].(type) {
+		case *string:
+			*d = row[i].(string)
+		case *[]string:
+			*d = slices.Clone(row[i].([]string))
+		default:
+			return fmt.Errorf("unsupported scan dest %T", dest[i])
+		}
+	}
+	return nil
+}
+
+type fakeMergeTx struct {
+	labRows [][]any
+	execs   []recordedExec
+}
+
+func (tx *fakeMergeTx) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "FROM labs") {
+		return &fakeMergeRows{rows: tx.labRows}, nil
+	}
+	return &fakeMergeRows{}, nil
+}
+
+func (tx *fakeMergeTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	tx.execs = append(tx.execs, recordedExec{sql: sql, args: args})
+	if strings.Contains(sql, "DELETE FROM labs") {
+		return pgconn.NewCommandTag("DELETE 1"), nil
+	}
+	return pgconn.NewCommandTag("UPDATE 1"), nil
+}
+
+func TestMergeThemesTxReparentsAllTablesBeforeDelete(t *testing.T) {
+	targetID := testUUID(80)
+	sourceID := testUUID(81)
+	ownerID := "owner-1"
+
+	tx := &fakeMergeTx{
+		labRows: [][]any{
+			{targetID.String(), "Target Topic", []string{"alpha"}, []string{"drop-a"}},
+			{sourceID.String(), "Source Topic", []string{"beta"}, []string{"drop-b"}},
+		},
+	}
+
+	res, err := mergeThemesTx(context.Background(), tx, ownerID, targetID, sourceID)
+	if err != nil {
+		t.Fatalf("mergeThemesTx: %v", err)
+	}
+	if res.TargetName != "Target Topic" || !slices.Equal(res.Tags, []string{"alpha", "beta"}) {
+		t.Fatalf("unexpected merge result: %+v", res)
+	}
+
+	if len(tx.execs) == 0 {
+		t.Fatal("expected SQL statements to be executed")
+	}
+
+	last := tx.execs[len(tx.execs)-1]
+	if !strings.Contains(last.sql, "DELETE FROM labs") || len(last.args) < 1 || last.args[0] != sourceID.String() {
+		t.Fatalf("last statement must delete source lab, got %q args=%v", last.sql, last.args)
+	}
+
+	beforeDelete := tx.execs[:len(tx.execs)-1]
+	assertSQL := func(desc string, match func(recordedExec) bool) {
+		t.Helper()
+		for _, ex := range beforeDelete {
+			if match(ex) {
+				return
+			}
+		}
+		t.Fatalf("missing SQL before DELETE FROM labs: %s", desc)
+	}
+
+	assertSQL("repoint works.subtopic_id on subtopic collision", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE works") && strings.Contains(ex.sql, "subtopic_id") && strings.Contains(ex.sql, "lab_subtopics")
+	})
+	assertSQL("repoint research_runs.focus_subtopic on subtopic collision", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE research_runs") && strings.Contains(ex.sql, "focus_subtopic")
+	})
+	assertSQL("reparent non-colliding lab_subtopics", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE lab_subtopics") && strings.Contains(ex.sql, "SET lab_id = $1")
+	})
+	assertSQL("reparent gatherings", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE gatherings") && strings.Contains(ex.sql, "SET lab_id = $1")
+	})
+	assertSQL("repoint works.source_id on source collision", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE works") && strings.Contains(ex.sql, "SET source_id = dst.id")
+	})
+	assertSQL("repoint research_runs.focus_work on work collision", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE research_runs") && strings.Contains(ex.sql, "focus_work = m.dst_id") &&
+			strings.Contains(ex.sql, "doi") && strings.Contains(ex.sql, "openalex_id")
+	})
+	assertSQL("merge work_finds onto target works", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "INSERT INTO work_finds") && strings.Contains(ex.sql, "ON CONFLICT DO NOTHING")
+	})
+	assertSQL("reparent non-colliding work_links", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE work_links") && strings.Contains(ex.sql, "SET lab_id = $1")
+	})
+	assertSQL("merge colliding work_links", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "INSERT INTO work_links") && strings.Contains(ex.sql, "ON CONFLICT (from_work, to_work) DO NOTHING")
+	})
+	assertSQL("move non-colliding works", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE works src") && strings.Contains(ex.sql, "SET lab_id = $1") &&
+			strings.Contains(ex.sql, "doi") && strings.Contains(ex.sql, "openalex_id")
+	})
+	assertSQL("reparent research_runs", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE research_runs") && strings.Contains(ex.sql, "SET lab_id = $1")
+	})
+	assertSQL("reparent lab_hypotheses", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE lab_hypotheses") && strings.Contains(ex.sql, "SET lab_id = $1")
+	})
+	assertSQL("reparent lab_matrices", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE lab_matrices") && strings.Contains(ex.sql, "SET lab_id = $1")
+	})
+	assertSQL("reparent lab_questions with conflict handling", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "INSERT INTO lab_questions") && strings.Contains(ex.sql, "ON CONFLICT (lab_id, question) DO NOTHING")
+	})
+	assertSQL("reset target fact_lab_state watermark", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "DELETE FROM fact_lab_state") && len(ex.args) == 1 && ex.args[0] == targetID.String()
+	})
+	assertSQL("preserve topic_entries when target lacks one", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE topic_entries") && strings.Contains(ex.sql, "NOT EXISTS")
+	})
+	assertSQL("dedupe agent_briefings before moving", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "DELETE FROM agent_briefings") && strings.Contains(ex.sql, "dedupe_key")
+	})
+	assertSQL("rewrite agent_briefings title/body from sourceName to targetName", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "UPDATE agent_briefings") &&
+			strings.Contains(ex.sql, "replace(title") &&
+			strings.Contains(ex.sql, "replace(body") &&
+			len(ex.args) >= 5 && ex.args[3] == "Source Topic" && ex.args[4] == "Target Topic"
+	})
 }

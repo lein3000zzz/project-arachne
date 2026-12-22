@@ -7,7 +7,26 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+type mergeTx interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+const workCollisionCTE = `
+	WITH work_map AS (
+		SELECT DISTINCT ON (src.id) src.id AS src_id, dst.id AS dst_id
+		FROM works src
+		JOIN works dst ON dst.lab_id = $1 AND (
+			dst.url = src.url
+			OR (src.doi <> '' AND dst.doi = src.doi)
+			OR (src.openalex_id <> '' AND dst.openalex_id = src.openalex_id)
+		)
+		WHERE src.lab_id = $2
+		ORDER BY src.id, (dst.url = src.url) DESC, (src.doi <> '' AND dst.doi = src.doi) DESC, dst.id ASC
+	)`
 
 var _ HierarchyStore = (*PostgresStore)(nil)
 
@@ -235,6 +254,22 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	res, err := mergeThemesTx(ctx, tx, ownerID, targetID, sourceID)
+	if err != nil {
+		return MergeResult{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return MergeResult{}, err
+	}
+
+	return res, nil
+}
+
+func mergeThemesTx(ctx context.Context, tx mergeTx, ownerID string, targetID, sourceID uuid.UUID) (MergeResult, error) {
+	targetStr := targetID.String()
+	sourceStr := sourceID.String()
+
 	// Lock both labs in deterministic id order to prevent deadlocks.
 	labRows, err := tx.Query(ctx, `
 		SELECT id::text, name, coalesce(tags, '{}'), coalesce(rejected_tags, '{}')
@@ -242,7 +277,7 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 		WHERE owner_id = $1 AND id IN ($2, $3)
 		ORDER BY id
 		FOR UPDATE`,
-		ownerID, targetID.String(), sourceID.String())
+		ownerID, targetStr, sourceStr)
 	if isInvalidUUID(err) {
 		return MergeResult{}, ErrNotFound
 	}
@@ -254,6 +289,7 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 		foundTarget    bool
 		foundSource    bool
 		targetName     string
+		sourceName     string
 		targetTags     []string
 		targetRejected []string
 		sourceTags     []string
@@ -283,6 +319,7 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 			targetRejected = rejected
 		case sourceID:
 			foundSource = true
+			sourceName = name
 			sourceTags = tags
 			sourceRejected = rejected
 		}
@@ -294,7 +331,63 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 		return MergeResult{}, ErrNotFound
 	}
 
-	// Preserve source_pages and crawl runs for URLs already present in target.
+	// Reparent lab_subtopics, remapping references on lower(name) collisions first.
+	if _, err := tx.Exec(ctx, `
+		UPDATE works w
+		SET subtopic_id = dst.id
+		FROM lab_subtopics src
+		JOIN lab_subtopics dst ON dst.lab_id = $1 AND lower(dst.name) = lower(src.name)
+		WHERE src.lab_id = $2 AND w.subtopic_id = src.id`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE research_runs rr
+		SET focus_subtopic = dst.id
+		FROM lab_subtopics src
+		JOIN lab_subtopics dst ON dst.lab_id = $1 AND lower(dst.name) = lower(src.name)
+		WHERE src.lab_id = $2 AND rr.focus_subtopic = src.id`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE lab_subtopics src
+		SET lab_id = $1,
+		    position = src.position + base.off
+		FROM (SELECT coalesce(max(position) + 1, 0) AS off FROM lab_subtopics WHERE lab_id = $1) base
+		WHERE src.lab_id = $2
+		  AND NOT EXISTS (
+			  SELECT 1 FROM lab_subtopics dst
+			  WHERE dst.lab_id = $1 AND lower(dst.name) = lower(src.name)
+		  )`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	// Reparent gatherings while respecting the single-running-per-lab partial unique index.
+	if _, err := tx.Exec(ctx, `
+		UPDATE gatherings
+		SET status = 'failed',
+		    error = CASE WHEN error = '' THEN 'superseded by theme merge' ELSE error END,
+		    finished_at = coalesce(finished_at, now())
+		WHERE lab_id = $2
+		  AND status = 'running'
+		  AND EXISTS (SELECT 1 FROM gatherings WHERE lab_id = $1 AND status = 'running')`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE gatherings
+		SET lab_id = $1
+		WHERE lab_id = $2`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	// Preserve source_pages, crawl runs, and work source links for URLs already present in target.
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO source_pages (source_id, page_id, added_at)
 		SELECT dst.id, sp.page_id, sp.added_at
@@ -303,7 +396,7 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 		JOIN source_pages sp ON sp.source_id = src.id
 		WHERE src.lab_id = $2
 		ON CONFLICT (source_id, page_id) DO NOTHING`,
-		targetID.String(), sourceID.String()); err != nil {
+		targetStr, sourceStr); err != nil {
 		return MergeResult{}, err
 	}
 
@@ -313,7 +406,17 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 		FROM sources src
 		JOIN sources dst ON dst.lab_id = $1 AND dst.url = src.url
 		WHERE src.lab_id = $2 AND r.source_id = src.id`,
-		targetID.String(), sourceID.String()); err != nil {
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE works w
+		SET source_id = dst.id
+		FROM sources src
+		JOIN sources dst ON dst.lab_id = $1 AND dst.url = src.url
+		WHERE src.lab_id = $2 AND w.source_id = src.id`,
+		targetStr, sourceStr); err != nil {
 		return MergeResult{}, err
 	}
 
@@ -326,11 +429,145 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 			  SELECT 1 FROM sources dst
 			  WHERE dst.lab_id = $1 AND dst.url = src.url
 		  )`,
-		targetID.String(), sourceID.String())
+		targetStr, sourceStr)
 	if err != nil {
 		return MergeResult{}, err
 	}
 	movedSources := int(srcTag.RowsAffected())
+
+	// Remap works collisions (url, non-empty doi, non-empty openalex_id) before moving remaining works.
+	if _, err := tx.Exec(ctx, workCollisionCTE+`
+		UPDATE research_runs rr
+		SET focus_work = m.dst_id
+		FROM work_map m
+		WHERE rr.focus_work = m.src_id`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, workCollisionCTE+`
+		INSERT INTO work_finds (work_id, channel, query, via_work, run_id, round, found_at)
+		SELECT
+			coalesce(mw.dst_id, wf.work_id),
+			wf.channel,
+			wf.query,
+			coalesce(mv.dst_id, wf.via_work),
+			wf.run_id,
+			wf.round,
+			wf.found_at
+		FROM work_finds wf
+		LEFT JOIN work_map mw ON mw.src_id = wf.work_id
+		LEFT JOIN work_map mv ON mv.src_id = wf.via_work
+		WHERE mw.src_id IS NOT NULL OR mv.src_id IS NOT NULL
+		ON CONFLICT DO NOTHING`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, workCollisionCTE+`
+		UPDATE work_links wl
+		SET lab_id = $1
+		WHERE wl.lab_id = $2
+		  AND NOT EXISTS (SELECT 1 FROM work_map m WHERE m.src_id = wl.from_work)
+		  AND NOT EXISTS (SELECT 1 FROM work_map m WHERE m.src_id = wl.to_work)`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, workCollisionCTE+`
+		INSERT INTO work_links (lab_id, from_work, to_work)
+		SELECT $1,
+		       coalesce(mf.dst_id, wl.from_work),
+		       coalesce(mt.dst_id, wl.to_work)
+		FROM work_links wl
+		LEFT JOIN work_map mf ON mf.src_id = wl.from_work
+		LEFT JOIN work_map mt ON mt.src_id = wl.to_work
+		WHERE wl.lab_id = $2
+		  AND (mf.src_id IS NOT NULL OR mt.src_id IS NOT NULL)
+		  AND coalesce(mf.dst_id, wl.from_work) <> coalesce(mt.dst_id, wl.to_work)
+		ON CONFLICT (from_work, to_work) DO NOTHING`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE works src
+		SET lab_id = $1
+		WHERE src.lab_id = $2
+		  AND NOT EXISTS (
+			  SELECT 1 FROM works dst
+			  WHERE dst.lab_id = $1 AND (
+				  dst.url = src.url
+				  OR (src.doi <> '' AND dst.doi = src.doi)
+				  OR (src.openalex_id <> '' AND dst.openalex_id = src.openalex_id)
+			  )
+		  )`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	// Reparent research_runs while respecting the single-running-per-lab partial unique index.
+	if _, err := tx.Exec(ctx, `
+		UPDATE research_runs
+		SET status = 'failed',
+		    stopped = CASE WHEN stopped = '' THEN 'interrupted' ELSE stopped END,
+		    error = CASE WHEN error = '' THEN 'superseded by theme merge' ELSE error END,
+		    finished_at = coalesce(finished_at, now())
+		WHERE lab_id = $2
+		  AND status = 'running'
+		  AND EXISTS (SELECT 1 FROM research_runs WHERE lab_id = $1 AND status = 'running')`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE research_runs
+		SET lab_id = $1
+		WHERE lab_id = $2`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE lab_hypotheses
+		SET lab_id = $1, updated_at = now()
+		WHERE owner_id = $3 AND lab_id = $2`,
+		targetStr, sourceStr, ownerID); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE lab_matrices
+		SET lab_id = $1, updated_at = now()
+		WHERE owner_id = $3 AND lab_id = $2`,
+		targetStr, sourceStr, ownerID); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO lab_questions (lab_id, question, gap, asked_at, dismissed)
+		SELECT $1, question, gap, asked_at, dismissed
+		FROM lab_questions
+		WHERE lab_id = $2
+		ON CONFLICT (lab_id, question) DO NOTHING`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	// Reset target's relation watermark so merged facts are compared against target's existing facts.
+	if _, err := tx.Exec(ctx, `DELETE FROM fact_lab_state WHERE lab_id = $1`, targetStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE topic_entries
+		SET lab_id = $1,
+		    title = CASE WHEN $3 <> '' THEN $3 ELSE title END
+		WHERE lab_id = $2
+		  AND NOT EXISTS (SELECT 1 FROM topic_entries WHERE lab_id = $1)`,
+		targetStr, sourceStr, targetName); err != nil {
+		return MergeResult{}, err
+	}
 
 	pagesTag, err := tx.Exec(ctx, `
 		INSERT INTO topic_pages (lab_id, page_url, assigned_by, confidence, created_at)
@@ -338,7 +575,7 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 		FROM topic_pages
 		WHERE lab_id = $2
 		ON CONFLICT (lab_id, page_url) DO NOTHING`,
-		targetID.String(), sourceID.String())
+		targetStr, sourceStr)
 	if err != nil {
 		return MergeResult{}, err
 	}
@@ -350,7 +587,7 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 		FROM knowledge_concept_topics
 		WHERE topic_id = $2
 		ON CONFLICT (concept_id, topic_id) DO NOTHING`,
-		targetID.String(), sourceID.String())
+		targetStr, sourceStr)
 	if err != nil {
 		return MergeResult{}, err
 	}
@@ -360,17 +597,54 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 		UPDATE research_threads
 		SET topic_id = $1, updated_at = now()
 		WHERE owner_id = $3 AND topic_id = $2`,
-		targetID.String(), sourceID.String(), ownerID)
+		targetStr, sourceStr, ownerID)
 	if err != nil {
 		return MergeResult{}, err
 	}
 	movedThreads := int(threadsTag.RowsAffected())
 
+	// Drop obsolete cross-topic bridge briefings between target and source, plus any
+	// source briefings whose rewritten dedupe_key would collide on (owner_id, dedupe_key).
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM agent_briefings
+		WHERE owner_id = $1
+		  AND kind = 'cross_topic_bridge'
+		  AND dedupe_key IN ($2, $3)`,
+		ownerID,
+		"cross_topic_bridge:"+targetStr+":"+sourceStr,
+		"cross_topic_bridge:"+sourceStr+":"+targetStr); err != nil {
+		return MergeResult{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM agent_briefings b
+		WHERE b.owner_id = $3
+		  AND b.lab_id = $2
+		  AND b.dedupe_key <> ''
+		  AND EXISTS (
+			  SELECT 1 FROM agent_briefings existing
+			  WHERE existing.owner_id = $3
+			    AND existing.id <> b.id
+			    AND (
+					existing.dedupe_key = replace(b.dedupe_key, $2::text, $1::text)
+					OR (existing.lab_id = $2
+						AND existing.id < b.id
+						AND replace(existing.dedupe_key, $2::text, $1::text) = replace(b.dedupe_key, $2::text, $1::text))
+				)
+		  )`,
+		targetStr, sourceStr, ownerID); err != nil {
+		return MergeResult{}, err
+	}
+
 	if _, err := tx.Exec(ctx, `
 		UPDATE agent_briefings
-		SET lab_id = $1
+		SET lab_id = $1,
+		    title = CASE WHEN $4 <> '' AND $5 <> '' THEN replace(title, $4, $5) ELSE title END,
+		    body = CASE WHEN $4 <> '' AND $5 <> '' THEN replace(body, $4, $5) ELSE body END,
+		    action_prompt = CASE WHEN $4 <> '' AND $5 <> '' THEN replace(action_prompt, $4, $5) ELSE action_prompt END,
+		    dedupe_key = CASE WHEN dedupe_key <> '' THEN replace(dedupe_key, $2::text, $1::text) ELSE '' END
 		WHERE owner_id = $3 AND lab_id = $2`,
-		targetID.String(), sourceID.String(), ownerID); err != nil {
+		targetStr, sourceStr, ownerID, sourceName, targetName); err != nil {
 		return MergeResult{}, err
 	}
 
@@ -378,7 +652,7 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 		UPDATE agent_missions
 		SET lab_id = $1
 		WHERE owner_id = $3 AND lab_id = $2`,
-		targetID.String(), sourceID.String(), ownerID); err != nil {
+		targetStr, sourceStr, ownerID); err != nil {
 		return MergeResult{}, err
 	}
 
@@ -386,7 +660,7 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 		UPDATE artifacts
 		SET lab_id = $1
 		WHERE lab_id = $2`,
-		targetID.String(), sourceID.String()); err != nil {
+		targetStr, sourceStr); err != nil {
 		return MergeResult{}, err
 	}
 
@@ -400,7 +674,7 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 			  SELECT 1 FROM bookmarks b2
 			  WHERE b2.owner_id = $3 AND b2.kind = 'topic' AND b2.target_id = $1::text
 		  )`,
-		targetID.String(), sourceID.String(), ownerID); err != nil {
+		targetStr, sourceStr, ownerID); err != nil {
 		return MergeResult{}, err
 	}
 
@@ -408,7 +682,7 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 		UPDATE bookmarks
 		SET target_id = $1::text
 		WHERE owner_id = $3 AND kind = 'topic' AND target_id = $2::text`,
-		targetID.String(), sourceID.String(), ownerID); err != nil {
+		targetStr, sourceStr, ownerID); err != nil {
 		return MergeResult{}, err
 	}
 
@@ -429,20 +703,16 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 		UPDATE labs
 		SET tags = $3, rejected_tags = $4, updated_at = now()
 		WHERE id = $1 AND owner_id = $2`,
-		targetID.String(), ownerID, mergedTags, mergedRejected); err != nil {
+		targetStr, ownerID, mergedTags, mergedRejected); err != nil {
 		return MergeResult{}, err
 	}
 
-	delTag, err := tx.Exec(ctx, `DELETE FROM labs WHERE id = $1 AND owner_id = $2`, sourceID.String(), ownerID)
+	delTag, err := tx.Exec(ctx, `DELETE FROM labs WHERE id = $1 AND owner_id = $2`, sourceStr, ownerID)
 	if err != nil {
 		return MergeResult{}, err
 	}
 	if delTag.RowsAffected() == 0 {
 		return MergeResult{}, errors.New("source topic disappeared during merge")
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return MergeResult{}, err
 	}
 
 	return MergeResult{
@@ -457,7 +727,7 @@ func (s *PostgresStore) MergeThemes(ctx context.Context, ownerID string, targetI
 	}, nil
 }
 
-func reparentThemeRelationsTx(ctx context.Context, tx pgx.Tx, ownerID string, targetID, sourceID uuid.UUID) error {
+func reparentThemeRelationsTx(ctx context.Context, tx mergeTx, ownerID string, targetID, sourceID uuid.UUID) error {
 	rows, err := tx.Query(ctx, `
 		SELECT parent_id::text, child_id::text, relation, created_at
 		FROM theme_relations

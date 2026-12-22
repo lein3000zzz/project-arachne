@@ -247,7 +247,16 @@ func TestExtractorKeepsUpToEightFactsAndHandlesCorrectionClaims(t *testing.T) {
 		t.Errorf("MaxTokens = %d, want 900", gotReq.MaxTokens)
 	}
 
-	for _, want := range []string{"At most 8 facts", "corrections", "requests"} {
+	for _, want := range []string{
+		"At most 8 facts",
+		"corrections",
+		"requests",
+		"copyright notices",
+		"originality declarations",
+		"acknowledgments",
+		"tables of contents",
+		"bibliographies",
+	} {
 		if !strings.Contains(strings.ToLower(gotReq.System), strings.ToLower(want)) {
 			t.Errorf("extractPrompt missing %q", want)
 		}

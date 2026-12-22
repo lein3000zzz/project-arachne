@@ -199,6 +199,7 @@ func main() {
 			Shortlist:       cfg.Facts.Shortlist,
 			NumberShortlist: cfg.Facts.NumberShortlist,
 			PairsPerSweep:   cfg.Facts.PairsPerSweep,
+			MaxTokens:       cfg.Facts.RelateMaxTokens,
 		}))
 	}
 

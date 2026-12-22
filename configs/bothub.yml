@@ -29,3 +29,6 @@ research:
 artifacts:
   outline_tokens: 800
   section_tokens: 1200
+
+facts:
+  relate_max_tokens: 320

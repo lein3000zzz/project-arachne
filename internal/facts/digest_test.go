@@ -278,3 +278,252 @@ func TestAChunkWaitsForAnAnswerWithoutRunningOutOfTime(t *testing.T) {
 		}
 	})
 }
+
+type failingPages struct {
+	rows  map[string][]vectorstore.Row
+	errs  map[string]error
+	calls map[string]int
+}
+
+func (p *failingPages) Chunks(_ context.Context, url string) ([]vectorstore.Row, error) {
+	if p.calls == nil {
+		p.calls = map[string]int{}
+	}
+	p.calls[url]++
+	if err := p.errs[url]; err != nil {
+		return nil, err
+	}
+	return p.rows[url], nil
+}
+
+type perURLStore struct {
+	due      []Due
+	saved    map[string]map[int]Digested
+	skipped  map[string]string
+	versions []string
+}
+
+func (m *perURLStore) Due(context.Context, int) ([]Due, error) { return m.due, nil }
+func (m *perURLStore) Version(_ context.Context, url, review, index string, planned []int, _ []ChunkText) error {
+	m.versions = append(m.versions, fmt.Sprint(url, review, index, planned))
+	return nil
+}
+func (m *perURLStore) Undigested(_ context.Context, url, _ string, ordinals []int) ([]int, error) {
+	return slices.DeleteFunc(slices.Clone(ordinals), func(n int) bool {
+		_, ok := m.saved[url][n]
+		return ok
+	}), nil
+}
+func (m *perURLStore) SaveChunk(_ context.Context, url, _ string, d Digested) error {
+	if m.saved == nil {
+		m.saved = map[string]map[int]Digested{}
+	}
+	if m.saved[url] == nil {
+		m.saved[url] = map[int]Digested{}
+	}
+	m.saved[url][d.Ordinal] = d
+	return nil
+}
+func (m *perURLStore) Skip(_ context.Context, url, _, reason string) error {
+	if m.skipped == nil {
+		m.skipped = map[string]string{}
+	}
+	m.skipped[url] = reason
+	return nil
+}
+func (m *perURLStore) Lead(context.Context) (func(), bool, error) { return func() {}, true, nil }
+
+func TestSweepContinuesPastFailingPageWithBackoffAndRunsRelate(t *testing.T) {
+	baseNow := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	now := baseNow
+	reviewedAt := baseNow.Add(-time.Minute)
+	chunks := &failingPages{
+		rows: map[string][]vectorstore.Row{
+			"good1": {{URL: "good1", Ordinal: 0, Text: "Henn measures state capacity by distance to the capital.", ContentHash: "i1", IndexedAt: baseNow.UnixMilli()}},
+			"good2": {{URL: "good2", Ordinal: 0, Text: "Chiefs outside the constitution compete with the state.", ContentHash: "i2", IndexedAt: baseNow.UnixMilli()}},
+			"good3": {{URL: "good3", Ordinal: 0, Text: "State capacity rises near capital cities.", ContentHash: "i3", IndexedAt: baseNow.UnixMilli()}},
+		},
+		errs: map[string]error{
+			"bad": errors.New("vectorstore timeout"),
+		},
+	}
+	model := replies{byText: map[string]string{
+		"Henn measures":  `{"facts":[{"claim":"Henn measures state capacity by distance to the capital.","about":"state capacity","sentences":[1]}]}`,
+		"Chiefs outside": `{"facts":[{"claim":"Chiefs outside the constitution compete with the state.","about":"chiefs","sentences":[1]}]}`,
+		"State capacity": `{"facts":[{"claim":"State capacity rises near capital cities.","about":"state capacity","sentences":[1]}]}`,
+	}}
+	store := &perURLStore{
+		due: []Due{
+			{URL: "bad", ReviewHash: "r1", ReviewedAt: reviewedAt},
+			{URL: "good1", ReviewHash: "r1", ReviewedAt: reviewedAt},
+		},
+	}
+
+	relStore := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "chiefs compete with the state"},
+		{ID: "2", URL: "b", Text: "chiefs rival the state"},
+	}}
+	relater := NewRelater(zap.NewNop().Sugar(), relStore, &wordEmbedder{}, &judge{}, noSketches{}, RelateConfig{Shortlist: 0.7})
+
+	d := NewDigester(zap.NewNop().Sugar(), store, chunks, NewExtractor(model), DigestConfig{MaxChunks: 4}).WithRelater(relater)
+	d.now = func() time.Time { return now }
+
+	// Round 1: bad fails, good1 is STILL digested, and relater STILL embeds and relates.
+	if err := d.round(context.Background()); err != nil {
+		t.Fatalf("round 1: %v", err)
+	}
+	if len(store.saved["good1"]) != 1 {
+		t.Fatalf("good1 was starved by bad page: saved=%+v", store.saved)
+	}
+	if relStore.links[key("1", "2")] != Same {
+		t.Fatalf("relater was starved by bad page: links=%+v", relStore.links)
+	}
+	if chunks.calls["bad"] != 1 {
+		t.Fatalf("bad calls = %d, want 1", chunks.calls["bad"])
+	}
+
+	// Sweep 2 immediately after: bad is in backoff and NOT retried.
+	now = now.Add(30 * time.Second)
+	store.due = []Due{
+		{URL: "bad", ReviewHash: "r1", ReviewedAt: reviewedAt},
+		{URL: "good2", ReviewHash: "r1", ReviewedAt: reviewedAt},
+	}
+	if err := d.Sweep(context.Background()); err != nil {
+		t.Fatalf("sweep 2: %v", err)
+	}
+	if chunks.calls["bad"] != 1 {
+		t.Fatalf("bad should be in backoff, got calls=%d", chunks.calls["bad"])
+	}
+	if len(store.saved["good2"]) != 1 {
+		t.Fatalf("good2 should be digested while bad is backed off")
+	}
+
+	// Advance past 1m backoff -> 2nd failure doubles backoff to 2m.
+	now = now.Add(40 * time.Second)
+	if err := d.Sweep(context.Background()); err != nil {
+		t.Fatalf("sweep 3: %v", err)
+	}
+	if chunks.calls["bad"] != 2 {
+		t.Fatalf("bad should be retried after 1m backoff, got calls=%d", chunks.calls["bad"])
+	}
+	if store.skipped["bad"] != "" {
+		t.Fatalf("bad should not be persisted to fact_skips before %d failures, got %q", pageSkipAfterFailures, store.skipped["bad"])
+	}
+
+	// Still within 2m backoff at +90s -> skipped in memory.
+	now = now.Add(90 * time.Second)
+	if err := d.Sweep(context.Background()); err != nil {
+		t.Fatalf("sweep 4: %v", err)
+	}
+	if chunks.calls["bad"] != 2 {
+		t.Fatalf("bad should still be in 2m backoff, got calls=%d", chunks.calls["bad"])
+	}
+
+	// Advance past 2m backoff -> 3rd failure persists to fact_skips when another page succeeds.
+	now = now.Add(40 * time.Second)
+	store.due = []Due{
+		{URL: "bad", ReviewHash: "r1", ReviewedAt: reviewedAt},
+		{URL: "good3", ReviewHash: "r1", ReviewedAt: reviewedAt},
+	}
+	if err := d.Sweep(context.Background()); err != nil {
+		t.Fatalf("sweep 5: %v", err)
+	}
+	if chunks.calls["bad"] != 3 {
+		t.Fatalf("bad calls = %d, want 3", chunks.calls["bad"])
+	}
+	if len(store.saved["good3"]) != 1 {
+		t.Fatalf("good3 should be digested on sweep 5")
+	}
+	if !strings.Contains(store.skipped["bad"], "vectorstore timeout") {
+		t.Fatalf("expected bad to be persisted to fact_skips after 3 failures, got %+v", store.skipped)
+	}
+
+	// A new review hash clears backoff immediately.
+	store.due = []Due{{URL: "bad", ReviewHash: "r2", ReviewedAt: reviewedAt}}
+	_ = d.Sweep(context.Background())
+	if chunks.calls["bad"] != 4 {
+		t.Fatalf("new review hash should bypass backoff immediately, got calls=%d", chunks.calls["bad"])
+	}
+}
+
+func TestRoundStillRelatesWhenOnlyDuePageFails(t *testing.T) {
+	now := time.Now()
+	chunks := &failingPages{errs: map[string]error{"bad": errors.New("broken chunk")}}
+	store := &perURLStore{due: []Due{{URL: "bad", ReviewHash: "r1", ReviewedAt: now.Add(-time.Minute)}}}
+	relStore := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+		{ID: "1", URL: "a", Text: "chiefs compete with the state"},
+		{ID: "2", URL: "b", Text: "chiefs rival the state"},
+	}}
+	relater := NewRelater(zap.NewNop().Sugar(), relStore, &wordEmbedder{}, &judge{}, noSketches{}, RelateConfig{Shortlist: 0.7})
+	d := NewDigester(zap.NewNop().Sugar(), store, chunks, NewExtractor(replies{}), DigestConfig{MaxChunks: 4}).WithRelater(relater)
+
+	err := d.round(context.Background())
+	if err == nil {
+		t.Fatal("expected sweep error to be returned when only due page failed")
+	}
+	if relStore.links[key("1", "2")] != Same {
+		t.Fatalf("relater should still run even when only due page failed, links=%+v", relStore.links)
+	}
+}
+
+func TestPlanRowsSkipsTrailingBibliographyAndBackMatter(t *testing.T) {
+	makeRows := func(texts []string) []vectorstore.Row {
+		out := make([]vectorstore.Row, len(texts))
+		for i, text := range texts {
+			out[i] = vectorstore.Row{Ordinal: int32(i), Text: text}
+		}
+		return out
+	}
+
+	t.Run("long paper trims trailing references and acknowledgments", func(t *testing.T) {
+		texts := make([]string, 16)
+		for i := range 13 {
+			texts[i] = fmt.Sprintf("Section %d discusses empirical findings on state capacity and local governance across provinces.", i+1)
+		}
+		texts[12] = "In conclusion, our study from 2021 to 2024 finds that distance from the capital reduces administrative reach."
+		texts[13] = "References\n[1] Acemoglu, D. (2012). Why Nations Fail. Crown Press.\n[2] Henn, S. (2022). Complements or Substitutes. APSR."
+		texts[14] = "[14] Besley, T. et al. (2011). Pillars of Prosperity. Princeton University Press, pp. 45-89.\n" +
+			"[15] Gennaioli, N. et al. (2013). Regional development. QJE, vol. 128, doi:10.1093/qje/qjs050.\n" +
+			"[16] Herbst, J. (2000). States and Power in Africa. University Press, pp. 10-32.\n" +
+			"[17] Miguel, E. (2004). Tribe or Nation? World Politics, vol. 56, pp. 327-362."
+		texts[15] = "Acknowledgments\nWe thank the anonymous reviewers and seminar participants for helpful feedback."
+
+		got := planRows(makeRows(texts), 6)
+		for _, ord := range got {
+			if ord >= 13 {
+				t.Fatalf("expected back-matter chunks 13..15 to be excluded, got %v", got)
+			}
+		}
+		if !slices.Contains(got, 12) {
+			t.Fatalf("expected final substantive conclusion chunk 12 to be included, got %v", got)
+		}
+		if len(got) != 6 {
+			t.Fatalf("expected 6 body chunks, got %v", got)
+		}
+	})
+
+	t.Run("long article with substantive final chunk keeps it", func(t *testing.T) {
+		texts := make([]string, 16)
+		for i := range 16 {
+			texts[i] = fmt.Sprintf("Paragraph %d presents measurements of river sediment and flood frequency.", i+1)
+		}
+		texts[15] = "In conclusion, Smith et al. (2019) and our measurements agree that levee setbacks reduced peak flood stage by 1.4 meters."
+
+		got := planRows(makeRows(texts), 6)
+		if !slices.Contains(got, 15) {
+			t.Fatalf("expected substantive conclusion chunk 15 to be kept, got %v", got)
+		}
+	})
+
+	t.Run("Russian bibliography and ethics declarations detected as back matter", func(t *testing.T) {
+		if !looksLikeBackMatter("Список литературы\n1. Иванов И.И. История права. 2018.") {
+			t.Error("expected Russian bibliography heading to be detected")
+		}
+		if !looksLikeBackMatter("Declaration of Originality\nI hereby declare that this thesis is my own work.") {
+			t.Error("expected thesis originality declaration to be detected")
+		}
+		if looksLikeBackMatter("The committee concluded in 2022 that solar output increased by 18 percent over two years.") {
+			t.Error("normal substantive paragraph must not be flagged as back matter")
+		}
+	})
+}
