@@ -281,7 +281,11 @@ func (s *PostgresStore) loadPages(ctx context.Context, topicIDs []string) ([]Sou
 			s.lab_id::text,
 			p.id::text,
 			p.url,
-			coalesce(p.title, ''),
+			coalesce(
+				nullif(btrim(p.title), ''),
+				(SELECT w.title FROM works w WHERE w.lab_id = s.lab_id AND w.url = p.url AND btrim(w.title) <> '' ORDER BY w.created_at DESC LIMIT 1),
+				''
+			),
 			p.host,
 			p.published_at,
 			coalesce(r.decision, ''),
@@ -293,7 +297,8 @@ func (s *PostgresStore) loadPages(ctx context.Context, topicIDs []string) ([]Sou
 		JOIN pages p ON p.id = sp.page_id
 		LEFT JOIN page_reviews r ON r.url = p.url
 		LEFT JOIN fact_pages fp ON fp.url = p.url
-		WHERE s.lab_id = ANY($1::uuid[])`, topicIDs)
+		WHERE s.lab_id = ANY($1::uuid[])
+		  AND p.status BETWEEN 200 AND 299`, topicIDs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -341,15 +346,16 @@ func (s *PostgresStore) loadPages(ctx context.Context, topicIDs []string) ([]Sou
 		}
 
 		out = append(out, SourceRecord{
-			URL:         rawURL,
-			Title:       title,
-			Domain:      domain,
-			Abstract:    summary,
-			Year:        year,
-			PublishedAt: published,
-			ReadStatus:  status,
-			TopicIDs:    []string{labID},
-			Sketch:      copies.SketchFrom(sketchRaw),
+			URL:           rawURL,
+			Title:         title,
+			Domain:        domain,
+			Abstract:      summary,
+			Year:          year,
+			PublishedAt:   published,
+			ReadStatus:    status,
+			IsIndexedPage: true,
+			TopicIDs:      []string{labID},
+			Sketch:        copies.SketchFrom(sketchRaw),
 		})
 		pageIDs = append(pageIDs, pageID)
 	}
@@ -370,15 +376,43 @@ func (s *PostgresStore) loadTopicPagesOptional(ctx context.Context, topicIDs []s
 		return nil, nil, nil
 	}
 
+	urlCol := firstPresent(cols, "page_url", "url")
+
 	var query string
 	switch {
+	case urlCol != "":
+		query = fmt.Sprintf(`
+			SELECT DISTINCT
+				tp.%s::text,
+				coalesce(p.id::text, ''),
+				tp.%s,
+				coalesce(
+					nullif(btrim(p.title), ''),
+					(SELECT w.title FROM works w WHERE w.lab_id = tp.%s AND w.url = tp.%s AND btrim(w.title) <> '' ORDER BY w.created_at DESC LIMIT 1),
+					''
+				),
+				coalesce(p.host, ''),
+				p.published_at,
+				coalesce(r.decision, ''),
+				coalesce(r.summary, ''),
+				r.sketch,
+				fp.url IS NOT NULL
+			FROM topic_pages tp
+			LEFT JOIN pages p ON p.url = tp.%s
+			LEFT JOIN page_reviews r ON r.url = tp.%s
+			LEFT JOIN fact_pages fp ON fp.url = tp.%s
+			WHERE tp.%s = ANY($1::uuid[])`, topicCol, urlCol, topicCol, urlCol, urlCol, urlCol, urlCol, topicCol)
 	case cols["page_id"]:
 		query = fmt.Sprintf(`
 			SELECT DISTINCT
 				tp.%s::text,
 				p.id::text,
 				p.url,
-				coalesce(p.title, ''),
+				coalesce(
+					nullif(btrim(p.title), ''),
+					(SELECT w.title FROM works w WHERE w.lab_id = tp.%s AND w.url = p.url AND btrim(w.title) <> '' ORDER BY w.created_at DESC LIMIT 1),
+					''
+				),
 				p.host,
 				p.published_at,
 				coalesce(r.decision, ''),
@@ -389,25 +423,7 @@ func (s *PostgresStore) loadTopicPagesOptional(ctx context.Context, topicIDs []s
 			JOIN pages p ON p.id = tp.page_id
 			LEFT JOIN page_reviews r ON r.url = p.url
 			LEFT JOIN fact_pages fp ON fp.url = p.url
-			WHERE tp.%s = ANY($1::uuid[])`, topicCol, topicCol)
-	case cols["url"]:
-		query = fmt.Sprintf(`
-			SELECT DISTINCT
-				tp.%s::text,
-				coalesce(p.id::text, ''),
-				tp.url,
-				coalesce(p.title, ''),
-				coalesce(p.host, ''),
-				p.published_at,
-				coalesce(r.decision, ''),
-				coalesce(r.summary, ''),
-				r.sketch,
-				fp.url IS NOT NULL
-			FROM topic_pages tp
-			LEFT JOIN pages p ON p.url = tp.url
-			LEFT JOIN page_reviews r ON r.url = tp.url
-			LEFT JOIN fact_pages fp ON fp.url = tp.url
-			WHERE tp.%s = ANY($1::uuid[])`, topicCol, topicCol)
+			WHERE tp.%s = ANY($1::uuid[])`, topicCol, topicCol, topicCol)
 	default:
 		return nil, nil, nil
 	}
@@ -460,15 +476,16 @@ func (s *PostgresStore) loadTopicPagesOptional(ctx context.Context, topicIDs []s
 		}
 
 		out = append(out, SourceRecord{
-			URL:         rawURL,
-			Title:       title,
-			Domain:      domain,
-			Abstract:    summary,
-			Year:        year,
-			PublishedAt: published,
-			ReadStatus:  status,
-			TopicIDs:    []string{topicID},
-			Sketch:      copies.SketchFrom(sketchRaw),
+			URL:           rawURL,
+			Title:         title,
+			Domain:        domain,
+			Abstract:      summary,
+			Year:          year,
+			PublishedAt:   published,
+			ReadStatus:    status,
+			IsIndexedPage: true,
+			TopicIDs:      []string{topicID},
+			Sketch:        copies.SketchFrom(sketchRaw),
 		})
 		if pageID != "" {
 			pageIDs = append(pageIDs, pageID)
@@ -567,13 +584,14 @@ func (s *PostgresStore) loadWorks(ctx context.Context, topicIDs []string) ([]Sou
 		}
 
 		src := SourceRecord{
-			URL:        rawURL,
-			Title:      title,
-			Domain:     strings.TrimPrefix(strings.ToLower(strings.TrimSpace(site)), "www."),
-			DOI:        strings.TrimSpace(doi),
-			Abstract:   snippet,
-			ReadStatus: verdict,
-			TopicIDs:   []string{labID},
+			URL:            rawURL,
+			Title:          title,
+			Domain:         strings.TrimPrefix(strings.ToLower(strings.TrimSpace(site)), "www."),
+			DOI:            strings.TrimSpace(doi),
+			Abstract:       snippet,
+			ReadStatus:     verdict,
+			IsFrontierWork: true,
+			TopicIDs:       []string{labID},
 		}
 		if src.Domain == "" {
 			src.Domain = URLDomain(rawURL)

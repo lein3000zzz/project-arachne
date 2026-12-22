@@ -166,3 +166,32 @@ func TestCutWalksRunes(t *testing.T) {
 		t.Errorf("short: %q", got)
 	}
 }
+
+func TestReadCleansJunkPDFTitles(t *testing.T) {
+	var (
+		got  http.Request
+		sent []byte
+	)
+
+	for _, junkTitle := range []string{"146", "1057", "Untitled", "Untitled document", "Microsoft Word - draft.docx", "document"} {
+		body := `[{"dc:title": "` + junkTitle + `", "tk:content": "Page 1\n\n# Scalable Consensus in Distributed Ledgers\n\nAbstract text."}]`
+		srv := server(t, http.StatusOK, body, &got, &sent)
+		doc, err := New(srv.URL, time.Second, 1000, 2).Read(context.Background(), []byte("%PDF"), "application/pdf")
+		if err != nil {
+			t.Fatalf("junk title %q: %v", junkTitle, err)
+		}
+		if doc.Title != "Scalable Consensus in Distributed Ledgers" {
+			t.Errorf("junk title %q -> got %q, want clean heading fallback", junkTitle, doc.Title)
+		}
+	}
+
+	// When both dc:title and body text have no clean heading, leave Title empty for caller fallback.
+	srv := server(t, http.StatusOK, `[{"dc:title": "1057", "tk:content": "Page 1 of 12\nshort"}]`, &got, &sent)
+	doc, err := New(srv.URL, time.Second, 1000, 2).Read(context.Background(), []byte("%PDF"), "application/pdf")
+	if err != nil {
+		t.Fatalf("unheaded junk pdf: %v", err)
+	}
+	if doc.Title != "" {
+		t.Errorf("unheaded junk pdf title = %q, want empty string", doc.Title)
+	}
+}

@@ -4,10 +4,18 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
 	"unicode"
+	"web-crawler/internal/copies"
+)
+
+const (
+	clusterEmbeddingThreshold = 0.78
+	maxClusterFacts           = 24
+	maxSamePageNeighbors      = 3
 )
 
 var genericSubjectKeys = map[string]struct{}{
@@ -43,21 +51,20 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		return result, nil
 	}
 
-	type subjectCluster struct {
-		key        string
-		rawAbouts  map[string]int
-		factsByID  map[string]FactRecord
+	type keptFact struct {
+		rec        FactRecord
+		subjectKey string
 		topicIDs   map[string]struct{}
 		topicNames map[string]struct{}
-		sourceURLs map[string]struct{}
+		sameIDs    map[string]struct{}
 	}
 
-	clusters := make(map[string]*subjectCluster)
+	keptByID := make(map[string]*keptFact)
 	skippedIDs := make(map[string]struct{})
-	keptFactIDs := make(map[string]struct{})
 
 	for _, rec := range records {
-		if rec.ID == "" || strings.TrimSpace(rec.URL) == "" {
+		urlStr := strings.TrimSpace(rec.URL)
+		if rec.ID == "" || urlStr == "" {
 			if rec.ID != "" {
 				skippedIDs[rec.ID] = struct{}{}
 			}
@@ -70,51 +77,212 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 			continue
 		}
 
-		cl := clusters[key]
-		if cl == nil {
-			cl = &subjectCluster{
-				key:        key,
-				rawAbouts:  make(map[string]int),
-				factsByID:  make(map[string]FactRecord),
+		rec.URL = urlStr
+		kf := keptByID[rec.ID]
+		if kf == nil {
+			kf = &keptFact{
+				rec:        rec,
+				subjectKey: key,
 				topicIDs:   make(map[string]struct{}),
 				topicNames: make(map[string]struct{}),
-				sourceURLs: make(map[string]struct{}),
+				sameIDs:    make(map[string]struct{}),
 			}
-			clusters[key] = cl
+			keptByID[rec.ID] = kf
+		} else {
+			if len(kf.rec.Embedding) == 0 && len(rec.Embedding) > 0 {
+				kf.rec.Embedding = rec.Embedding
+			}
+			if len(kf.rec.Sketch) == 0 && len(rec.Sketch) > 0 {
+				kf.rec.Sketch = rec.Sketch
+			}
 		}
 
-		if about := strings.TrimSpace(rec.About); about != "" {
-			cl.rawAbouts[about]++
-		}
-		if _, exists := cl.factsByID[rec.ID]; !exists {
-			cl.factsByID[rec.ID] = rec
-		}
 		if tid := strings.TrimSpace(rec.TopicID); tid != "" {
-			cl.topicIDs[tid] = struct{}{}
+			kf.topicIDs[tid] = struct{}{}
 		}
 		if tname := strings.TrimSpace(rec.TopicName); tname != "" {
-			cl.topicNames[tname] = struct{}{}
+			kf.topicNames[tname] = struct{}{}
 		}
-		cl.sourceURLs[strings.TrimSpace(rec.URL)] = struct{}{}
-		keptFactIDs[rec.ID] = struct{}{}
+		for _, peer := range rec.SameFactIDs {
+			if peer = strings.TrimSpace(peer); peer != "" && peer != rec.ID {
+				kf.sameIDs[peer] = struct{}{}
+			}
+		}
 	}
 
 	// Count only facts that were never assigned to any valid cluster.
 	for id := range skippedIDs {
-		if _, kept := keptFactIDs[id]; !kept {
+		if _, kept := keptByID[id]; !kept {
 			result.SkippedFacts++
 		}
 	}
 
-	if len(clusters) == 0 {
+	if len(keptByID) == 0 {
 		return result, nil
 	}
 
-	allFactIDs := make([]string, 0, len(keptFactIDs))
-	for id := range keptFactIDs {
+	allFactIDs := make([]string, 0, len(keptByID))
+	for id, kf := range keptByID {
+		kf.rec.SameFactIDs = mapKeysSorted(kf.sameIDs)
 		allFactIDs = append(allFactIDs, id)
 	}
 	slices.Sort(allFactIDs)
+
+	type subjectCluster struct {
+		key        string
+		rawAbouts  map[string]int
+		factsByID  map[string]FactRecord
+		topicIDs   map[string]struct{}
+		topicNames map[string]struct{}
+		sourceURLs map[string]struct{}
+		vecSum     []float64
+		vecCount   int
+		centroid   []float64
+	}
+
+	newCluster := func(key string) *subjectCluster {
+		return &subjectCluster{
+			key:        key,
+			rawAbouts:  make(map[string]int),
+			factsByID:  make(map[string]FactRecord),
+			topicIDs:   make(map[string]struct{}),
+			topicNames: make(map[string]struct{}),
+			sourceURLs: make(map[string]struct{}),
+		}
+	}
+
+	addFactToCluster := func(cl *subjectCluster, kf *keptFact) {
+		if _, exists := cl.factsByID[kf.rec.ID]; exists {
+			return
+		}
+		cl.factsByID[kf.rec.ID] = kf.rec
+		if about := strings.TrimSpace(kf.rec.About); about != "" {
+			cl.rawAbouts[about]++
+		}
+		for tid := range kf.topicIDs {
+			cl.topicIDs[tid] = struct{}{}
+		}
+		for tname := range kf.topicNames {
+			cl.topicNames[tname] = struct{}{}
+		}
+		cl.sourceURLs[kf.rec.URL] = struct{}{}
+
+		if unit := normalizeVector(kf.rec.Embedding); len(unit) > 0 {
+			if len(cl.vecSum) == 0 {
+				cl.vecSum = make([]float64, len(unit))
+			}
+			if len(cl.vecSum) == len(unit) {
+				for i, v := range unit {
+					cl.vecSum[i] += v
+				}
+				cl.vecCount++
+				cl.centroid = normalizeFloat64(cl.vecSum)
+			}
+		}
+	}
+
+	mergeClusterInto := func(dst, src *subjectCluster) {
+		for _, f := range src.factsByID {
+			kf := keptByID[f.ID]
+			if kf != nil {
+				addFactToCluster(dst, kf)
+			}
+		}
+	}
+
+	// Stage 1: exact normalized-about buckets, then union buckets connected by same-fact links.
+	bucketsByKey := make(map[string]*subjectCluster)
+	for _, id := range allFactIDs {
+		kf := keptByID[id]
+		cl := bucketsByKey[kf.subjectKey]
+		if cl == nil {
+			cl = newCluster(kf.subjectKey)
+			bucketsByKey[kf.subjectKey] = cl
+		}
+		addFactToCluster(cl, kf)
+	}
+
+	bucketKeys := make([]string, 0, len(bucketsByKey))
+	for k := range bucketsByKey {
+		bucketKeys = append(bucketKeys, k)
+	}
+	slices.Sort(bucketKeys)
+
+	keyToIdx := make(map[string]int, len(bucketKeys))
+	for i, k := range bucketKeys {
+		keyToIdx[k] = i
+	}
+	sameBucketUF := newDistillUF(len(bucketKeys))
+	for _, id := range allFactIDs {
+		kf := keptByID[id]
+		ia := keyToIdx[kf.subjectKey]
+		for _, peerID := range kf.rec.SameFactIDs {
+			if peer, ok := keptByID[peerID]; ok {
+				ib := keyToIdx[peer.subjectKey]
+				if ia != ib {
+					sameBucketUF.union(ia, ib)
+				}
+			}
+		}
+	}
+
+	groupedBuckets := make(map[int]*subjectCluster, len(bucketKeys))
+	for i, k := range bucketKeys {
+		root := sameBucketUF.find(i)
+		b := bucketsByKey[k]
+		if groupedBuckets[root] == nil {
+			groupedBuckets[root] = b
+		} else {
+			if b.key < groupedBuckets[root].key {
+				groupedBuckets[root].key = b.key
+			}
+			mergeClusterInto(groupedBuckets[root], b)
+		}
+	}
+
+	initialBuckets := make([]*subjectCluster, 0, len(groupedBuckets))
+	for _, b := range groupedBuckets {
+		initialBuckets = append(initialBuckets, b)
+	}
+	slices.SortFunc(initialBuckets, func(a, b *subjectCluster) int {
+		return cmp.Or(cmp.Compare(len(b.factsByID), len(a.factsByID)), cmp.Compare(a.key, b.key))
+	})
+
+	// Stage 2: greedy centroid clustering merges semantically close buckets while keeping clusters cohesive.
+	finalClusters := make([]*subjectCluster, 0, len(initialBuckets))
+	for _, b := range initialBuckets {
+		var (
+			best    *subjectCluster
+			bestSim float64
+		)
+		if len(b.centroid) > 0 {
+			for _, cl := range finalClusters {
+				if len(cl.centroid) != len(b.centroid) {
+					continue
+				}
+				if len(cl.factsByID)+len(b.factsByID) > maxClusterFacts {
+					continue
+				}
+				sim := cosineSimilarity(b.centroid, cl.centroid)
+				if sim < clusterEmbeddingThreshold {
+					continue
+				}
+				if best == nil || sim > bestSim || (sim == bestSim && cl.key < best.key) {
+					best = cl
+					bestSim = sim
+				}
+			}
+		}
+		if best != nil {
+			mergeClusterInto(best, b)
+		} else {
+			finalClusters = append(finalClusters, b)
+		}
+	}
+
+	slices.SortFunc(finalClusters, func(a, b *subjectCluster) int {
+		return cmp.Compare(a.key, b.key)
+	})
 
 	contradictions, err := s.facts.ListContradictions(ctx, allFactIDs)
 	if err != nil {
@@ -129,39 +297,19 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		}
 	}
 
-	keys := make([]string, 0, len(clusters))
-	for k := range clusters {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-
 	now := s.now()
 	factToConcept := make(map[string]string, len(allFactIDs))
-	compiled := make([]Concept, 0, len(keys))
+	conceptCentroid := make(map[string][]float64, len(finalClusters))
+	compiled := make([]Concept, 0, len(finalClusters))
 
-	for _, key := range keys {
-		cl := clusters[key]
-		title := chooseClusterTitle(cl.rawAbouts, key)
+	for _, cl := range finalClusters {
+		title := chooseClusterTitle(cl.rawAbouts, cl.key)
 		slug := Slugify(title)
 		if slug == "" {
-			slug = Slugify(key)
+			slug = Slugify(cl.key)
 		}
 		if slug == "" {
 			continue
-		}
-
-		// Preserve personal user notes on slug collision and retain cross-topic
-		// memberships when bootstrapping a single topic.
-		if existing, err := s.store.GetConceptBySlug(ctx, ownerID, slug); err == nil {
-			if existing.Authorship == AuthorshipUserNote {
-				slug = slug + "-concept"
-			} else if topicID != "" {
-				for _, tid := range existing.TopicIDs {
-					if tid != "" {
-						cl.topicIDs[tid] = struct{}{}
-					}
-				}
-			}
 		}
 
 		clusterFacts := make([]FactRecord, 0, len(cl.factsByID))
@@ -181,9 +329,53 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 			}
 		}
 
+		// Preserve personal user notes and agent-verified concepts on re-bootstrap,
+		// and retain cross-topic memberships when bootstrapping a single topic.
+		preservedAgent := false
+		if existing, err := s.store.GetConceptBySlug(ctx, ownerID, slug); err == nil {
+			switch existing.Authorship {
+			case AuthorshipAgentVerified:
+				compiled = append(compiled, existing)
+				conceptCentroid[existing.ID] = cl.centroid
+				for _, fid := range factIDs {
+					factToConcept[fid] = existing.ID
+				}
+				preservedAgent = true
+			case AuthorshipUserNote:
+				slug = slug + "-concept"
+				if existing2, err2 := s.store.GetConceptBySlug(ctx, ownerID, slug); err2 == nil {
+					if existing2.Authorship == AuthorshipAgentVerified {
+						compiled = append(compiled, existing2)
+						conceptCentroid[existing2.ID] = cl.centroid
+						for _, fid := range factIDs {
+							factToConcept[fid] = existing2.ID
+						}
+						preservedAgent = true
+					} else if topicID != "" {
+						for _, tid := range existing2.TopicIDs {
+							if tid != "" {
+								cl.topicIDs[tid] = struct{}{}
+							}
+						}
+					}
+				}
+			default:
+				if topicID != "" {
+					for _, tid := range existing.TopicIDs {
+						if tid != "" {
+							cl.topicIDs[tid] = struct{}{}
+						}
+					}
+				}
+			}
+		}
+		if preservedAgent {
+			continue
+		}
+
 		sourceURLs := mapKeysSorted(cl.sourceURLs)
 		topicIDs := mapKeysSorted(cl.topicIDs)
-		independentTexts := len(sourceURLs)
+		independentTexts := corroboratedIndependentTexts(clusterFacts)
 
 		status := deriveEpistemicStatus(KindConcept, contested, independentTexts)
 		openQuestions := autoOpenQuestions(title, contested, independentTexts)
@@ -228,6 +420,7 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		}
 
 		compiled = append(compiled, saved)
+		conceptCentroid[saved.ID] = cl.centroid
 		for _, fid := range factIDs {
 			factToConcept[fid] = saved.ID
 		}
@@ -265,7 +458,8 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		}
 	}
 
-	// Build relates_to edges between distinct concepts sharing >=1 source URL.
+	// Build capped relates_to edges between distinct concepts sharing >=1 source URL,
+	// preferring multi-page co-occurrence and higher embedding similarity over dense cliques.
 	urlToConcepts := make(map[string][]string)
 	for _, c := range compiled {
 		for _, u := range c.SourceURLs {
@@ -282,10 +476,11 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 
 	for _, u := range sortedURLs {
 		ids := urlToConcepts[u]
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
 		if len(ids) < 2 {
 			continue
 		}
-		slices.Sort(ids)
 		for i := 0; i < len(ids); i++ {
 			for j := i + 1; j < len(ids); j++ {
 				pair := canonicalPair(ids[i], ids[j])
@@ -297,22 +492,42 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		}
 	}
 
-	sharedPairs := make([][2]string, 0, len(pairSharedURLs))
-	for p := range pairSharedURLs {
-		sharedPairs = append(sharedPairs, p)
+	type relateCandidate struct {
+		pair [2]string
+		urls []string
+		sim  float64
 	}
-	slices.SortFunc(sharedPairs, func(a, b [2]string) int {
-		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
+	candidates := make([]relateCandidate, 0, len(pairSharedURLs))
+	for p, urls := range pairSharedURLs {
+		sim := cosineSimilarity(conceptCentroid[p[0]], conceptCentroid[p[1]])
+		if sim < 0 {
+			sim = 0
+		}
+		candidates = append(candidates, relateCandidate{pair: p, urls: urls, sim: sim})
+	}
+	slices.SortFunc(candidates, func(a, b relateCandidate) int {
+		return cmp.Or(
+			cmp.Compare(len(b.urls), len(a.urls)),
+			cmp.Compare(b.sim, a.sim),
+			cmp.Compare(a.pair[0], b.pair[0]),
+			cmp.Compare(a.pair[1], b.pair[1]),
+		)
 	})
 
-	for _, pair := range sharedPairs {
-		urls := pairSharedURLs[pair]
-		conf := float32(0.55 + 0.1*float64(min(len(urls)-1, 3)))
-		rationale := fmt.Sprintf("Co-supported by %d shared indexed source(s), including %s.", len(urls), urls[0])
+	samePageDeg := make(map[string]int, len(compiled))
+	for _, cand := range candidates {
+		if samePageDeg[cand.pair[0]] >= maxSamePageNeighbors || samePageDeg[cand.pair[1]] >= maxSamePageNeighbors {
+			continue
+		}
+		samePageDeg[cand.pair[0]]++
+		samePageDeg[cand.pair[1]]++
+
+		conf := float32(0.55 + 0.1*float64(min(len(cand.urls)-1, 3)))
+		rationale := fmt.Sprintf("Co-supported by %d shared indexed source(s), including %s.", len(cand.urls), cand.urls[0])
 		_, created, err := s.store.UpsertEdge(ctx, Edge{
 			OwnerID:       ownerID,
-			FromConceptID: pair[0],
-			ToConceptID:   pair[1],
+			FromConceptID: cand.pair[0],
+			ToConceptID:   cand.pair[1],
 			Relation:      RelRelatesTo,
 			Rationale:     rationale,
 			Authorship:    AuthorshipVerified,
@@ -377,6 +592,12 @@ func (s *Service) CrystallizeTurn(ctx context.Context, ownerID, threadID, turnID
 		topicIDs = []string{tid}
 	}
 
+	driverName := strings.TrimSpace(turn.DriverName)
+	authorship := AuthorshipVerified
+	if isExternalDriver(driverName) {
+		authorship = AuthorshipAgentVerified
+	}
+
 	now := s.now()
 	concept := Concept{
 		OwnerID:          ownerID,
@@ -385,7 +606,7 @@ func (s *Service) CrystallizeTurn(ctx context.Context, ownerID, threadID, turnID
 		Kind:             KindConcept,
 		Summary:          summarizeText(answerText, 300),
 		BodyMarkdown:     answerText,
-		Authorship:       AuthorshipVerified,
+		Authorship:       authorship,
 		EpistemicStatus:  status,
 		OpenQuestions:    openQuestions,
 		Tags:             normalizeTags(turn.Tags),
@@ -394,7 +615,7 @@ func (s *Service) CrystallizeTurn(ctx context.Context, ownerID, threadID, turnID
 		TopicIDs:         topicIDs,
 		IndependentTexts: independentTexts,
 		Contested:        turn.HasConflicts,
-		DriverName:       strings.TrimSpace(turn.DriverName),
+		DriverName:       driverName,
 		Model:            strings.TrimSpace(turn.Model),
 		CreatedAt:        now,
 		UpdatedAt:        now,
@@ -466,13 +687,37 @@ func singularizeToken(tok string) string {
 }
 
 func chooseClusterTitle(rawAbouts map[string]int, fallbackKey string) string {
+	keyCounts := make(map[string]int, len(rawAbouts))
+	for text, count := range rawAbouts {
+		k := normalizeSubjectKey(text)
+		if k == "" {
+			k = strings.ToLower(strings.TrimSpace(text))
+		}
+		keyCounts[k] += count
+	}
+
 	type cand struct {
-		text  string
-		count int
+		text     string
+		keyCount int
+		rawCount int
+		runes    int
 	}
 	cands := make([]cand, 0, len(rawAbouts))
 	for text, count := range rawAbouts {
-		cands = append(cands, cand{text: strings.TrimSpace(text), count: count})
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" {
+			continue
+		}
+		k := normalizeSubjectKey(trimmed)
+		if k == "" {
+			k = strings.ToLower(trimmed)
+		}
+		cands = append(cands, cand{
+			text:     trimmed,
+			keyCount: keyCounts[k],
+			rawCount: count,
+			runes:    len([]rune(trimmed)),
+		})
 	}
 	if len(cands) == 0 {
 		return titleCase(fallbackKey)
@@ -480,9 +725,10 @@ func chooseClusterTitle(rawAbouts map[string]int, fallbackKey string) string {
 
 	slices.SortFunc(cands, func(a, b cand) int {
 		return cmp.Or(
-			cmp.Compare(b.count, a.count),
+			cmp.Compare(b.keyCount, a.keyCount),
+			cmp.Compare(a.runes, b.runes),
+			cmp.Compare(b.rawCount, a.rawCount),
 			cmp.Compare(boolRank(hasUppercase(a.text)), boolRank(hasUppercase(b.text))),
-			cmp.Compare(len(a.text), len(b.text)),
 			cmp.Compare(a.text, b.text),
 		)
 	})
@@ -492,6 +738,151 @@ func chooseClusterTitle(rawAbouts map[string]int, fallbackKey string) string {
 		return titleCase(chosen)
 	}
 	return chosen
+}
+
+func isExternalDriver(driverName string) bool {
+	d := strings.TrimSpace(driverName)
+	return d != "" && !strings.EqualFold(d, "Server Default") && !strings.EqualFold(d, "server_default")
+}
+
+// corroboratedIndependentTexts returns the largest number of sketch/quote-independent
+// texts corroborating any single claim within the cluster via explicit `same` links.
+func corroboratedIndependentTexts(facts []FactRecord) int {
+	if len(facts) == 0 {
+		return 0
+	}
+
+	idxByID := make(map[string]int, len(facts))
+	for i, f := range facts {
+		idxByID[f.ID] = i
+	}
+
+	uf := newDistillUF(len(facts))
+	for i, f := range facts {
+		for _, peer := range f.SameFactIDs {
+			if j, ok := idxByID[peer]; ok && i != j {
+				uf.union(i, j)
+			}
+		}
+	}
+
+	components := make(map[int][]FactRecord, len(facts))
+	for i, f := range facts {
+		root := uf.find(i)
+		components[root] = append(components[root], f)
+	}
+
+	best := 1
+	for _, members := range components {
+		if n := countIndependentFactTexts(members); n > best {
+			best = n
+		}
+	}
+	return best
+}
+
+func countIndependentFactTexts(facts []FactRecord) int {
+	if len(facts) == 0 {
+		return 0
+	}
+
+	uf := newDistillUF(len(facts))
+	for i := range facts {
+		for j := i + 1; j < len(facts); j++ {
+			a, b := facts[i], facts[j]
+			sameText := a.URL != "" && a.URL == b.URL
+			if !sameText && len(a.Sketch) > 0 && len(b.Sketch) > 0 && copies.Same(a.Sketch, b.Sketch) {
+				sameText = true
+			}
+			if sameText || (a.Quote != "" && b.Quote != "" && copies.SameWords(a.Quote, b.Quote)) {
+				uf.union(i, j)
+			}
+		}
+	}
+	return uf.count()
+}
+
+func normalizeVector(v []float32) []float64 {
+	if len(v) == 0 {
+		return nil
+	}
+	var sumSq float64
+	out := make([]float64, len(v))
+	for i, x := range v {
+		fx := float64(x)
+		out[i] = fx
+		sumSq += fx * fx
+	}
+	if sumSq == 0 || math.IsNaN(sumSq) || math.IsInf(sumSq, 0) {
+		return nil
+	}
+	inv := 1.0 / math.Sqrt(sumSq)
+	for i := range out {
+		out[i] *= inv
+	}
+	return out
+}
+
+func normalizeFloat64(v []float64) []float64 {
+	if len(v) == 0 {
+		return nil
+	}
+	var sumSq float64
+	for _, x := range v {
+		sumSq += x * x
+	}
+	if sumSq == 0 || math.IsNaN(sumSq) || math.IsInf(sumSq, 0) {
+		return nil
+	}
+	inv := 1.0 / math.Sqrt(sumSq)
+	out := make([]float64, len(v))
+	for i, x := range v {
+		out[i] = x * inv
+	}
+	return out
+}
+
+func cosineSimilarity(a, b []float64) float64 {
+	if len(a) == 0 || len(a) != len(b) {
+		return 0
+	}
+	var dot float64
+	for i := range a {
+		dot += a[i] * b[i]
+	}
+	return dot
+}
+
+type distillUF []int
+
+func newDistillUF(n int) distillUF {
+	u := make(distillUF, n)
+	for i := range u {
+		u[i] = i
+	}
+	return u
+}
+
+func (u distillUF) find(i int) int {
+	for u[i] != i {
+		u[i] = u[u[i]]
+		i = u[i]
+	}
+	return i
+}
+
+func (u distillUF) union(i, j int) {
+	u[u.find(i)] = u.find(j)
+}
+
+func (u distillUF) count() int {
+	n := 0
+	for i := range u {
+		if u.find(i) == i {
+			n++
+		}
+	}
+	return n
 }
 
 func boolRank(b bool) int {

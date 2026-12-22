@@ -533,3 +533,77 @@ func TestBuildAtlasTagsAndTriStateTagScope(t *testing.T) {
 		t.Fatalf("exclude-only stats = %+v, want 5 sources and 1 overlap", excOnly.Stats)
 	}
 }
+
+func TestBuildAtlasIndexedVsFrontierStatsAndWorkTitleFallback(t *testing.T) {
+	snap := AtlasSnapshot{
+		Topics: []TopicRecord{
+			{ID: topicAI, Name: "AI Systems"},
+		},
+		Sources: []SourceRecord{
+			// Indexed page with junk numeric PDF title "146"
+			{
+				URL:           "https://arxiv.org/pdf/1706.03762.pdf",
+				Title:         "146",
+				ReadStatus:    "indexed",
+				IsIndexedPage: true,
+				TopicIDs:      []string{topicAI},
+			},
+			// Same URL in works with clean paper title -> must win over "146" and count as indexed page (not frontier work).
+			{
+				URL:            "https://arxiv.org/pdf/1706.03762.pdf",
+				Title:          "Attention Is All You Need",
+				ReadStatus:     "keep",
+				IsFrontierWork: true,
+				TopicIDs:       []string{topicAI},
+			},
+			// Direct topic_page entry -> counts as indexed page.
+			{
+				URL:           "https://example.org/direct-topic-page",
+				Title:         "Direct Topic Page",
+				ReadStatus:    "pending",
+				IsIndexedPage: true,
+				TopicIDs:      []string{topicAI},
+			},
+			// Unread frontier works (keep / maybe) -> count as frontier works.
+			{
+				URL:            "https://arxiv.org/abs/2501.00001",
+				Title:          "Unread Frontier Work A",
+				ReadStatus:     "keep",
+				IsFrontierWork: true,
+				TopicIDs:       []string{topicAI},
+			},
+			{
+				URL:            "https://arxiv.org/abs/2501.00002",
+				Title:          "Unread Frontier Work B",
+				ReadStatus:     "maybe",
+				IsFrontierWork: true,
+				TopicIDs:       []string{topicAI},
+			},
+		},
+	}
+
+	g := BuildAtlas(snap, AtlasFilter{})
+	if g.Stats.TotalSources != 4 {
+		t.Fatalf("TotalSources = %d, want 4", g.Stats.TotalSources)
+	}
+	if g.Stats.IndexedPages != 2 {
+		t.Fatalf("IndexedPages = %d, want 2", g.Stats.IndexedPages)
+	}
+	if g.Stats.FrontierWorks != 2 {
+		t.Fatalf("FrontierWorks = %d, want 2", g.Stats.FrontierWorks)
+	}
+
+	var pdfNode *AtlasNode
+	for i := range g.Nodes {
+		if g.Nodes[i].Kind == NodeSource && g.Nodes[i].URL == "https://arxiv.org/pdf/1706.03762.pdf" {
+			pdfNode = &g.Nodes[i]
+			break
+		}
+	}
+	if pdfNode == nil {
+		t.Fatalf("missing merged PDF source node")
+	}
+	if pdfNode.Title != "Attention Is All You Need" {
+		t.Fatalf("merged PDF title = %q, want clean works.title fallback", pdfNode.Title)
+	}
+}

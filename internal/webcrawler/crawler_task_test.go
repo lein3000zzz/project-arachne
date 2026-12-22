@@ -535,3 +535,20 @@ func TestAFileWithoutATitleIsTitledByItsName(t *testing.T) {
 		t.Errorf("indexed as %+v", sink.docs)
 	}
 }
+
+type junkFilenameNetworker struct{ nopNetworker }
+
+func (junkFilenameNetworker) Fetch(url string) (*networker.FetchResult, error) {
+	return &networker.FetchResult{Status: http.StatusOK, Body: []byte("notes"), ContentType: "text/plain", FinalURL: url, IdentityURL: url,
+		Filename: "1057.pdf"}, nil
+}
+
+func TestJunkFilenameIsNotUsedAsTitle(t *testing.T) {
+	h := newHarness()
+	h.repo.parser, h.repo.networker = untitledParser{}, junkFilenameNetworker{}
+
+	pd, err := h.repo.scrap(h.task)
+	if err != nil || pd.Title != "" {
+		t.Errorf("title %q, %v; want empty title so work/URL fallback applies", pd.Title, err)
+	}
+}

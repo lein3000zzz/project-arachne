@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"web-crawler/internal/copies"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -791,16 +792,26 @@ func (s *PostgresStore) CorpusStats(ctx context.Context, ownerID string) (Corpus
 			SELECT DISTINCT tp.page_url AS url
 			FROM user_labs ul
 			JOIN topic_pages tp ON tp.lab_id = ul.id
+		),
+		frontier_urls AS (
+			SELECT DISTINCT w.url
+			FROM works w
+			JOIN user_labs ul ON ul.id = w.lab_id
+			WHERE (w.verdict IN ('keep', 'maybe') OR w.source_id IS NOT NULL)
+			  AND btrim(w.url) <> ''
+			  AND w.url NOT IN (SELECT url FROM lab_urls)
 		)
 		SELECT
 			(SELECT count(*)::int FROM user_labs),
 			(SELECT count(*)::int FROM lab_urls),
+			(SELECT count(*)::int FROM frontier_urls),
 			(SELECT count(*)::int FROM facts f WHERE f.stale_at IS NULL AND f.url IN (SELECT url FROM lab_urls))`,
 		ownerID,
-	).Scan(&stats.Topics, &stats.Sources, &stats.Claims)
+	).Scan(&stats.Topics, &stats.IndexedPages, &stats.FrontierWorks, &stats.Claims)
 	if isInvalidUUID(err) {
 		return CorpusStats{}, nil
 	}
+	stats.Sources = stats.IndexedPages
 	return stats, err
 }
 
@@ -895,10 +906,20 @@ func (s *PostgresStore) ListActiveFacts(ctx context.Context, ownerID, topicID st
 				JOIN topic_pages tp ON tp.lab_id = tl.id
 			)
 			SELECT f.id::text, lu.lab_id::text, lu.lab_name, f.url, coalesce(p.title, ''),
-			       f.claim, f.about, f.quote, f.model, f.created_at
+			       f.claim, f.about, f.quote, f.model, f.embedding, r.sketch,
+			       coalesce((
+			           SELECT array_agg(DISTINCT CASE WHEN fl.a = f.id THEN fl.b::text ELSE fl.a::text END)
+			           FROM fact_links fl
+			           JOIN facts f2 ON f2.id = CASE WHEN fl.a = f.id THEN fl.b ELSE fl.a END
+			           WHERE (fl.a = f.id OR fl.b = f.id)
+			             AND fl.relation = 'same'
+			             AND f2.stale_at IS NULL
+			       ), '{}'),
+			       f.created_at
 			FROM lab_urls lu
 			JOIN facts f ON f.url = lu.url AND f.stale_at IS NULL
 			LEFT JOIN pages p ON p.url = f.url
+			LEFT JOIN page_reviews r ON r.url = f.url
 			ORDER BY lu.lab_id, f.url, f.ordinal, f.id`,
 			ownerID, topicID)
 	} else {
@@ -919,10 +940,20 @@ func (s *PostgresStore) ListActiveFacts(ctx context.Context, ownerID, topicID st
 				JOIN topic_pages tp ON tp.lab_id = tl.id
 			)
 			SELECT f.id::text, lu.lab_id::text, lu.lab_name, f.url, coalesce(p.title, ''),
-			       f.claim, f.about, f.quote, f.model, f.created_at
+			       f.claim, f.about, f.quote, f.model, f.embedding, r.sketch,
+			       coalesce((
+			           SELECT array_agg(DISTINCT CASE WHEN fl.a = f.id THEN fl.b::text ELSE fl.a::text END)
+			           FROM fact_links fl
+			           JOIN facts f2 ON f2.id = CASE WHEN fl.a = f.id THEN fl.b ELSE fl.a END
+			           WHERE (fl.a = f.id OR fl.b = f.id)
+			             AND fl.relation = 'same'
+			             AND f2.stale_at IS NULL
+			       ), '{}'),
+			       f.created_at
 			FROM lab_urls lu
 			JOIN facts f ON f.url = lu.url AND f.stale_at IS NULL
 			LEFT JOIN pages p ON p.url = f.url
+			LEFT JOIN page_reviews r ON r.url = f.url
 			ORDER BY lu.lab_id, f.url, f.ordinal, f.id`,
 			ownerID)
 	}
@@ -933,13 +964,18 @@ func (s *PostgresStore) ListActiveFacts(ctx context.Context, ownerID, topicID st
 
 	out := []FactRecord{}
 	for rows.Next() {
-		var r FactRecord
+		var (
+			r         FactRecord
+			sketchRaw []byte
+		)
 		if err := rows.Scan(
 			&r.ID, &r.TopicID, &r.TopicName, &r.URL, &r.PageTitle,
-			&r.Claim, &r.About, &r.Quote, &r.Model, &r.CreatedAt,
+			&r.Claim, &r.About, &r.Quote, &r.Model, &r.Embedding, &sketchRaw,
+			&r.SameFactIDs, &r.CreatedAt,
 		); err != nil {
 			return nil, 0, err
 		}
+		r.Sketch = copies.SketchFrom(sketchRaw)
 		out = append(out, r)
 	}
 	return out, topicsScanned, rows.Err()
@@ -1060,15 +1096,22 @@ func (s *PostgresStore) VerifySources(ctx context.Context, ownerID string, sourc
 	urls := normalizeStrings(sourceURLs)
 	if len(urls) > 0 {
 		err := s.pool.QueryRow(ctx, `
+			WITH owner_urls AS (
+				SELECT DISTINCT p.url
+				FROM labs l
+				JOIN sources s ON s.lab_id = l.id
+				JOIN source_pages sp ON sp.source_id = s.id
+				JOIN pages p ON p.id = sp.page_id
+				WHERE l.owner_id = $2::uuid AND p.status BETWEEN 200 AND 299
+				UNION
+				SELECT DISTINCT tp.page_url AS url
+				FROM labs l
+				JOIN topic_pages tp ON tp.lab_id = l.id
+				WHERE l.owner_id = $2::uuid
+			)
 			SELECT count(DISTINCT u)::int
 			FROM unnest($1::text[]) AS u
-			WHERE EXISTS (SELECT 1 FROM pages p WHERE p.url = u)
-			   OR EXISTS (
-			       SELECT 1
-			       FROM topic_pages tp
-			       JOIN labs l ON l.id = tp.lab_id
-			       WHERE l.owner_id = $2::uuid AND tp.page_url = u
-			   )`,
+			WHERE u IN (SELECT url FROM owner_urls)`,
 			urls, ownerID,
 		).Scan(&validURLs)
 		if isInvalidUUID(err) {
@@ -1082,11 +1125,29 @@ func (s *PostgresStore) VerifySources(ctx context.Context, ownerID string, sourc
 	ids := validUUIDStrings(factIDs)
 	if len(ids) > 0 {
 		err := s.pool.QueryRow(ctx, `
+			WITH owner_urls AS (
+				SELECT DISTINCT p.url
+				FROM labs l
+				JOIN sources s ON s.lab_id = l.id
+				JOIN source_pages sp ON sp.source_id = s.id
+				JOIN pages p ON p.id = sp.page_id
+				WHERE l.owner_id = $2::uuid AND p.status BETWEEN 200 AND 299
+				UNION
+				SELECT DISTINCT tp.page_url AS url
+				FROM labs l
+				JOIN topic_pages tp ON tp.lab_id = l.id
+				WHERE l.owner_id = $2::uuid
+			)
 			SELECT count(DISTINCT f.id)::int
 			FROM facts f
-			WHERE f.stale_at IS NULL AND f.id = ANY($1::uuid[])`,
-			ids,
+			WHERE f.stale_at IS NULL
+			  AND f.id = ANY($1::uuid[])
+			  AND f.url IN (SELECT url FROM owner_urls)`,
+			ids, ownerID,
 		).Scan(&validFacts)
+		if isInvalidUUID(err) {
+			return 0, 0, nil
+		}
 		if err != nil {
 			return 0, 0, err
 		}

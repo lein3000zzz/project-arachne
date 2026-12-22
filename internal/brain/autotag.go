@@ -104,7 +104,7 @@ func scoreTagCandidates(fields []weightedField, existingCanonical, rejected []st
 	canonMultiStem := make(map[string]string)
 
 	for _, tag := range canonNorm {
-		if _, isRej := rejectedSet[tag]; isRej {
+		if _, isRej := rejectedSet[tag]; isRej || isHardStopword(tag) {
 			continue
 		}
 		canonExact[tag] = tag
@@ -308,7 +308,7 @@ func scoreTagCandidates(fields []weightedField, existingCanonical, rejected []st
 		if tag == "" {
 			continue
 		}
-		if _, isRej := rejectedSet[tag]; isRej {
+		if _, isRej := rejectedSet[tag]; isRej || isHardStopword(tag) {
 			continue
 		}
 
@@ -675,6 +675,7 @@ var enStopwords = map[string]struct{}{
 	"weren": {}, "hasn": {}, "haven": {}, "hadn": {}, "shouldn": {}, "wouldn": {},
 	"couldn": {}, "ll": {}, "ve": {}, "re": {},
 	"http": {}, "https": {}, "www": {}, "com": {}, "org": {}, "net": {}, "html": {}, "pdf": {},
+	"null": {}, "undefined": {}, "nil": {}, "nan": {}, "true": {}, "false": {}, "none": {}, "void": {},
 }
 
 var ruStopwords = map[string]struct{}{

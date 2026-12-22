@@ -149,6 +149,8 @@ type TimelineItem struct {
 type AtlasStats struct {
 	TotalTopics              int `json:"total_topics"`
 	TotalSources             int `json:"total_sources"`
+	IndexedPages             int `json:"indexed_pages"`
+	FrontierWorks            int `json:"frontier_works"`
 	TotalClaims              int `json:"total_claims"`
 	BridgeSources            int `json:"bridge_sources"`
 	CrossTopicEdges          int `json:"cross_topic_edges"`
@@ -197,6 +199,8 @@ type SourceRecord struct {
 	PublishedAt    *time.Time
 	CitationCount  int
 	ReadStatus     string
+	IsIndexedPage  bool
+	IsFrontierWork bool
 	TopicIDs       []string
 	SubtopicIDs    []string
 	Tags           []string `json:"tags,omitempty"`
@@ -1006,6 +1010,13 @@ func BuildAtlas(snapshot AtlasSnapshot, filter AtlasFilter) AtlasGraph {
 
 	out.Stats.TotalTopics = len(activeTopicOrder)
 	out.Stats.TotalSources = len(survivingSourceOrder)
+	for _, u := range survivingSourceOrder {
+		if isIndexedSource(survivingSources[u]) {
+			out.Stats.IndexedPages++
+		} else {
+			out.Stats.FrontierWorks++
+		}
+	}
 	out.Stats.TotalClaims = len(groups)
 
 	return out
@@ -1037,9 +1048,15 @@ func mergeSources(records []SourceRecord) (map[string]*SourceRecord, []string) {
 			continue
 		}
 
-		if existing.Title == "" && r.Title != "" {
-			existing.Title = r.Title
+		if r.Title != "" {
+			if existing.Title == "" {
+				existing.Title = r.Title
+			} else if pageparser.CleanTitle(existing.Title, "", "") == "" && pageparser.CleanTitle(r.Title, "", "") != "" {
+				existing.Title = r.Title
+			}
 		}
+		existing.IsIndexedPage = existing.IsIndexedPage || r.IsIndexedPage
+		existing.IsFrontierWork = existing.IsFrontierWork || r.IsFrontierWork
 		if existing.Domain == "" && r.Domain != "" {
 			existing.Domain = r.Domain
 		}
@@ -1079,6 +1096,24 @@ func mergeSources(records []SourceRecord) (map[string]*SourceRecord, []string) {
 
 	slices.Sort(order)
 	return merged, order
+}
+
+func isIndexedSource(src *SourceRecord) bool {
+	if src == nil {
+		return false
+	}
+	if src.IsIndexedPage {
+		return true
+	}
+	if src.IsFrontierWork {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(src.ReadStatus)) {
+	case "keep", "maybe":
+		return false
+	default:
+		return true
+	}
 }
 
 func readStatusRank(status string) int {
