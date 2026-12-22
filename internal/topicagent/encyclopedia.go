@@ -17,6 +17,7 @@ const (
 	maxSynthesisFacts = 30
 	maxSynthesisWorks = 8
 	encyclopediaScope = "encyclopedia"
+	emptyClaimsNotice = "No claims have been extracted for this topic yet."
 )
 
 // FrontierItem represents a recent or high-signal work tracked in a topic's Research Map.
@@ -168,7 +169,7 @@ func CompileDeterministic(snapshot TopicSnapshot) TopicEntry {
 		}
 	} else {
 		b.WriteString("## Verified Claims & Key Findings\n\n")
-		b.WriteString("No claims have been extracted for this topic yet. Add sources or run a topic agent mission to populate the Fact Ledger.\n")
+		b.WriteString(emptyClaimsNotice + " Add sources or run a topic agent mission to populate the Fact Ledger.\n")
 	}
 
 	appendFrontierSection(&b, frontier)
@@ -188,6 +189,40 @@ func CompileDeterministic(snapshot TopicSnapshot) TopicEntry {
 		UpdatedAt:    time.Now().UTC(),
 		UpdatedBy:    "deterministic",
 	}
+}
+
+// shouldAutoRefreshEntry reports whether a stored deterministic entry is stale
+// relative to live snapshot evidence or remains an empty placeholder after
+// facts or frontier works have arrived. LLM and agent-authored entries are not
+// overwritten automatically.
+func shouldAutoRefreshEntry(entry TopicEntry, snap TopicSnapshot) bool {
+	updatedBy := strings.TrimSpace(entry.UpdatedBy)
+	if updatedBy != "" && updatedBy != "deterministic" {
+		return false
+	}
+
+	hasLiveFacts := len(filterLiveFacts(snap.Facts)) > 0
+	hasFrontier := len(selectFrontier(snap.Works, 1)) > 0
+	if !hasLiveFacts && !hasFrontier {
+		return false
+	}
+
+	if !snap.LatestData.IsZero() && snap.LatestData.After(entry.UpdatedAt) {
+		return true
+	}
+
+	body := strings.TrimSpace(entry.BodyMarkdown)
+	if body == "" {
+		return true
+	}
+	if strings.Contains(body, emptyClaimsNotice) && (hasLiveFacts || (len(entry.Frontier) == 0 && hasFrontier)) {
+		return true
+	}
+	if len(entry.Frontier) == 0 && hasFrontier {
+		return true
+	}
+
+	return false
 }
 
 type synthesisJSON struct {

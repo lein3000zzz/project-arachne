@@ -349,6 +349,35 @@ func TestKnowledgeEndpoints(t *testing.T) {
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("status=%d want 201 body=%s", rec.Code, rec.Body.String())
 		}
+		if svc.lastInput.Authorship != knowledge.AuthorshipAgentVerified {
+			t.Fatalf("default external concept authorship = %q, want %q", svc.lastInput.Authorship, knowledge.AuthorshipAgentVerified)
+		}
+
+		// Explicit authorship="verified" from external API must be downgraded to agent_verified.
+		spoofReq := httptest.NewRequest(http.MethodPost, "/api/knowledge/concepts",
+			strings.NewReader(`{"title":"Spoofed","kind":"concept","authorship":"verified","source_urls":["https://arxiv.org/abs/2205.14135"]}`))
+		spoofReq.Header.Set("Authorization", "Bearer "+testToken)
+		spoofRec := httptest.NewRecorder()
+		h.ServeHTTP(spoofRec, spoofReq)
+		if spoofRec.Code != http.StatusCreated {
+			t.Fatalf("spoof status=%d want 201 body=%s", spoofRec.Code, spoofRec.Body.String())
+		}
+		if svc.lastInput.Authorship != knowledge.AuthorshipAgentVerified {
+			t.Fatalf("spoofed verified authorship = %q, want %q", svc.lastInput.Authorship, knowledge.AuthorshipAgentVerified)
+		}
+
+		// user_note stays user_note.
+		noteReq := httptest.NewRequest(http.MethodPost, "/api/knowledge/concepts",
+			strings.NewReader(`{"title":"My Note","kind":"user_note","body_markdown":"scratchpad"}`))
+		noteReq.Header.Set("Authorization", "Bearer "+testToken)
+		noteRec := httptest.NewRecorder()
+		h.ServeHTTP(noteRec, noteReq)
+		if noteRec.Code != http.StatusCreated {
+			t.Fatalf("note status=%d want 201 body=%s", noteRec.Code, noteRec.Body.String())
+		}
+		if svc.lastInput.Authorship != knowledge.AuthorshipUserNote {
+			t.Fatalf("user_note authorship = %q, want %q", svc.lastInput.Authorship, knowledge.AuthorshipUserNote)
+		}
 
 		svc.createErr = knowledge.ErrUngrounded
 		unReq := httptest.NewRequest(http.MethodPost, "/api/knowledge/concepts", strings.NewReader(`{"title":"Ungrounded"}`))

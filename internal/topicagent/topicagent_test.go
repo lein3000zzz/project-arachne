@@ -825,3 +825,143 @@ func TestGetEntryOnTheFlyAndCounterAction(t *testing.T) {
 		t.Errorf("counter-evidence received claims = %v", gotClaims)
 	}
 }
+
+func TestGetEntryAutoRefreshesStaleAndPlaceholderDeterministicEntries(t *testing.T) {
+	store := newMemStore()
+	owner := "owner-1"
+	labID := "lab-refresh"
+
+	// 1. Persist an empty v1 placeholder before async crawl/digestion finishes.
+	store.putSnapshot(TopicSnapshot{
+		LabID:   labID,
+		OwnerID: owner,
+		Name:    "Sparse Attention",
+		Topic:   "Sub-quadratic attention mechanisms",
+	})
+	svc := NewService(store)
+
+	v1, err := svc.RefreshEntry(context.Background(), owner, labID, false)
+	if err != nil {
+		t.Fatalf("RefreshEntry v1 failed: %v", err)
+	}
+	if v1.Version != 1 || !strings.Contains(v1.BodyMarkdown, emptyClaimsNotice) {
+		t.Fatalf("expected empty v1 placeholder, got v%d:\n%s", v1.Version, v1.BodyMarkdown)
+	}
+
+	// Still empty -> GetEntry does not spuriously bump version.
+	stillV1, err := svc.GetEntry(context.Background(), owner, labID)
+	if err != nil || stillV1.Version != 1 {
+		t.Fatalf("expected v1 unchanged when still empty, got v%d err=%v", stillV1.Version, err)
+	}
+
+	// 2. Async crawl/digestion populates facts -> GetEntry auto-refreshes and persists v2.
+	past := time.Now().UTC().Add(-10 * time.Second)
+	store.mu.Lock()
+	e1 := store.entries[labID]
+	e1.UpdatedAt = past
+	store.entries[labID] = e1
+	store.mu.Unlock()
+
+	t1 := past.Add(2 * time.Second)
+	store.putSnapshot(TopicSnapshot{
+		LabID:   labID,
+		OwnerID: owner,
+		Name:    "Sparse Attention",
+		Topic:   "Sub-quadratic attention mechanisms",
+		Facts: []FactSnapshot{{
+			ID:        "f1",
+			Claim:     "Block-sparse attention cuts FLOPs by 4x at 128k context.",
+			About:     "Efficiency",
+			Quote:     "block-sparse attention cuts FLOPs by 4x at 128k context",
+			URL:       "https://arxiv.org/abs/2602.00001",
+			Title:     "Block-Sparse Paper",
+			Agree:     2,
+			CreatedAt: t1,
+		}},
+		LatestData: t1,
+	})
+
+	v2, err := svc.GetEntry(context.Background(), owner, labID)
+	if err != nil {
+		t.Fatalf("GetEntry after facts failed: %v", err)
+	}
+	if v2.Version != 2 || strings.Contains(v2.BodyMarkdown, emptyClaimsNotice) || !strings.Contains(v2.BodyMarkdown, "Block-sparse attention cuts FLOPs by 4x") {
+		t.Fatalf("expected auto-refreshed v2 entry with facts, got v%d:\n%s", v2.Version, v2.BodyMarkdown)
+	}
+
+	// 3. Even newer data arrives -> GetEntry auto-refreshes again to v3.
+	store.mu.Lock()
+	e2 := store.entries[labID]
+	e2.UpdatedAt = past.Add(4 * time.Second)
+	store.entries[labID] = e2
+	store.mu.Unlock()
+
+	t2 := past.Add(6 * time.Second)
+	store.putSnapshot(TopicSnapshot{
+		LabID:   labID,
+		OwnerID: owner,
+		Name:    "Sparse Attention",
+		Topic:   "Sub-quadratic attention mechanisms",
+		Facts: []FactSnapshot{
+			{
+				ID:        "f1",
+				Claim:     "Block-sparse attention cuts FLOPs by 4x at 128k context.",
+				About:     "Efficiency",
+				Quote:     "block-sparse attention cuts FLOPs by 4x at 128k context",
+				URL:       "https://arxiv.org/abs/2602.00001",
+				Title:     "Block-Sparse Paper",
+				Agree:     2,
+				CreatedAt: t1,
+			},
+			{
+				ID:        "f2",
+				Claim:     "Ring attention scales linearly across 64 GPUs.",
+				About:     "Scaling",
+				Quote:     "ring attention scales linearly across 64 GPUs",
+				URL:       "https://arxiv.org/abs/2602.00002",
+				Title:     "Ring Attention",
+				Agree:     1,
+				CreatedAt: t2,
+			},
+		},
+		LatestData: t2,
+	})
+
+	v3, err := svc.GetEntry(context.Background(), owner, labID)
+	if err != nil {
+		t.Fatalf("GetEntry after newer fact failed: %v", err)
+	}
+	if v3.Version != 3 || !strings.Contains(v3.BodyMarkdown, "Ring attention scales linearly") {
+		t.Fatalf("expected auto-refreshed v3 entry, got v%d:\n%s", v3.Version, v3.BodyMarkdown)
+	}
+
+	// Calling GetEntry again without newer data keeps v3.
+	v3Again, err := svc.GetEntry(context.Background(), owner, labID)
+	if err != nil || v3Again.Version != 3 {
+		t.Fatalf("expected stable v3, got v%d err=%v", v3Again.Version, err)
+	}
+
+	// 4. LLM or external agent synthesized entry is NOT overwritten by deterministic auto-refresh.
+	agentEntry, err := store.UpsertEntry(context.Background(), owner, TopicEntry{
+		LabID:        labID,
+		Title:        "Sparse Attention",
+		Summary:      "Agent synthesis summary.",
+		BodyMarkdown: "## Synthesis\n\nAgent-authored synthesis [1].\n",
+		UpdatedBy:    "driver-alpha/reasoner-1",
+	})
+	if err != nil {
+		t.Fatalf("UpsertEntry agent failed: %v", err)
+	}
+	t3 := agentEntry.UpdatedAt.Add(10 * time.Second)
+	snap := store.snapshots[labID]
+	snap.LatestData = t3
+	store.putSnapshot(snap)
+
+	preserved, err := svc.GetEntry(context.Background(), owner, labID)
+	if err != nil {
+		t.Fatalf("GetEntry preserved failed: %v", err)
+	}
+	if preserved.Version != agentEntry.Version || preserved.UpdatedBy != "driver-alpha/reasoner-1" {
+		t.Fatalf("expected agent-authored entry to be preserved, got v%d updatedBy=%q", preserved.Version, preserved.UpdatedBy)
+	}
+}

@@ -3,8 +3,11 @@ package harness
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
+	"web-crawler/internal/answer"
+	"web-crawler/internal/retrieval"
 )
 
 type memWritebackStore struct {
@@ -12,6 +15,7 @@ type memWritebackStore struct {
 	readCalls   map[string]int
 	written     []VerifiedClaim
 	accessible  map[string]map[string]bool // userID -> url -> bool
+	claimOwners map[string]map[string]bool // optional userID -> url -> bool enforced in WriteClaim
 	ownedTarget map[string]string          // targetID -> ownerID
 	syntheses   []VerifiedSynthesis
 }
@@ -30,7 +34,12 @@ func (m *memWritebackStore) ReadChunks(_ context.Context, _ string, pageURL stri
 	return m.chunks[pageURL], nil
 }
 
-func (m *memWritebackStore) WriteClaim(_ context.Context, _ string, claim VerifiedClaim) (string, error) {
+func (m *memWritebackStore) WriteClaim(_ context.Context, userID string, claim VerifiedClaim) (string, error) {
+	if m.claimOwners != nil {
+		if !m.claimOwners[userID][claim.URL] {
+			return "", ErrNotFound
+		}
+	}
 	m.written = append(m.written, claim)
 	return fmt.Sprintf("fact-%d", len(m.written)), nil
 }
@@ -233,12 +242,13 @@ func TestSubmitSynthesisThreadEncyclopediaCitationsAndOwnership(t *testing.T) {
 		if res.Stamp.DriverName != "driver-alpha" || res.Stamp.Model != "reasoner-1" || !res.Stamp.VerifiedAt.Equal(now) {
 			t.Fatalf("unexpected epistemic stamp: %+v", res.Stamp)
 		}
-		if store.syntheses[0].UpdatedBy != "driver-alpha/reasoner-1" {
-			t.Fatalf("expected UpdatedBy driver-alpha/reasoner-1, got %q", store.syntheses[0].UpdatedBy)
+		if store.syntheses[0].UpdatedBy != "driver-alpha/reasoner-1" || store.syntheses[0].DriverName != "driver-alpha" {
+			t.Fatalf("expected UpdatedBy driver-alpha/reasoner-1 and DriverName driver-alpha, got %+v", store.syntheses[0])
 		}
 	})
 
-	t.Run("encyclopedia with partial invalid citation records grounded rate", func(t *testing.T) {
+	t.Run("partial invalid citation is rejected without persisting", func(t *testing.T) {
+		before := len(store.syntheses)
 		res, err := gate.SubmitSynthesis(context.Background(), "user-a", SynthesisSubmission{
 			Kind:      SynthesisKindEncyclopedia,
 			TargetID:  "lab-1",
@@ -251,11 +261,102 @@ func TestSubmitSynthesisThreadEncyclopediaCitationsAndOwnership(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SubmitSynthesis failed: %v", err)
 		}
-		if !res.Accepted {
-			t.Fatalf("expected partial grounding to be accepted, got %+v", res)
+		if res.Accepted {
+			t.Fatalf("expected partial grounding to be rejected, got %+v", res)
 		}
 		if res.GroundedRate != 0.5 || len(res.GroundedURLs) != 1 || len(res.InvalidURLs) != 1 {
 			t.Fatalf("expected 0.5 grounded rate with 1 valid and 1 invalid URL, got %+v", res)
+		}
+		if len(store.syntheses) != before {
+			t.Fatalf("expected partially invalid synthesis not to be persisted")
+		}
+	})
+
+	t.Run("uncited synthesis rejected without overwriting encyclopedia", func(t *testing.T) {
+		before := len(store.syntheses)
+		for _, tc := range []struct {
+			name string
+			urls []string
+		}{
+			{"no urls and no inline refs", nil},
+			{"valid url but no inline refs", []string{"https://src.example/1"}},
+		} {
+			res, err := gate.SubmitSynthesis(context.Background(), "user-a", SynthesisSubmission{
+				Kind:      SynthesisKindEncyclopedia,
+				TargetID:  "lab-1",
+				Body:      "Prose with zero inline citations.",
+				CitedURLs: tc.urls,
+			})
+			if err != nil {
+				t.Fatalf("%s: SubmitSynthesis failed: %v", tc.name, err)
+			}
+			if res.Accepted || res.GroundedRate != 0 || res.Reason == "" {
+				t.Fatalf("%s: expected uncited rejection, got %+v", tc.name, res)
+			}
+		}
+		if len(store.syntheses) != before {
+			t.Fatalf("expected uncited synthesis not to be persisted")
+		}
+	})
+
+	t.Run("out-of-bounds inline citation rejected", func(t *testing.T) {
+		before := len(store.syntheses)
+		res, err := gate.SubmitSynthesis(context.Background(), "user-a", SynthesisSubmission{
+			Kind:      SynthesisKindThreadTurn,
+			TargetID:  "thread-1",
+			Body:      "Valid [1] and dangling [2].",
+			CitedURLs: []string{"https://src.example/1"},
+		})
+		if err != nil {
+			t.Fatalf("SubmitSynthesis failed: %v", err)
+		}
+		if res.Accepted || res.GroundedRate != 0.5 {
+			t.Fatalf("expected dangling citation rejection, got %+v", res)
+		}
+		if len(store.syntheses) != before {
+			t.Fatalf("expected dangling citation synthesis not to persist")
+		}
+	})
+
+	t.Run("unreferenced invalid URL in cited_urls rejected to preserve index mapping", func(t *testing.T) {
+		before := len(store.syntheses)
+		res, err := gate.SubmitSynthesis(context.Background(), "user-a", SynthesisSubmission{
+			Kind:      SynthesisKindThreadTurn,
+			TargetID:  "thread-1",
+			Body:      "Claim referencing second slot [2].",
+			CitedURLs: []string{"https://hallucinated.example/404", "https://src.example/1"},
+		})
+		if err != nil {
+			t.Fatalf("SubmitSynthesis failed: %v", err)
+		}
+		if res.Accepted || len(res.InvalidURLs) != 1 {
+			t.Fatalf("expected rejection for invalid source URL, got %+v", res)
+		}
+		if len(store.syntheses) != before {
+			t.Fatalf("expected synthesis with invalid source URL not to persist")
+		}
+	})
+
+	t.Run("duplicate cited URLs deduplicated and inline citations rewritten consistently", func(t *testing.T) {
+		res, err := gate.SubmitSynthesis(context.Background(), "user-a", SynthesisSubmission{
+			Kind:      SynthesisKindEncyclopedia,
+			TargetID:  "lab-1",
+			Question:  "Deduped Entry",
+			Body:      "First [1], duplicate [2], second [3], pair [1, 2], combo [2, 3]. Code `a[3]` stays.",
+			CitedURLs: []string{"https://src.example/1", "https://src.example/1", "https://src.example/2"},
+			AgentName: "driver-beta",
+			Model:     "m2",
+		})
+		if err != nil {
+			t.Fatalf("SubmitSynthesis failed: %v", err)
+		}
+		if !res.Accepted || len(res.GroundedURLs) != 2 {
+			t.Fatalf("expected accepted deduped synthesis, got %+v", res)
+		}
+		got := store.syntheses[len(store.syntheses)-1]
+		wantBody := "First [1], duplicate [1], second [2], pair [1], combo [1, 2]. Code `a[3]` stays."
+		if got.Body != wantBody {
+			t.Fatalf("rewritten body mismatch:\n got: %q\nwant: %q", got.Body, wantBody)
 		}
 	})
 
@@ -311,4 +412,94 @@ func TestSubmitSynthesisThreadEncyclopediaCitationsAndOwnership(t *testing.T) {
 			t.Fatalf("expected cross-user write not to persist")
 		}
 	})
+}
+
+func TestSubmitClaimsRejectsUnsupportedAndUnauthorizedClaims(t *testing.T) {
+	store := newMemWritebackStore()
+	store.chunks["https://paper.example/1"] = []IndexedChunk{
+		{
+			Ordinal:   0,
+			IndexHash: "hash-v1",
+			Text:      "Latency dropped from 120ms to 34ms after index quantization on modern GPUs.",
+		},
+	}
+	store.claimOwners = map[string]map[string]bool{
+		"user-a": {"https://paper.example/1": true},
+		"user-b": {},
+	}
+
+	gate := NewGate(store, store, store, store)
+
+	// 1. Fabricated claim and altered number attached to a real verbatim quote must be rejected.
+	res, err := gate.SubmitClaims(context.Background(), "user-a", ClaimSubmission{
+		Claims: []ClaimInput{
+			{
+				URL:   "https://paper.example/1",
+				Claim: "Quantum computers break RSA encryption completely.",
+				Quote: "Latency dropped from 120ms to 34ms after index quantization",
+			},
+			{
+				URL:   "https://paper.example/1",
+				Claim: "Quantization dropped latency from 120ms to 10ms.",
+				Quote: "Latency dropped from 120ms to 34ms after index quantization",
+			},
+			{
+				URL:   "https://paper.example/1",
+				Claim: "Index quantization dropped latency from 120ms to 34ms.",
+				Quote: "Latency dropped from 120ms to 34ms after index quantization",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SubmitClaims failed: %v", err)
+	}
+	if res.Accepted != 1 || res.Rejected != 2 {
+		t.Fatalf("expected 1 accepted, 2 rejected, got %+v", res)
+	}
+	if res.Decisions[0].Accepted || !strings.Contains(res.Decisions[0].Reason, "claim not supported by quote") {
+		t.Fatalf("expected unsupported claim rejection, got %+v", res.Decisions[0])
+	}
+	if res.Decisions[1].Accepted || !strings.Contains(res.Decisions[1].Reason, "number not present in quote") {
+		t.Fatalf("expected mismatched number rejection, got %+v", res.Decisions[1])
+	}
+	if !res.Decisions[2].Accepted {
+		t.Fatalf("expected supported claim to pass, got %+v", res.Decisions[2])
+	}
+
+	// 2. Unauthorized user cannot write claims to a page they do not own.
+	resB, err := gate.SubmitClaims(context.Background(), "user-b", ClaimSubmission{
+		Claims: []ClaimInput{
+			{
+				URL:   "https://paper.example/1",
+				Claim: "Index quantization dropped latency from 120ms to 34ms.",
+				Quote: "Latency dropped from 120ms to 34ms after index quantization",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SubmitClaims user-b failed: %v", err)
+	}
+	if resB.Accepted != 0 || resB.Rejected != 1 || resB.Decisions[0].Reason != "source not accessible to user" {
+		t.Fatalf("expected ownership rejection for user-b, got %+v", resB)
+	}
+}
+
+func TestFormatEncyclopediaBodyPersistsSources(t *testing.T) {
+	sources := []answer.Source{
+		{N: 1, Result: retrieval.Result{URL: "https://src.example/1", Title: "Paper [One]"}},
+		{N: 2, Result: retrieval.Result{URL: "https://src.example/2"}},
+	}
+
+	got := formatEncyclopediaBody("Finding A [1] and finding B [2].", sources)
+	if !strings.Contains(got, "## Sources") ||
+		!strings.Contains(got, "1. [Paper (One)](<https://src.example/1>)") ||
+		!strings.Contains(got, "2. [https://src.example/2](<https://src.example/2>)") {
+		t.Fatalf("expected persisted sources section, got:\n%s", got)
+	}
+
+	// Already persisted sources section should not be duplicated.
+	again := formatEncyclopediaBody(got, sources)
+	if strings.Count(again, "## Sources") != 1 {
+		t.Fatalf("expected single ## Sources section, got:\n%s", again)
+	}
 }
