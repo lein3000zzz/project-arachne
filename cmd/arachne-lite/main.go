@@ -454,7 +454,10 @@ func main() {
 		harness.WithDates(pages.NewDates(db)),
 	}
 	if cfg.Facts.Enabled {
-		briefOpts = append(briefOpts, harness.WithFacts(factStore))
+		briefOpts = append(briefOpts,
+			harness.WithFacts(factStore),
+			harness.WithConflictLookup(harnessStore),
+		)
 	}
 	services.Harness = harness.NewService(
 		harness.NewBriefService(retriever, briefOpts...),

@@ -100,7 +100,7 @@ func (t *mcpTools) knowledgeConcepts(ctx context.Context, user auth.User, _ *mcp
 			Slug:          strings.TrimSpace(in.Slug),
 			Title:         title,
 			Kind:          strings.TrimSpace(in.Kind),
-			Authorship:    strings.TrimSpace(in.Authorship),
+			Authorship:    sanitizeExternalConceptAuthorship(in.Kind, in.Authorship),
 			OpenQuestions: in.OpenQuestions,
 			Tags:          in.Tags,
 			SourceURLs:    in.SourceURLs,

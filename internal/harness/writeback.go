@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"web-crawler/internal/cite"
 	"web-crawler/internal/facts"
 )
@@ -16,6 +18,7 @@ const (
 	SynthesisKindEncyclopedia = "encyclopedia"
 
 	defaultExternalModel = "external-agent"
+	minClaimQuoteSupport = 0.5
 )
 
 // ClaimInput is a candidate fact proposed by an external agent for deterministic
@@ -131,6 +134,7 @@ type VerifiedSynthesis struct {
 	Question     string
 	Body         string
 	GroundedURLs []string
+	DriverName   string
 	Model        string
 	UpdatedBy    string
 	Stamp        EpistemicStamp
@@ -254,6 +258,13 @@ func (g *Gate) SubmitClaims(ctx context.Context, userID string, sub ClaimSubmiss
 			continue
 		}
 
+		if why := claimUnsupported(claimText, matchedQuote); why != "" {
+			dec.Reason = why
+			res.Rejected++
+			res.Decisions = append(res.Decisions, dec)
+			continue
+		}
+
 		agentName := firstNonEmpty(c.AgentName, sub.AgentName)
 		modelName := firstNonEmpty(c.Model, sub.Model)
 
@@ -267,6 +278,12 @@ func (g *Gate) SubmitClaims(ctx context.Context, userID string, sub ClaimSubmiss
 			Model:     formatModelTag(agentName, modelName),
 		})
 		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				dec.Reason = "source not accessible to user"
+				res.Rejected++
+				res.Decisions = append(res.Decisions, dec)
+				continue
+			}
 			return ClaimGateResult{}, err
 		}
 
@@ -369,50 +386,70 @@ func (g *Gate) SubmitSynthesis(ctx context.Context, userID string, sub Synthesis
 	}
 
 	inlineRefs := cite.In(body)
-	var (
-		citationCount int
-		groundedRate  float64
-		allInvalid    bool
-	)
-
-	switch {
-	case len(inlineRefs) > 0:
-		citationCount = len(inlineRefs)
-		groundedRefs := 0
-		for _, n := range inlineRefs {
-			if n >= 1 && n <= len(positionalURLs) {
-				u := positionalURLs[n-1]
-				if u != "" && accessible[u] {
-					groundedRefs++
-				}
-			}
-		}
-		groundedRate = roundRate(float64(groundedRefs) / float64(len(inlineRefs)))
-		if groundedRefs == 0 {
-			allInvalid = true
-		}
-	case len(uniqueURLs) > 0:
-		citationCount = len(uniqueURLs)
-		groundedRate = roundRate(float64(len(grounded)) / float64(len(uniqueURLs)))
-		if len(grounded) == 0 {
-			allInvalid = true
-		}
-	default:
-		citationCount = 0
-		groundedRate = 0
-	}
 
 	baseRes.GroundedURLs = grounded
 	baseRes.InvalidURLs = invalid
-	baseRes.CitationCount = citationCount
-	baseRes.GroundedRate = groundedRate
 	baseRes.Stamp.CitedSources = len(grounded)
-	baseRes.Stamp.GroundedRate = groundedRate
 	baseRes.Stamp.IndependentTexts = len(grounded)
 
-	if allInvalid {
+	if len(inlineRefs) == 0 {
+		baseRes.CitationCount = 0
+		baseRes.GroundedRate = 0
+		baseRes.Stamp.GroundedRate = 0
+		baseRes.Reason = "synthesis must include at least one valid [n] citation"
+		return baseRes, nil
+	}
+
+	groundedRefs := 0
+	for _, n := range inlineRefs {
+		if n >= 1 && n <= len(positionalURLs) {
+			u := positionalURLs[n-1]
+			if u != "" && accessible[u] {
+				groundedRefs++
+			}
+		}
+	}
+
+	citationCount := len(inlineRefs)
+	groundedRate := roundRate(float64(groundedRefs) / float64(len(inlineRefs)))
+
+	baseRes.CitationCount = citationCount
+	baseRes.GroundedRate = groundedRate
+	baseRes.Stamp.GroundedRate = groundedRate
+
+	if groundedRefs == 0 {
 		baseRes.Reason = "all cited URLs are invalid or unindexed"
 		return baseRes, nil
+	}
+	if groundedRefs < len(inlineRefs) {
+		baseRes.Reason = "all inline [n] citations must resolve to accessible indexed sources"
+		return baseRes, nil
+	}
+	if len(invalid) > 0 {
+		baseRes.Reason = "cited_urls contains invalid or unindexed sources"
+		return baseRes, nil
+	}
+
+	// Keep inline [n] numbers consistent with the deduplicated source list.
+	canonicalIndex := make(map[string]int, len(grounded))
+	for i, u := range grounded {
+		canonicalIndex[u] = i + 1
+	}
+	indexMap := make(map[int]int, len(positionalURLs))
+	for i, u := range positionalURLs {
+		if n, ok := canonicalIndex[u]; ok {
+			indexMap[i+1] = n
+		}
+	}
+	needsRewrite := false
+	for _, n := range inlineRefs {
+		if indexMap[n] != n {
+			needsRewrite = true
+			break
+		}
+	}
+	if needsRewrite {
+		body = rewriteCitations(body, indexMap)
 	}
 
 	turnID, err := g.synthesis.WriteSynthesis(ctx, userID, VerifiedSynthesis{
@@ -421,6 +458,7 @@ func (g *Gate) SubmitSynthesis(ctx context.Context, userID string, sub Synthesis
 		Question:     question,
 		Body:         body,
 		GroundedURLs: grounded,
+		DriverName:   driverName,
 		Model:        modelTag,
 		UpdatedBy:    modelTag,
 		Stamp:        baseRes.Stamp,
@@ -494,4 +532,82 @@ func firstNonEmpty(a, b string) string {
 
 func roundRate(v float64) float64 {
 	return math.Round(v*10000) / 10000
+}
+
+func rewriteCitations(body string, indexMap map[int]int) string {
+	return cite.Replace(body, func(nums []int) string {
+		mapped := make([]string, 0, len(nums))
+		seen := make(map[int]struct{}, len(nums))
+		for _, old := range nums {
+			n, ok := indexMap[old]
+			if !ok {
+				n = old
+			}
+			if _, dup := seen[n]; dup {
+				continue
+			}
+			seen[n] = struct{}{}
+			mapped = append(mapped, strconv.Itoa(n))
+		}
+		if len(mapped) == 0 {
+			return ""
+		}
+		return "[" + strings.Join(mapped, ", ") + "]"
+	})
+}
+
+func claimUnsupported(claim, quote string) string {
+	have := make(map[string]bool)
+	for _, w := range tokenizeWords(quote) {
+		have[w] = true
+		have[stemWord(w)] = true
+	}
+
+	var content, held int
+	for _, w := range tokenizeWords(claim) {
+		runes := []rune(w)
+		number := len(runes) > 0 && unicode.IsDigit(runes[0])
+
+		switch {
+		case number && !have[w]:
+			return "claim contains a number not present in quote: " + w
+		case number || len(runes) >= 4:
+			content++
+			if have[stemWord(w)] {
+				held++
+			}
+		}
+	}
+
+	if content == 0 || float64(held)/float64(content) < minClaimQuoteSupport {
+		return fmt.Sprintf("claim not supported by quote (%d of %d content words matched)", held, content)
+	}
+
+	return ""
+}
+
+func tokenizeWords(s string) []string {
+	var out []string
+	start := -1
+	for i, r := range s {
+		in := unicode.IsLetter(r) || unicode.IsDigit(r)
+		switch {
+		case in && start < 0:
+			start = i
+		case !in && start >= 0:
+			out = append(out, strings.ToLower(s[start:i]))
+			start = -1
+		}
+	}
+	if start >= 0 {
+		out = append(out, strings.ToLower(s[start:]))
+	}
+	return out
+}
+
+func stemWord(w string) string {
+	if r := []rune(w); len(r) > 5 {
+		return string(r[:5])
+	}
+	return w
 }

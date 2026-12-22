@@ -18,6 +18,7 @@ import (
 	"web-crawler/internal/labs"
 	"web-crawler/internal/research"
 	"web-crawler/internal/threads"
+	"web-crawler/internal/topicagent"
 	"web-crawler/internal/weblookup"
 
 	"github.com/google/uuid"
@@ -536,5 +537,198 @@ func TestMCPHarnessBriefFallbackWithoutDedicatedService(t *testing.T) {
 	}
 	if len(got.Snippets) != 1 || got.Snippets[0].URL != "https://example.com/" || got.WeakMatch {
 		t.Fatalf("unexpected fallback brief: %+v", got)
+	}
+}
+
+func TestMCPHarnessAtlasAcceptsViewAliasAndSources(t *testing.T) {
+	labUUID := uuid.MustParse(tid(81))
+	kSvc := &fakeKnowledgeService{
+		overviewRes: knowledge.Overview{
+			Stats: knowledge.OverviewStats{Topics: 1, Concepts: 2, Relations: 1},
+		},
+		ideasRes: knowledge.IdeasGraph{
+			Nodes: []knowledge.IdeaNode{{ID: tid(82), Label: "Tiled Attention", Kind: knowledge.KindMechanism}},
+			Stats: knowledge.IdeasGraphStats{Themes: 1, Concepts: 1},
+		},
+	}
+	atlasSvc := &fakeAtlasService{
+		owner: testUser.ID,
+		snap: atlas.AtlasSnapshot{
+			Topics: []atlas.TopicRecord{{ID: labUUID.String(), Name: "GPU Kernels"}},
+			Sources: []atlas.SourceRecord{{
+				URL:      "https://example.org/kernel",
+				Title:    "Kernel Optimization",
+				Domain:   "example.org",
+				TopicIDs: []string{labUUID.String()},
+			}},
+		},
+	}
+
+	srv := mcpServer(t, Services{Knowledge: kSvc, Atlas: atlasSvc})
+	session := connectProfile(t, srv, testToken, "profile=harness")
+
+	for _, tc := range []struct {
+		view     string
+		contains string
+	}{
+		{"overview", "Knowledge Atlas Overview"},
+		{"ideas", "Tiled Attention"},
+		{"sources", "GPU Kernels"},
+		{"graph", "GPU Kernels"},
+	} {
+		res, text := call(t, session, "harness_atlas", map[string]any{"view": tc.view}, false)
+		if res.IsError || !strings.Contains(text, tc.contains) {
+			t.Fatalf("harness_atlas view=%s failed: err=%v text=%s", tc.view, res.IsError, text)
+		}
+	}
+}
+
+type fakePerLabFacts struct {
+	FactService
+	graphs map[string]facts.EvidenceGraph
+}
+
+func (f *fakePerLabFacts) EvidenceGraph(_ context.Context, _ string, labID string) (facts.EvidenceGraph, error) {
+	g, ok := f.graphs[labID]
+	if !ok {
+		return facts.EvidenceGraph{}, labs.ErrNotFound
+	}
+	return g, nil
+}
+
+func TestMCPHarnessConflictsRollsUpNestedChildThemes(t *testing.T) {
+	parentUUID := uuid.MustParse(tid(91))
+	childUUID := uuid.MustParse(tid(92))
+	grandchildUUID := uuid.MustParse(tid(93))
+	relatedUUID := uuid.MustParse(tid(94))
+
+	brSvc := &fakeBrainHierarchyService{
+		hierarchy: brain.ThemeHierarchy{
+			Topics: []brain.TopicSummary{
+				{ID: parentUUID, Name: "AI Systems"},
+				{ID: childUUID, Name: "Inference"},
+				{ID: grandchildUUID, Name: "KV Quantization"},
+				{ID: relatedUUID, Name: "Training Clusters"},
+			},
+			Relations: []brain.ThemeRelation{
+				{ParentID: parentUUID, ChildID: childUUID, Relation: brain.RelationContains},
+				{ParentID: childUUID, ChildID: grandchildUUID, Relation: brain.RelationContains},
+				{ParentID: parentUUID, ChildID: relatedUUID, Relation: brain.RelationRelated},
+			},
+		},
+	}
+
+	factsSvc := &fakePerLabFacts{
+		graphs: map[string]facts.EvidenceGraph{
+			parentUUID.String(): {
+				Pages: 0,
+			},
+			childUUID.String(): {
+				Pages:    1,
+				Digested: 1,
+				Claims: []facts.GraphClaim{{
+					ID:        "c-child",
+					Claim:     "Speculative decoding doubles throughput on batch 1.",
+					About:     "decoding",
+					Agree:     1,
+					Pages:     1,
+					Contested: true,
+					Statements: []facts.LabFact{{
+						ID:    "f-child",
+						Claim: "Speculative decoding doubles throughput on batch 1.",
+						Quote: "doubles throughput on batch size 1",
+						URL:   "https://example.org/spec",
+					}},
+				}},
+			},
+			grandchildUUID.String(): {
+				Pages:    2,
+				Digested: 2,
+				Claims: []facts.GraphClaim{
+					{
+						ID:        "c-gc-a",
+						Claim:     "INT4 KV cache has negligible perplexity loss.",
+						About:     "quantization",
+						Agree:     1,
+						Pages:     1,
+						Contested: true,
+						Statements: []facts.LabFact{{
+							ID:    "f-gc-a",
+							Claim: "INT4 KV cache has negligible perplexity loss.",
+							Quote: "negligible perplexity loss with INT4 KV cache",
+							URL:   "https://example.org/kv-a",
+						}},
+					},
+					{
+						ID:        "c-gc-b",
+						Claim:     "INT4 KV cache degrades recall on needle benchmarks.",
+						About:     "quantization",
+						Agree:     1,
+						Pages:     1,
+						Contested: true,
+						Statements: []facts.LabFact{{
+							ID:    "f-gc-b",
+							Claim: "INT4 KV cache degrades recall on needle benchmarks.",
+							Quote: "degrades recall on long-context needle benchmarks",
+							URL:   "https://example.org/kv-b",
+						}},
+					},
+				},
+				Edges: []facts.GraphEdge{{From: "c-gc-a", To: "c-gc-b", Kind: facts.EdgeContradicts}},
+			},
+			relatedUUID.String(): {
+				Pages:    1,
+				Digested: 1,
+				Claims: []facts.GraphClaim{{
+					ID:        "c-related",
+					Claim:     "Unrelated training cluster claim must not roll up.",
+					About:     "clusters",
+					Contested: true,
+				}},
+			},
+		},
+	}
+
+	topicSvc := &fakeTopicAgent{
+		entry: topicagent.TopicEntry{
+			LabID: parentUUID.String(),
+			Conflicts: []topicagent.ConflictItem{{
+				FactID:       "f-child",
+				Claim:        "Speculative decoding doubles throughput on batch 1.",
+				URL:          "https://example.org/spec",
+				CounterID:    "f-gc-counter",
+				Counter:      "Speculative decoding hurts throughput under heavy batching.",
+				CounterQuote: "hurts throughput under heavy batching",
+				CounterURL:   "https://example.org/batch",
+			}},
+		},
+	}
+
+	srv := mcpServer(t, Services{
+		Brain:      brSvc,
+		Facts:      factsSvc,
+		TopicAgent: topicSvc,
+	})
+	session := connectProfile(t, srv, testToken, "profile=harness")
+
+	res, text := call(t, session, "harness_conflicts", map[string]any{
+		"lab_id": parentUUID.String(),
+	}, false)
+	if res.IsError {
+		t.Fatalf("harness_conflicts rollup failed: %s", text)
+	}
+	for _, want := range []string{
+		"Rolled up 2 nested child themes",
+		"Inference",
+		"KV Quantization",
+		"INT4 KV cache has negligible perplexity loss.",
+		"Speculative decoding hurts throughput under heavy batching.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("harness_conflicts output missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Unrelated training cluster claim") {
+		t.Errorf("related (non-contains) theme claim leaked into parent rollup:\n%s", text)
 	}
 }

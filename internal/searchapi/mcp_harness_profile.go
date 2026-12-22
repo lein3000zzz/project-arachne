@@ -8,11 +8,14 @@ import (
 	"time"
 	"web-crawler/internal/auth"
 	"web-crawler/internal/brain"
+	"web-crawler/internal/facts"
 	"web-crawler/internal/harness"
 	"web-crawler/internal/interop"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/threads"
+	"web-crawler/internal/topicagent"
 
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -22,7 +25,7 @@ const harnessMCPInstructions = `arachne harness mode exposes 8 composite researc
 3. Persist newly extracted claims via harness_submit_claims — every quote is checked verbatim against indexed chunks before entering the fact ledger.
 4. Persist grounded answers or topic encyclopedia entries via harness_submit_synthesis (kind: thread_turn | encyclopedia) — inline [n] citations and cited URLs are verified against accessible indexed pages and target ownership is enforced.
 5. Use harness_conflicts to inspect contradictions, corpus health/entropy, and load-bearing source fragility for a topic.
-6. Use harness_threads (list | read | create | ask), harness_atlas (topics | tags | backlinks | graph | overview | ideas | hidden | concepts | bootstrap | nest_theme), and harness_export (prisma | obsidian_summary | bibtex | csljson) for structured navigation, knowledge organization, and export.`
+6. Use harness_threads (list | read | create | ask), harness_atlas (action/view: topics | tags | backlinks | graph | sources | overview | ideas | hidden | concepts | bootstrap | nest_theme), and harness_export (prisma | obsidian_summary | bibtex | csljson) for structured navigation, knowledge organization, and export.`
 
 func (t *mcpTools) registerHarnessProfile(s *mcp.Server) {
 	addTool(s, &mcp.Tool{
@@ -64,7 +67,7 @@ func (t *mcpTools) registerHarnessProfile(s *mcp.Server) {
 	addTextTool(s, &mcp.Tool{
 		Name:        "harness_atlas",
 		Annotations: changes("Navigate and organize topics, concepts, and knowledge atlas", false),
-		Description: "Unified brain, knowledge graph, and theme hierarchy tool supporting action: topics, tags, backlinks, graph, overview, ideas, hidden, concepts (list/get/create/update/delete via concept_action), bootstrap (zero-LLM distillation from facts), or nest_theme.",
+		Description: "Unified brain, knowledge graph, and theme hierarchy tool supporting action (or view alias): topics, tags, backlinks, graph, sources, overview, ideas, hidden, concepts (list/get/create/update/delete via concept_action), bootstrap (zero-LLM distillation from facts), or nest_theme.",
 	}, t.harnessAtlas)
 
 	addTextTool(s, &mcp.Tool{
@@ -268,15 +271,17 @@ func (t *mcpTools) harnessConflicts(ctx context.Context, user auth.User, call *m
 		return "", errors.New("lab_id is required")
 	}
 
-	focus := strings.TrimSpace(in.Focus)
+	focus := strings.ToLower(strings.TrimSpace(in.Focus))
 	if focus == "" {
 		focus = graphFocusContested
 	}
 
+	childIDs, childNames := t.descendantThemes(ctx, user.ID, labID)
+
 	var sections []string
 
 	if t.facts != nil {
-		graphText, err := t.evidenceGraph(ctx, user, call, evidenceGraphInput{Lab: labID, Focus: focus})
+		graphText, err := t.rolledUpEvidenceGraph(ctx, user, call, labID, focus, childIDs, childNames)
 		if err != nil {
 			return "", err
 		}
@@ -296,6 +301,300 @@ func (t *mcpTools) harnessConflicts(ctx context.Context, user auth.User, call *m
 	}
 
 	return strings.Join(sections, "\n\n---\n\n") + "\n", nil
+}
+
+func (t *mcpTools) descendantThemes(ctx context.Context, ownerID, rootLabID string) ([]string, []string) {
+	if t.brain == nil {
+		return nil, nil
+	}
+	hs := t.brain.resolveHierarchy()
+	if hs == nil {
+		return nil, nil
+	}
+	rootUUID, err := uuid.Parse(strings.TrimSpace(rootLabID))
+	if err != nil || rootUUID == uuid.Nil {
+		return nil, nil
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, t.brain.reqTimeout())
+	defer cancel()
+
+	hier, err := hs.GetHierarchy(runCtx, ownerID)
+	if err != nil {
+		return nil, nil
+	}
+
+	childrenByParent := make(map[uuid.UUID][]uuid.UUID)
+	for _, rel := range hier.Relations {
+		if rel.Relation == brain.RelationContains {
+			childrenByParent[rel.ParentID] = append(childrenByParent[rel.ParentID], rel.ChildID)
+		}
+	}
+	if len(hier.Relations) == 0 && len(hier.ChildrenByParent) > 0 {
+		for rawParent, kids := range hier.ChildrenByParent {
+			if pid, parseErr := uuid.Parse(rawParent); parseErr == nil {
+				childrenByParent[pid] = append(childrenByParent[pid], kids...)
+			}
+		}
+	}
+
+	nameByID := make(map[uuid.UUID]string, len(hier.Topics))
+	for _, tp := range hier.Topics {
+		nameByID[tp.ID] = strings.TrimSpace(tp.Name)
+	}
+
+	visited := map[uuid.UUID]bool{rootUUID: true}
+	queue := []uuid.UUID{rootUUID}
+	var (
+		ids   []string
+		names []string
+	)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, child := range childrenByParent[cur] {
+			if child == uuid.Nil || visited[child] {
+				continue
+			}
+			visited[child] = true
+			queue = append(queue, child)
+			ids = append(ids, child.String())
+			if name := nameByID[child]; name != "" {
+				names = append(names, name)
+			} else {
+				names = append(names, child.String())
+			}
+		}
+	}
+	return ids, names
+}
+
+func (t *mcpTools) rolledUpEvidenceGraph(ctx context.Context, user auth.User, call *mcp.CallToolRequest, labID, focus string, childIDs, childNames []string) (string, error) {
+	if len(childIDs) == 0 {
+		return t.evidenceGraph(ctx, user, call, evidenceGraphInput{Lab: labID, Focus: focus})
+	}
+
+	switch focus {
+	case graphFocusAll, graphFocusContested, graphFocusEchoChambers, graphFocusSingleSource, graphFocusCrossLanguage, graphFocusZombies:
+	default:
+		return "", errors.New("focus must be all, contested, echo_chambers, single_source, cross_language, or zombies")
+	}
+
+	rootID, ok := parseID(labID)
+	if !ok {
+		return "", t.labFailed(labs.ErrNotFound)
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, labsTimeout)
+	defer cancel()
+
+	rootGraph, err := t.facts.EvidenceGraph(runCtx, user.ID, rootID)
+	if err != nil {
+		switch {
+		case errors.Is(err, labs.ErrNotFound):
+			return "", t.labFailed(err)
+		case errors.Is(err, context.DeadlineExceeded):
+			return "", errors.New("evidence graph timed out")
+		case errors.Is(err, context.Canceled):
+			return "", err
+		default:
+			t.logger.Errorw("Failed to read evidence graph", "lab", rootID, "error", err)
+			return "", errors.New("the lab's evidence graph could not be read")
+		}
+	}
+
+	graphs := make([]facts.EvidenceGraph, 0, 1+len(childIDs))
+	graphs = append(graphs, rootGraph)
+	for _, cid := range childIDs {
+		cg, childErr := t.facts.EvidenceGraph(runCtx, user.ID, cid)
+		if childErr != nil {
+			if errors.Is(childErr, labs.ErrNotFound) {
+				continue
+			}
+			t.logger.Warnw("Failed to read child theme evidence graph", "parent", rootID, "child", cid, "error", childErr)
+			continue
+		}
+		graphs = append(graphs, cg)
+	}
+
+	merged := mergeEvidenceGraphs(graphs)
+
+	// Also fold cross-theme conflicts from the rolled-up topic entry when available.
+	if t.topicAgent != nil && t.topicAgent.service != nil {
+		if entry, entryErr := t.topicAgent.service.GetEntry(runCtx, user.ID, rootID); entryErr == nil && len(entry.Conflicts) > 0 {
+			mergeTopicEntryConflicts(&merged, entry.Conflicts)
+		}
+	}
+
+	text := evidenceGraphText(merged, focus)
+	if len(childNames) > 0 {
+		text = fmt.Sprintf("Rolled up %d nested child themes: %s\n\n%s", len(childNames), strings.Join(childNames, ", "), text)
+	}
+	return text, nil
+}
+
+func mergeEvidenceGraphs(graphs []facts.EvidenceGraph) facts.EvidenceGraph {
+	var out facts.EvidenceGraph
+	seenClaims := make(map[string]int)
+	seenSources := make(map[string]struct{})
+	seenEdges := make(map[string]struct{})
+	seenZombies := make(map[string]struct{})
+
+	for _, g := range graphs {
+		out.Pages += g.Pages
+		out.Digested += g.Digested
+		out.Waiting += g.Waiting
+
+		for _, c := range g.Claims {
+			if idx, dup := seenClaims[c.ID]; dup {
+				if c.Contested {
+					out.Claims[idx].Contested = true
+				}
+				if c.CrossLanguage {
+					out.Claims[idx].CrossLanguage = true
+				}
+				continue
+			}
+			seenClaims[c.ID] = len(out.Claims)
+			out.Claims = append(out.Claims, c)
+		}
+		for _, src := range g.Sources {
+			if _, dup := seenSources[src.URL]; dup {
+				continue
+			}
+			seenSources[src.URL] = struct{}{}
+			out.Sources = append(out.Sources, src)
+		}
+		for _, e := range g.Edges {
+			key := edgeKey(e)
+			if _, dup := seenEdges[key]; dup {
+				continue
+			}
+			seenEdges[key] = struct{}{}
+			out.Edges = append(out.Edges, e)
+		}
+		for _, z := range g.Zombies {
+			key := z.ClaimID + "\x00" + z.EchoURL
+			if _, dup := seenZombies[key]; dup {
+				continue
+			}
+			seenZombies[key] = struct{}{}
+			out.Zombies = append(out.Zombies, z)
+		}
+	}
+
+	recomputeEvidenceStats(&out)
+	return out
+}
+
+func mergeTopicEntryConflicts(g *facts.EvidenceGraph, conflicts []topicagent.ConflictItem) {
+	claimIdx := make(map[string]int, len(g.Claims))
+	for i, c := range g.Claims {
+		claimIdx[c.ID] = i
+		for _, st := range c.Statements {
+			if st.ID != "" {
+				claimIdx[st.ID] = i
+			}
+		}
+	}
+	seenEdges := make(map[string]struct{}, len(g.Edges))
+	for _, e := range g.Edges {
+		seenEdges[edgeKey(e)] = struct{}{}
+	}
+
+	ensureClaim := func(id, claim, about, quote, pageURL, title string) string {
+		if id == "" {
+			return ""
+		}
+		if idx, ok := claimIdx[id]; ok {
+			g.Claims[idx].Contested = true
+			return g.Claims[idx].ID
+		}
+		idx := len(g.Claims)
+		g.Claims = append(g.Claims, facts.GraphClaim{
+			ID:        id,
+			Claim:     claim,
+			About:     about,
+			Agree:     1,
+			Pages:     1,
+			Contested: true,
+			Statements: []facts.LabFact{{
+				ID:    id,
+				Claim: claim,
+				About: about,
+				Quote: quote,
+				URL:   pageURL,
+				Title: title,
+			}},
+		})
+		claimIdx[id] = idx
+		return id
+	}
+
+	added := false
+	for _, c := range conflicts {
+		if c.FactID == "" || c.CounterID == "" || c.FactID == c.CounterID {
+			continue
+		}
+		aID := ensureClaim(c.FactID, c.Claim, c.About, c.Quote, c.URL, c.Title)
+		bID := ensureClaim(c.CounterID, c.Counter, c.About, c.CounterQuote, c.CounterURL, c.CounterTitle)
+		if aID == "" || bID == "" || aID == bID {
+			continue
+		}
+		edge := facts.GraphEdge{From: aID, To: bID, Kind: facts.EdgeContradicts}
+		key := edgeKey(edge)
+		if _, dup := seenEdges[key]; dup {
+			continue
+		}
+		seenEdges[key] = struct{}{}
+		g.Edges = append(g.Edges, edge)
+		added = true
+	}
+
+	if added {
+		recomputeEvidenceStats(g)
+	}
+}
+
+func edgeKey(e facts.GraphEdge) string {
+	kind := e.Kind
+	if kind == facts.Contradict {
+		kind = facts.EdgeContradicts
+	}
+	a, b := e.From, e.To
+	if kind == facts.EdgeContradicts && a > b {
+		a, b = b, a
+	}
+	return kind + "\x00" + a + "\x00" + b
+}
+
+func recomputeEvidenceStats(g *facts.EvidenceGraph) {
+	stats := facts.GraphStats{
+		Claims:       len(g.Claims),
+		Sources:      len(g.Sources),
+		CopyClusters: len(graphCopyClusters(g.Sources)),
+		ZombieClaims: len(g.Zombies),
+	}
+	for _, c := range g.Claims {
+		if c.EchoChamber {
+			stats.EchoChambers++
+		}
+		if c.SingleSource {
+			stats.SingleSource++
+		}
+		if c.CrossLanguage {
+			stats.CrossLanguage++
+		}
+	}
+	for _, e := range g.Edges {
+		switch e.Kind {
+		case facts.EdgeSupports:
+			stats.SupportEdges++
+		case facts.EdgeContradicts, facts.Contradict:
+			stats.ContradictEdges++
+		}
+	}
+	g.Stats = stats
 }
 
 // ---- 6. harness_threads ----
@@ -384,7 +683,8 @@ func (t *mcpTools) harnessThreads(ctx context.Context, user auth.User, call *mcp
 // ---- 7. harness_atlas ----
 
 type harnessAtlasInput struct {
-	Action           string   `json:"action" jsonschema:"atlas action: topics, tags, backlinks, graph, overview, ideas, hidden, concepts, bootstrap, or nest_theme"`
+	Action           string   `json:"action,omitempty" jsonschema:"atlas action: topics, tags, backlinks, graph, sources, overview, ideas, hidden, concepts, bootstrap, or nest_theme"`
+	View             string   `json:"view,omitempty" jsonschema:"alias for action (e.g. overview, ideas, sources, graph, topics, tags, hidden, concepts)"`
 	TopicID          string   `json:"topic_id,omitempty" jsonschema:"topic/lab UUID (required for backlinks; optional filter for concepts and bootstrap)"`
 	Include          []string `json:"include,omitempty" jsonschema:"optional topic UUIDs to include (for action=graph)"`
 	Exclude          []string `json:"exclude,omitempty" jsonschema:"optional topic UUIDs to exclude (for action=graph)"`
@@ -415,6 +715,9 @@ type harnessAtlasInput struct {
 
 func (t *mcpTools) harnessAtlas(ctx context.Context, user auth.User, call *mcp.CallToolRequest, in harnessAtlasInput) (string, error) {
 	action := strings.ToLower(strings.TrimSpace(in.Action))
+	if action == "" {
+		action = strings.ToLower(strings.TrimSpace(in.View))
+	}
 	switch action {
 	case "topics":
 		if t.brain != nil && t.brain.service != nil {
@@ -500,7 +803,7 @@ func (t *mcpTools) harnessAtlas(ctx context.Context, user auth.User, call *mcp.C
 		}
 		return b.String(), nil
 
-	case "graph":
+	case "graph", "sources":
 		return t.atlasGraph(ctx, user, call, atlasGraphInput{
 			Include: in.Include,
 			Exclude: in.Exclude,
@@ -559,7 +862,7 @@ func (t *mcpTools) harnessAtlas(ctx context.Context, user auth.User, call *mcp.C
 		})
 
 	default:
-		return "", errors.New("action must be topics, tags, backlinks, graph, overview, ideas, hidden, concepts, bootstrap, or nest_theme")
+		return "", errors.New("action (or view) must be topics, tags, backlinks, graph, sources, overview, ideas, hidden, concepts, bootstrap, or nest_theme")
 	}
 }
 

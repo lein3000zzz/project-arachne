@@ -157,6 +157,38 @@ func TestMCPKnowledgeAndThemeHierarchyTools(t *testing.T) {
 		if res.IsError || !strings.Contains(text, tc.contains) {
 			t.Fatalf("knowledge_concepts %s failed: err=%v text=%s", tc.name, res.IsError, text)
 		}
+		if tc.name == "create" && kSvc.lastInput.Authorship != knowledge.AuthorshipAgentVerified {
+			t.Fatalf("MCP create default authorship = %q, want %q", kSvc.lastInput.Authorship, knowledge.AuthorshipAgentVerified)
+		}
+	}
+
+	// MCP caller cannot spoof authorship="verified" on concept create.
+	res, text := call(t, session, "knowledge_concepts", map[string]any{
+		"action":      "create",
+		"title":       "Spoofed MCP Concept",
+		"kind":        "concept",
+		"authorship":  "verified",
+		"source_urls": []string{"https://example.org/kv"},
+	}, false)
+	if res.IsError {
+		t.Fatalf("knowledge_concepts spoofed create failed: %s", text)
+	}
+	if kSvc.lastInput.Authorship != knowledge.AuthorshipAgentVerified {
+		t.Fatalf("MCP spoofed verified authorship = %q, want %q", kSvc.lastInput.Authorship, knowledge.AuthorshipAgentVerified)
+	}
+
+	// MCP user_note stays user_note.
+	res, text = call(t, session, "knowledge_concepts", map[string]any{
+		"action":        "create",
+		"title":         "My MCP Note",
+		"kind":          "user_note",
+		"body_markdown": "personal note",
+	}, false)
+	if res.IsError {
+		t.Fatalf("knowledge_concepts user_note create failed: %s", text)
+	}
+	if kSvc.lastInput.Authorship != knowledge.AuthorshipUserNote {
+		t.Fatalf("MCP user_note authorship = %q, want %q", kSvc.lastInput.Authorship, knowledge.AuthorshipUserNote)
 	}
 
 	// 2. knowledge_graph actions

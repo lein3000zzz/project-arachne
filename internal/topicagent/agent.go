@@ -190,25 +190,38 @@ func (s *Service) SetIntent(ctx context.Context, ownerID, labID, preset, custom 
 	return s.store.SetIntent(ctx, ownerID, labID, intent)
 }
 
-// GetEntry returns the persisted Living Encyclopedia entry for a topic, or
-// compiles a deterministic entry on the fly (zero LLM calls) when none is stored yet.
+// GetEntry returns the persisted Living Encyclopedia entry for a topic,
+// automatically refreshing stale deterministic entries when newer facts or
+// frontier works have arrived, or compiling deterministically on the fly when
+// no entry is stored yet.
 func (s *Service) GetEntry(ctx context.Context, ownerID, labID string) (TopicEntry, error) {
 	if s.store == nil {
 		return TopicEntry{}, ErrUnavailable
 	}
 	entry, err := s.store.GetEntry(ctx, ownerID, labID)
-	if err == nil {
-		return entry, nil
-	}
-	if !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		return TopicEntry{}, err
 	}
+	hasStored := err == nil
 
 	snap, err := s.store.TopicSnapshot(ctx, ownerID, labID)
 	if err != nil {
 		return TopicEntry{}, err
 	}
-	return CompileDeterministic(snap), nil
+
+	if !hasStored {
+		return CompileDeterministic(snap), nil
+	}
+	if snap.Entry == nil {
+		cp := entry
+		snap.Entry = &cp
+	}
+
+	if shouldAutoRefreshEntry(entry, snap) {
+		return s.compileAndSaveEntry(ctx, ownerID, snap, snap.Intent, false)
+	}
+
+	return entry, nil
 }
 
 // RefreshEntry compiles (deterministically or with optional LLM polish) and persists

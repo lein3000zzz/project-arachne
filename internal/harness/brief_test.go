@@ -42,15 +42,43 @@ func (f *fakeSearcher) Search(_ context.Context, req retrieval.Request) ([]retri
 
 type fakeFactReader struct {
 	list     []facts.LabFact
+	byURL    map[string][]facts.LabFact
 	err      error
 	gotURLs  []string
 	gotAmong []string
+	calls    int
 }
 
 func (f *fakeFactReader) PageFacts(_ context.Context, urls, among []string) ([]facts.LabFact, error) {
+	f.calls++
 	f.gotURLs = urls
 	f.gotAmong = among
-	return f.list, f.err
+	if f.err != nil {
+		return nil, f.err
+	}
+	if len(f.byURL) > 0 {
+		var out []facts.LabFact
+		for _, u := range urls {
+			out = append(out, f.byURL[u]...)
+		}
+		return out, nil
+	}
+	return f.list, nil
+}
+
+type fakeConflictLookup struct {
+	pairs        []FactContradiction
+	err          error
+	gotUserID    string
+	gotFactIDs   []string
+	gotScopeURLs []string
+}
+
+func (f *fakeConflictLookup) ContradictionsForFacts(_ context.Context, userID string, factIDs, scopeURLs []string) ([]FactContradiction, error) {
+	f.gotUserID = userID
+	f.gotFactIDs = factIDs
+	f.gotScopeURLs = scopeURLs
+	return f.pairs, f.err
 }
 
 type fakeDateReader struct {
@@ -262,4 +290,109 @@ func TestBuildBriefValidationAndErrors(t *testing.T) {
 	if _, err := svc.BuildBrief(context.Background(), "u1", BriefRequest{Query: "ok", LabID: uuid.NewString()}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound from brain resolver, got %v", err)
 	}
+}
+
+func TestBuildBriefIncludesOffSnippetContradictions(t *testing.T) {
+	t.Run("resolves off-snippet scoped contradiction via FactReader fallback", func(t *testing.T) {
+		br := &fakeBrainResolver{
+			res: brain.ScopeResolution{
+				PageURLs:      []string{"https://a.example/paper", "https://c.example/critique"},
+				Scoped:        true,
+				MatchingPages: 2,
+				Summary:       "#ml · 2 sources",
+			},
+		}
+		sr := &fakeSearcher{
+			results: []retrieval.Result{
+				{
+					URL:     "https://a.example/paper",
+					Title:   "Paper A",
+					Snippet: "Method X improves throughput by 40 percent.",
+					Score:   0.04,
+				},
+			},
+		}
+		fr := &fakeFactReader{
+			byURL: map[string][]facts.LabFact{
+				"https://a.example/paper": {{
+					ID:        "f1",
+					URL:       "https://a.example/paper",
+					Claim:     "Method X improves throughput by 40%",
+					Quote:     "Method X improves throughput by 40 percent.",
+					Agree:     1,
+					Contested: []string{"f-off"},
+				}},
+				"https://c.example/critique": {{
+					ID:        "f-off",
+					URL:       "https://c.example/critique",
+					Claim:     "Method X degrades throughput on realistic workloads",
+					Quote:     "Method X degraded throughput on realistic workloads.",
+					Agree:     1,
+					Contested: []string{"f1"},
+				}},
+			},
+		}
+
+		svc := NewBriefService(sr, WithBrain(br), WithFacts(fr))
+		brief, err := svc.BuildBrief(context.Background(), "user-1", BriefRequest{
+			Query:       "method x throughput",
+			IncludeTags: []string{"ml"},
+			Limit:       1,
+		})
+		if err != nil {
+			t.Fatalf("BuildBrief failed: %v", err)
+		}
+		if len(brief.Conflicts) != 1 {
+			t.Fatalf("expected 1 off-snippet conflict, got %+v", brief.Conflicts)
+		}
+		c := brief.Conflicts[0]
+		if c.URLA != "https://a.example/paper" || c.URLB != "https://c.example/critique" || c.ClaimB != "Method X degrades throughput on realistic workloads" {
+			t.Fatalf("unexpected off-snippet conflict: %+v", c)
+		}
+	})
+
+	t.Run("resolves off-snippet contradiction via ConflictLookup in unscoped brief", func(t *testing.T) {
+		sr := &fakeSearcher{
+			results: []retrieval.Result{
+				{
+					URL:     "https://a.example/paper",
+					Title:   "Paper A",
+					Snippet: "FP8 quantization preserves accuracy.",
+					Score:   0.05,
+				},
+			},
+		}
+		fr := &fakeFactReader{
+			list: []facts.LabFact{{
+				ID:    "f1",
+				URL:   "https://a.example/paper",
+				Claim: "FP8 quantization preserves accuracy",
+				Quote: "FP8 quantization preserves accuracy.",
+				Agree: 1,
+			}},
+		}
+		cl := &fakeConflictLookup{
+			pairs: []FactContradiction{{
+				FactID: "f1",
+				Opposing: facts.LabFact{
+					ID:    "f-remote",
+					URL:   "https://d.example/audit",
+					Claim: "FP8 quantization degrades perplexity above 64k tokens",
+					Quote: "FP8 degrades perplexity above 64k tokens.",
+				},
+			}},
+		}
+
+		svc := NewBriefService(sr, WithFacts(fr), WithConflictLookup(cl))
+		brief, err := svc.BuildBrief(context.Background(), "user-1", BriefRequest{Query: "FP8 accuracy"})
+		if err != nil {
+			t.Fatalf("BuildBrief failed: %v", err)
+		}
+		if len(brief.Facts) != 1 || !brief.Facts[0].Contradicted {
+			t.Fatalf("expected fact marked contradicted, got %+v", brief.Facts)
+		}
+		if len(brief.Conflicts) != 1 || brief.Conflicts[0].URLB != "https://d.example/audit" {
+			t.Fatalf("expected conflict from ConflictLookup, got %+v", brief.Conflicts)
+		}
+	})
 }

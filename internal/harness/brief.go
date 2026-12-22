@@ -103,6 +103,18 @@ type FactReader interface {
 	PageFacts(ctx context.Context, urls, among []string) ([]facts.LabFact, error)
 }
 
+// FactContradiction pairs a retrieved fact ID with an opposing live fact.
+type FactContradiction struct {
+	FactID   string
+	Opposing facts.LabFact
+}
+
+// ConflictLookup resolves live opposing facts linked by contradiction edges,
+// including claims whose pages were not in the top-N retrieved snippets.
+type ConflictLookup interface {
+	ContradictionsForFacts(ctx context.Context, userID string, factIDs, scopeURLs []string) ([]FactContradiction, error)
+}
+
 // DateReader looks up publication timestamps for page URLs.
 // *pages.Dates satisfies this interface directly.
 type DateReader interface {
@@ -118,6 +130,10 @@ func WithBrain(b BrainResolver) BriefOption {
 
 func WithFacts(f FactReader) BriefOption {
 	return func(s *BriefService) { s.facts = f }
+}
+
+func WithConflictLookup(c ConflictLookup) BriefOption {
+	return func(s *BriefService) { s.conflicts = c }
 }
 
 func WithDates(d DateReader) BriefOption {
@@ -146,6 +162,7 @@ type BriefService struct {
 	brain          BrainResolver
 	searcher       Searcher
 	facts          FactReader
+	conflicts      ConflictLookup
 	dates          DateReader
 	weakScoreFloor float64
 	now            func() time.Time
@@ -320,7 +337,82 @@ func (s *BriefService) BuildBrief(ctx context.Context, userID string, req BriefR
 			return Brief{}, err
 		}
 
-		brief.Facts, brief.Conflicts = mapBriefFactsAndConflicts(pageFacts)
+		opposing := make(map[string]facts.LabFact)
+		liveIDs := make([]string, 0, len(pageFacts))
+		inPageFacts := make(map[string]struct{}, len(pageFacts))
+		for _, f := range pageFacts {
+			if f.Stale {
+				continue
+			}
+			liveIDs = append(liveIDs, f.ID)
+			inPageFacts[f.ID] = struct{}{}
+		}
+
+		if s.conflicts != nil && len(liveIDs) > 0 {
+			pairs, err := s.conflicts.ContradictionsForFacts(ctx, userID, liveIDs, scopedURLs)
+			if err != nil {
+				return Brief{}, err
+			}
+			byIdx := make(map[string]int, len(pageFacts))
+			for i, f := range pageFacts {
+				if !f.Stale {
+					byIdx[f.ID] = i
+				}
+			}
+			for _, p := range pairs {
+				if p.Opposing.Stale || p.Opposing.ID == "" || p.Opposing.ID == p.FactID {
+					continue
+				}
+				opposing[p.Opposing.ID] = p.Opposing
+				if idx, ok := byIdx[p.FactID]; ok && !slices.Contains(pageFacts[idx].Contested, p.Opposing.ID) {
+					pageFacts[idx].Contested = append(pageFacts[idx].Contested, p.Opposing.ID)
+				}
+			}
+		}
+
+		// Resolve any contested IDs whose opposing page was outside top-N snippets.
+		hasMissing := false
+		for _, f := range pageFacts {
+			if f.Stale {
+				continue
+			}
+			for _, otherID := range f.Contested {
+				if otherID == f.ID {
+					continue
+				}
+				if _, ok := inPageFacts[otherID]; !ok {
+					if _, ok2 := opposing[otherID]; !ok2 {
+						hasMissing = true
+						break
+					}
+				}
+			}
+			if hasMissing {
+				break
+			}
+		}
+
+		if hasMissing && len(compareAmong) > len(snippetURLs) {
+			offSnippetURLs := make([]string, 0, len(compareAmong)-len(snippetURLs))
+			for _, u := range compareAmong {
+				if _, ok := seenURL[u]; !ok {
+					offSnippetURLs = append(offSnippetURLs, u)
+				}
+			}
+			if len(offSnippetURLs) > 0 {
+				extraFacts, err := s.facts.PageFacts(ctx, offSnippetURLs, compareAmong)
+				if err != nil {
+					return Brief{}, err
+				}
+				for _, ef := range extraFacts {
+					if !ef.Stale {
+						opposing[ef.ID] = ef
+					}
+				}
+			}
+		}
+
+		brief.Facts, brief.Conflicts = mapBriefFactsAndConflicts(pageFacts, opposing)
 	}
 
 	if len(brief.Snippets) == 0 || topScore < s.weakScoreFloor {
@@ -350,7 +442,7 @@ func domainOf(host, rawURL string) string {
 	return ""
 }
 
-func mapBriefFactsAndConflicts(list []facts.LabFact) ([]BriefFact, []BriefConflict) {
+func mapBriefFactsAndConflicts(list []facts.LabFact, opposing map[string]facts.LabFact) ([]BriefFact, []BriefConflict) {
 	if len(list) == 0 {
 		return []BriefFact{}, []BriefConflict{}
 	}
@@ -385,7 +477,10 @@ func mapBriefFactsAndConflicts(list []facts.LabFact) ([]BriefFact, []BriefConfli
 		}
 		for _, otherID := range f.Contested {
 			other, ok := byID[otherID]
-			if !ok || other.ID == f.ID {
+			if !ok {
+				other, ok = opposing[otherID]
+			}
+			if !ok || other.ID == f.ID || other.Stale {
 				continue
 			}
 			key := [2]string{f.ID, other.ID}

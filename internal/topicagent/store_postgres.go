@@ -104,13 +104,29 @@ func (s *PostgresStore) ListTopicSnapshots(ctx context.Context, ownerID string) 
 }
 
 func (s *PostgresStore) hydrateSnapshot(ctx context.Context, snap *TopicSnapshot) error {
+	labIDs, relLatest, err := s.descendantLabIDs(ctx, snap.OwnerID, snap.LabID)
+	if err != nil {
+		return err
+	}
+	if relLatest.After(snap.LatestData) {
+		snap.LatestData = relLatest
+	}
+
 	pageRows, err := s.pool.Query(ctx, `
 		SELECT DISTINCT p.url, coalesce(p.title, '')
 		FROM pages p
-		JOIN source_pages sp ON sp.page_id = p.id
-		JOIN sources s ON s.id = sp.source_id
-		WHERE s.lab_id = $1
-		ORDER BY p.url`, snap.LabID)
+		WHERE EXISTS (
+			SELECT 1
+			FROM source_pages sp
+			JOIN sources s ON s.id = sp.source_id
+			WHERE sp.page_id = p.id AND s.lab_id = ANY($1::uuid[])
+		)
+		OR EXISTS (
+			SELECT 1
+			FROM topic_pages tp
+			WHERE tp.page_url = p.url AND tp.lab_id = ANY($1::uuid[])
+		)
+		ORDER BY p.url`, labIDs)
 	if err != nil {
 		return err
 	}
@@ -143,7 +159,7 @@ func (s *PostgresStore) hydrateSnapshot(ctx context.Context, snap *TopicSnapshot
 		}
 	}
 
-	works, err := s.loadWorks(ctx, snap.LabID)
+	works, err := s.loadWorks(ctx, labIDs)
 	if err != nil {
 		return err
 	}
@@ -168,6 +184,58 @@ func (s *PostgresStore) hydrateSnapshot(ctx context.Context, snap *TopicSnapshot
 	}
 
 	return nil
+}
+
+// descendantLabIDs returns labID together with all recursively nested child
+// themes linked via theme_relations (relation = 'contains') owned by ownerID.
+func (s *PostgresStore) descendantLabIDs(ctx context.Context, ownerID, labID string) ([]string, time.Time, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH RECURSIVE tree AS (
+			SELECT $1::uuid AS lab_id, ARRAY[$1::uuid] AS path, NULL::timestamptz AS linked_at
+			UNION ALL
+			SELECT tr.child_id, tree.path || tr.child_id, tr.created_at
+			FROM theme_relations tr
+			JOIN tree ON tree.lab_id = tr.parent_id
+			WHERE tr.owner_id = $2
+			  AND tr.relation = 'contains'
+			  AND NOT (tr.child_id = ANY(tree.path))
+		)
+		SELECT lab_id::text, max(linked_at)
+		FROM tree
+		GROUP BY lab_id
+		ORDER BY lab_id`, labID, ownerID)
+	if isInvalidUUID(err) {
+		return []string{labID}, time.Time{}, nil
+	}
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer rows.Close()
+
+	var (
+		ids    []string
+		latest time.Time
+	)
+	for rows.Next() {
+		var (
+			id       string
+			linkedAt *time.Time
+		)
+		if err := rows.Scan(&id, &linkedAt); err != nil {
+			return nil, time.Time{}, err
+		}
+		ids = append(ids, id)
+		if linkedAt != nil && linkedAt.After(latest) {
+			latest = *linkedAt
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, time.Time{}, err
+	}
+	if len(ids) == 0 {
+		ids = []string{labID}
+	}
+	return ids, latest, nil
 }
 
 func (s *PostgresStore) loadFacts(ctx context.Context, urls []string, pageTitles map[string]string) ([]FactSnapshot, error) {
@@ -317,21 +385,21 @@ func applyFactLinks(facts []FactSnapshot, links []factLinkRow) {
 	}
 }
 
-func (s *PostgresStore) loadWorks(ctx context.Context, labID string) ([]WorkSnapshot, error) {
+func (s *PostgresStore) loadWorks(ctx context.Context, labIDs []string) ([]WorkSnapshot, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT w.id, w.url, w.kind, w.title, w.snippet, w.site,
 		       coalesce(w.year, 0), coalesce(w.cited_by, 0), w.verdict,
 		       w.source_id IS NOT NULL, coalesce(st.name, ''), w.created_at
 		FROM works w
 		LEFT JOIN lab_subtopics st ON st.id = w.subtopic_id
-		WHERE w.lab_id = $1
-		ORDER BY coalesce(w.year, 0) DESC, coalesce(w.cited_by, 0) DESC, w.created_at DESC
-		LIMIT $2`, labID, maxSnapshotWorks)
+		WHERE w.lab_id = ANY($1::uuid[])
+		ORDER BY coalesce(w.year, 0) DESC, coalesce(w.cited_by, 0) DESC, (w.source_id IS NOT NULL) DESC, w.created_at DESC
+		LIMIT $2`, labIDs, maxSnapshotWorks)
 	if err != nil {
 		return nil, err
 	}
 
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (WorkSnapshot, error) {
+	raw, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (WorkSnapshot, error) {
 		var w WorkSnapshot
 		err := row.Scan(
 			&w.ID, &w.URL, &w.Kind, &w.Title, &w.Snippet, &w.Site,
@@ -339,6 +407,23 @@ func (s *PostgresStore) loadWorks(ctx context.Context, labID string) ([]WorkSnap
 		)
 		return w, err
 	})
+	if err != nil || len(labIDs) <= 1 {
+		return raw, err
+	}
+
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]WorkSnapshot, 0, len(raw))
+	for _, w := range raw {
+		key := strings.TrimSpace(w.URL)
+		if key != "" {
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		out = append(out, w)
+	}
+	return out, nil
 }
 
 func (s *PostgresStore) loadSiblings(ctx context.Context, ownerID, labID string, urls []string, facts []FactSnapshot) ([]SiblingTopic, error) {
