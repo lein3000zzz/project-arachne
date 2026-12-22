@@ -369,6 +369,19 @@ func (s *Service) RecomputeTopicTags(ctx context.Context, ownerID string, topicI
 		return nil, fmt.Errorf("%w: topic_id is required", ErrInvalid)
 	}
 
+	norm, err := s.computeTopicTags(ctx, ownerID, topicID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.store.SetTopicTags(ctx, ownerID, topicID, norm); err != nil {
+		return nil, err
+	}
+
+	return norm, nil
+}
+
+func (s *Service) computeTopicTags(ctx context.Context, ownerID string, topicID uuid.UUID) ([]string, error) {
 	ev, err := s.store.TopicTagEvidence(ctx, ownerID, topicID)
 	if err != nil {
 		return nil, err
@@ -419,11 +432,29 @@ func (s *Service) RecomputeTopicTags(ctx context.Context, ownerID string, topicI
 		norm = []string{}
 	}
 
-	if err := s.store.SetTopicTags(ctx, ownerID, topicID, norm); err != nil {
-		return nil, err
-	}
-
 	return norm, nil
+}
+
+func mergePreservingTags(existing, recomputed []string) []string {
+	base := NormalizeTags(existing)
+	seen := make(map[string]struct{}, len(base))
+	out := make([]string, 0, min(len(base)+len(recomputed), maxTagsPerItem))
+	for _, t := range base {
+		seen[t] = struct{}{}
+		out = append(out, t)
+	}
+	for _, t := range NormalizeTags(recomputed) {
+		if len(out) >= maxTagsPerItem {
+			break
+		}
+		if _, dup := seen[t]; dup {
+			continue
+		}
+		seen[t] = struct{}{}
+		out = append(out, t)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // RejectTopicTag removes a tag from a topic and records it in rejected_tags so
@@ -627,8 +658,20 @@ func (s *Service) MergeThemes(ctx context.Context, ownerID string, targetID, sou
 		return MergeResult{}, err
 	}
 
-	if recomputed, rErr := s.RecomputeTopicTags(ctx, ownerID, targetID); rErr == nil {
-		res.Tags = recomputed
+	mergedTags := NormalizeTags(res.Tags)
+	if recomputed, rErr := s.computeTopicTags(ctx, ownerID, targetID); rErr == nil {
+		combined := mergePreservingTags(mergedTags, recomputed)
+		if !slices.Equal(combined, mergedTags) {
+			if err := s.store.SetTopicTags(ctx, ownerID, targetID, combined); err == nil {
+				res.Tags = combined
+			} else {
+				res.Tags = mergedTags
+			}
+		} else {
+			res.Tags = combined
+		}
+	} else {
+		res.Tags = mergedTags
 	}
 	if res.Tags == nil {
 		res.Tags = []string{}

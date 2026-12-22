@@ -62,7 +62,7 @@ For each fact:
 "about": what the fact is about, in 1 to 4 words.
 "sentences": the numbers of the sentences that state it - one, or a few in a row.
 
-Not facts, so leave them out: titles, author names, publishers, ISBNs, grant or page numbers, tables of contents, menus, links, references lists, questions, and what the passage only mentions.
+Not facts, so leave them out (return an empty list if the passage is only these): titles, author names, publishers, ISBNs, grant or page numbers, copyright notices, thesis ethics or originality declarations, acknowledgments, tables of contents, menus, links, reference lists or bibliographies, questions, and what the passage only mentions.
 
 Example. Page title: "Henn - Complements or Substitutes? State Capacity and Chiefs".
 [1] I use distance to the capital as a measure of state capacity.

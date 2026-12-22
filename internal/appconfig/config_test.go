@@ -98,6 +98,7 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		{"zero slot lease", "run_state:\n  slot_lease: 0s\n"},
 		{"zero indexer queue", "indexer:\n  queue_size: 0\n"},
 		{"zero enqueue timeout", "indexer:\n  enqueue_timeout: 0s\n"},
+		{"zero facts relate_max_tokens", "facts:\n  relate_max_tokens: 0\n"},
 		{"component timeout over budget", "shutdown:\n  timeout: 5s\n  component_timeout: 10s\n"},
 		{"malformed yaml", "crawler: [\n"},
 	}
@@ -267,6 +268,14 @@ func TestShippedBothubOverlayIsValid(t *testing.T) {
 
 	if cfg.Chat.Model == Default().Chat.Model {
 		t.Error("bothub overlay must override chat model")
+	}
+
+	if Default().Facts.RelateMaxTokens != 256 {
+		t.Errorf("default facts.relate_max_tokens = %d, want 256", Default().Facts.RelateMaxTokens)
+	}
+
+	if cfg.Facts.RelateMaxTokens != 320 {
+		t.Errorf("bothub facts.relate_max_tokens = %d, want 320", cfg.Facts.RelateMaxTokens)
 	}
 }
 

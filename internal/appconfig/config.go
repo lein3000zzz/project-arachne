@@ -57,6 +57,9 @@ type Facts struct {
 	NumberShortlist float64 `yaml:"number_shortlist"`
 	// Pairs compared per sweep; digesting goes on between.
 	PairsPerSweep int `yaml:"pairs_per_sweep"`
+	// Max output tokens per relation-judging call; reasoning models need
+	// headroom before emitting the JSON verdict.
+	RelateMaxTokens int `yaml:"relate_max_tokens"`
 	// Answers read the sentences of a page's facts instead of its passages
 	// where the ledger has them; off reads passages as before, for comparing.
 	Answers bool `yaml:"answers"`
@@ -492,6 +495,7 @@ func Default() Config {
 			Shortlist:       0.62,
 			NumberShortlist: 0.5,
 			PairsPerSweep:   40,
+			RelateMaxTokens: 256,
 			Answers:         true,
 		},
 		Endpoints: Endpoints{
@@ -633,6 +637,7 @@ func (c *Config) Validate() error {
 		{"ui.list_size", c.UI.ListSize},
 		{"facts.max_chunks", c.Facts.MaxChunks},
 		{"facts.pairs_per_sweep", c.Facts.PairsPerSweep},
+		{"facts.relate_max_tokens", c.Facts.RelateMaxTokens},
 		{"verify.max_tokens", c.Verify.MaxTokens},
 		{"artifacts.max_sections", c.Artifacts.MaxSections},
 		{"weblookup.results", c.WebLookup.Results},

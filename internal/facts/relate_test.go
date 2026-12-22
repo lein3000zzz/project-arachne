@@ -134,9 +134,11 @@ func (e *wordEmbedder) Embed(_ context.Context, texts []string) ([][]float32, er
 func (*wordEmbedder) Model() string { return "words" }
 
 type judge struct {
-	asked  []string
-	system string
-	err    error
+	asked     []string
+	system    string
+	maxTokens int
+	reply     string
+	err       error
 }
 
 func (j *judge) Stream(_ context.Context, req llm.Request, _ func(string) error) (llm.Response, error) {
@@ -145,8 +147,13 @@ func (j *judge) Stream(_ context.Context, req llm.Request, _ func(string) error)
 	}
 
 	j.system = req.System
+	j.maxTokens = req.MaxTokens
 	q := req.Messages[0].Content
 	j.asked = append(j.asked, q)
+
+	if j.reply != "" {
+		return llm.Response{Text: j.reply}, nil
+	}
 
 	switch {
 	case strings.Contains(q, "A: chiefs compete") && strings.Contains(q, "B: chiefs rival"):
@@ -162,7 +169,7 @@ func (j *judge) Stream(_ context.Context, req llm.Request, _ func(string) error)
 		return llm.Response{Text: `{"relation":"different"}`}, nil
 	}
 
-	return llm.Response{Text: `I cannot tell.`}, nil
+	return llm.Response{Text: `{"relation":"different"}`}, nil
 }
 
 func (*judge) Model() string { return "small" }
@@ -672,4 +679,110 @@ func TestContradictionsPropagateAcrossSameGroups(t *testing.T) {
 	if l.Agreed != 6 {
 		t.Errorf("l.Agreed = %d, want 6", l.Agreed)
 	}
+}
+
+type rawReplyJudge struct {
+	reply     string
+	maxTokens int
+}
+
+func (j *rawReplyJudge) Stream(_ context.Context, req llm.Request, _ func(string) error) (llm.Response, error) {
+	j.maxTokens = req.MaxTokens
+	return llm.Response{Text: j.reply}, nil
+}
+
+func (*rawReplyJudge) Model() string { return "reasoning-small" }
+
+func TestUnparseableOrTruncatedJudgeReplyFailsClosedWithoutWritingDifferent(t *testing.T) {
+	cases := []struct {
+		name  string
+		reply string
+	}{
+		{"empty reply", ""},
+		{"truncated mid-reasoning", "<think>Let me compare statement A and statement B carefully. Statement A says"},
+		{"truncated JSON", `{"relation": "contra`},
+		{"plain prose without JSON", "I cannot tell whether these agree."},
+		{"unknown relation value", `{"relation": "unrelated"}`},
+		{"missing relation field", `{}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+				{ID: "1", URL: "a", Text: "chiefs compete with the state"},
+				{ID: "2", URL: "b", Text: "chiefs rival the state"},
+			}}
+			model := &rawReplyJudge{reply: tc.reply}
+			r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{Shortlist: 0.7})
+			ctx := context.Background()
+
+			if err := r.Embed(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			err := r.Relate(ctx)
+			if err == nil {
+				t.Fatalf("expected error for reply %q, got nil (links=%v)", tc.reply, store.links)
+			}
+			if !errors.Is(err, ErrReply) {
+				t.Errorf("expected ErrReply, got %v", err)
+			}
+			if len(store.links) != 0 {
+				t.Errorf("must NOT persist any link (especially different) on unparseable reply, got %v", store.links)
+			}
+			if store.states["lab"] != "" {
+				t.Errorf("must NOT advance lab state on failed relation judgement, got %q", store.states["lab"])
+			}
+		})
+	}
+}
+
+func TestRelateMaxTokensDefaultsAndOverrides(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("defaults to 256 when unset or non-positive", func(t *testing.T) {
+		for _, configured := range []int{0, -10} {
+			store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+				{ID: "1", URL: "a", Text: "chiefs compete with the state"},
+				{ID: "2", URL: "b", Text: "chiefs rival the state"},
+			}}
+			model := &rawReplyJudge{reply: `{"relation":"contradicts"}`}
+			r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{
+				Shortlist: 0.7,
+				MaxTokens: configured,
+			})
+			_ = r.Embed(ctx)
+			if err := r.Relate(ctx); err != nil {
+				t.Fatalf("configured=%d: %v", configured, err)
+			}
+			if model.maxTokens != 256 {
+				t.Errorf("configured=%d: MaxTokens sent = %d, want 256", configured, model.maxTokens)
+			}
+			if store.links[key("1", "2")] != Contradict {
+				t.Errorf("configured=%d: relation = %q, want %q", configured, store.links[key("1", "2")], Contradict)
+			}
+		}
+	})
+
+	t.Run("honors configured MaxTokens", func(t *testing.T) {
+		store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+			{ID: "1", URL: "a", Text: "chiefs compete with the state"},
+			{ID: "2", URL: "b", Text: "chiefs rival the state"},
+		}}
+		model := &rawReplyJudge{reply: `thinking... {"relation":"same"}`}
+		r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{
+			Shortlist: 0.7,
+			MaxTokens: 320,
+		})
+		_ = r.Embed(ctx)
+		if err := r.Relate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if model.maxTokens != 320 {
+			t.Errorf("MaxTokens sent = %d, want 320", model.maxTokens)
+		}
+		if store.links[key("1", "2")] != Same {
+			t.Errorf("relation = %q, want %q", store.links[key("1", "2")], Same)
+		}
+	})
 }

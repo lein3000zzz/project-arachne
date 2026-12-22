@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/vectorstore"
@@ -47,6 +49,16 @@ type Digester struct {
 	cfg     DigestConfig
 	wanted  chan want
 	relater *Relater
+
+	mu      sync.Mutex
+	retries map[string]pageRetry
+	now     func() time.Time
+}
+
+type pageRetry struct {
+	reviewHash string
+	failures   int
+	retryAt    time.Time
 }
 
 type want struct {
@@ -66,11 +78,72 @@ const modelBackoff = time.Minute
 // turn, so this only keeps the loop from going round at once.
 const yieldWait = time.Second
 
+const (
+	pageBackoffBase       = time.Minute
+	pageBackoffMax        = skipHold
+	pageSkipAfterFailures = 3
+)
+
 func NewDigester(logger *zap.SugaredLogger, store Store, chunks Chunks, extract *Extractor, cfg DigestConfig) *Digester {
 	cfg.MaxChunks = max(cfg.MaxChunks, 1)
 	cfg.Every = cmp.Or(cfg.Every, 30*time.Second)
 
-	return &Digester{logger: logger, store: store, chunks: chunks, extract: extract, cfg: cfg, wanted: make(chan want, 64)}
+	return &Digester{
+		logger:  logger,
+		store:   store,
+		chunks:  chunks,
+		extract: extract,
+		cfg:     cfg,
+		wanted:  make(chan want, 64),
+		retries: map[string]pageRetry{},
+		now:     time.Now,
+	}
+}
+
+func (d *Digester) nowTime() time.Time {
+	if d.now != nil {
+		return d.now()
+	}
+	return time.Now()
+}
+
+func (d *Digester) inBackoff(page Due) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	st, ok := d.retries[page.URL]
+	if !ok {
+		return false
+	}
+	if st.reviewHash != page.ReviewHash {
+		delete(d.retries, page.URL)
+		return false
+	}
+	return d.nowTime().Before(st.retryAt)
+}
+
+func (d *Digester) recordFailure(page Due) (int, time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	st := d.retries[page.URL]
+	if st.reviewHash != page.ReviewHash {
+		st = pageRetry{reviewHash: page.ReviewHash}
+	}
+	st.failures++
+
+	shift := min(st.failures-1, 6)
+	wait := min(pageBackoffBase<<shift, pageBackoffMax)
+	st.retryAt = d.nowTime().Add(wait)
+	d.retries[page.URL] = st
+
+	return st.failures, wait
+}
+
+func (d *Digester) clearFailure(url string) {
+	d.mu.Lock()
+	delete(d.retries, url)
+	d.mu.Unlock()
 }
 
 // WithRelater has the digester also relate the facts it digested, after
@@ -163,15 +236,23 @@ func (d *Digester) lead(ctx context.Context) {
 
 // round digests what is due, then embeds and relates what that gave.
 func (d *Digester) round(ctx context.Context) error {
-	if err := d.Sweep(ctx); err != nil || d.relater == nil {
-		return err
+	sweepErr := d.Sweep(ctx)
+	if errors.Is(sweepErr, llm.ErrYielded) || errors.Is(sweepErr, llm.ErrBackgroundPaused) || ctx.Err() != nil {
+		return sweepErr
+	}
+	if d.relater == nil {
+		return sweepErr
 	}
 
 	if err := d.relater.Embed(ctx); err != nil {
 		return err
 	}
 
-	return d.relater.Relate(ctx)
+	if err := d.relater.Relate(ctx); err != nil {
+		return err
+	}
+
+	return sweepErr
 }
 
 // Sweep digests the due pages it finds, as far as their planned chunks.
@@ -181,7 +262,18 @@ func (d *Digester) Sweep(ctx context.Context) error {
 		return err
 	}
 
-	skipped := 0
+	type failedPage struct {
+		page     Due
+		err      error
+		failures int
+	}
+
+	var (
+		skipped   int
+		succeeded int
+		firstErr  error
+		failed    []failedPage
+	)
 
 	for _, page := range due {
 		// What an answer wants goes first: the sweep resumes where it left.
@@ -189,10 +281,27 @@ func (d *Digester) Sweep(ctx context.Context) error {
 			return nil
 		}
 
+		if d.inBackoff(page) {
+			continue
+		}
+
 		reason, err := d.chunksOf(ctx, page, nil, nil)
 		if err != nil {
-			return err
+			if errors.Is(err, llm.ErrYielded) || errors.Is(err, llm.ErrBackgroundPaused) || ctx.Err() != nil {
+				return err
+			}
+
+			failures, wait := d.recordFailure(page)
+			d.logger.Warnw("Digesting page failed; backing off and continuing sweep",
+				"url", page.URL, "failures", failures, "backoff", wait, "error", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			failed = append(failed, failedPage{page: page, err: err, failures: failures})
+			continue
 		}
+
+		d.clearFailure(page.URL)
 
 		if reason != "" {
 			if err := d.store.Skip(ctx, page.URL, page.ReviewHash, reason); err != nil {
@@ -200,11 +309,31 @@ func (d *Digester) Sweep(ctx context.Context) error {
 			}
 
 			skipped++
+			continue
+		}
+
+		succeeded++
+	}
+
+	// Only persist repeated per-page failures into fact_skips when at least one
+	// other page succeeded, so a transient model outage never sidelines healthy pages.
+	if succeeded > 0 {
+		for _, fp := range failed {
+			if fp.failures >= pageSkipAfterFailures {
+				if err := d.store.Skip(ctx, fp.page.URL, fp.page.ReviewHash, "digest failed: "+fp.err.Error()); err != nil {
+					return err
+				}
+				skipped++
+			}
 		}
 	}
 
 	if skipped > 0 {
 		d.logger.Infow("Lab pages held back from digesting", "pages", skipped, "for", skipHold)
+	}
+
+	if succeeded == 0 && firstErr != nil {
+		return firstErr
 	}
 
 	return nil
@@ -229,6 +358,8 @@ func (d *Digester) chunksOf(ctx context.Context, page Due, ordinals []int, passa
 	indexHash := rows[0].ContentHash
 	indexedAt := slices.MaxFunc(rows, func(a, b vectorstore.Row) int { return cmp.Compare(a.IndexedAt, b.IndexedAt) }).IndexedAt
 
+	planned := planRows(rows, d.cfg.MaxChunks)
+
 	if page.ReviewHash != "" {
 		if time.UnixMilli(indexedAt).Before(page.ReviewedAt) {
 			return "the index holds an older version", nil
@@ -239,7 +370,7 @@ func (d *Digester) chunksOf(ctx context.Context, page Due, ordinals []int, passa
 			texts[i] = ChunkText{Ordinal: int(r.Ordinal), Text: r.Text}
 		}
 
-		if err := d.store.Version(ctx, page.URL, page.ReviewHash, indexHash, Plan(len(rows), d.cfg.MaxChunks), texts); err != nil {
+		if err := d.store.Version(ctx, page.URL, page.ReviewHash, indexHash, planned, texts); err != nil {
 			return "", err
 		}
 	}
@@ -251,7 +382,7 @@ func (d *Digester) chunksOf(ctx context.Context, page Due, ordinals []int, passa
 	}
 
 	if ordinals == nil && passages == nil {
-		ordinals = Plan(len(rows), d.cfg.MaxChunks)
+		ordinals = planned
 	}
 
 	todo, err := d.store.Undigested(ctx, page.URL, indexHash, ordinals)
@@ -364,4 +495,138 @@ func Plan(chunks, most int) []int {
 	slices.Sort(out)
 
 	return out
+}
+
+// planRows selects ordinals to digest for a page, trimming trailing
+// bibliography/back-matter chunks on long documents so the final forced slot
+// lands on substantive body text instead of reference lists.
+func planRows(rows []vectorstore.Row, most int) []int {
+	if len(rows) == 0 {
+		return nil
+	}
+
+	if len(rows) <= most {
+		out := make([]int, len(rows))
+		for i, r := range rows {
+			out[i] = int(r.Ordinal)
+		}
+		return out
+	}
+
+	end := len(rows)
+	for end > 0 && looksLikeBackMatter(rows[end-1].Text) {
+		end--
+	}
+	if end == 0 {
+		end = len(rows)
+	}
+
+	picked := Plan(end, most)
+	out := make([]int, len(picked))
+	for i, idx := range picked {
+		out[i] = int(rows[idx].Ordinal)
+	}
+
+	return out
+}
+
+var (
+	reBracketRef   = regexp.MustCompile(`(?m)(?:^|\s)\[\d{1,3}\]\s`)
+	reCitationYear = regexp.MustCompile(`(?:\((?:19|20)\d{2}[a-z]?\)|,\s*(?:19|20)\d{2}[.;])`)
+)
+
+var backMatterHeadings = map[string]bool{
+	"references":                 true,
+	"bibliography":               true,
+	"works cited":                true,
+	"cited works":                true,
+	"reference list":             true,
+	"further reading":            true,
+	"selected bibliography":      true,
+	"literature cited":           true,
+	"acknowledgments":            true,
+	"acknowledgements":           true,
+	"declaration of originality": true,
+	"ethics declaration":         true,
+	"declaration of authorship":  true,
+	"statement of originality":   true,
+	"statutory declaration":      true,
+	"plagiarism declaration":     true,
+	"author declarations":        true,
+	"conflict of interest":       true,
+	"conflicts of interest":      true,
+	"competing interests":        true,
+	"список литературы":          true,
+	"список использованной литературы": true,
+	"библиография":                     true,
+	"библиографический список":         true,
+	"использованная литература":        true,
+	"благодарности":                    true,
+}
+
+var bibMarkerTokens = []string{
+	"et al.",
+	"doi:",
+	"doi.org/",
+	"isbn",
+	"issn",
+	"arxiv:",
+	" pp.",
+	" vol.",
+	"university press",
+	"journal of ",
+	"proceedings of ",
+	"http://",
+	"https://",
+	"изд-во",
+}
+
+func looksLikeBackMatter(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+
+	// Check for an explicit back-matter section heading near the start of the chunk.
+	headLimit := max(len(trimmed)/4, 120)
+	offset := 0
+	for line := range strings.SplitSeq(trimmed, "\n") {
+		if offset > headLimit {
+			break
+		}
+		norm := normalizeHeading(line)
+		if norm != "" && len(norm) <= 60 && backMatterHeadings[norm] {
+			return true
+		}
+		offset += len(line) + 1
+	}
+
+	// Catch continuation chunks inside multi-chunk reference lists without a heading.
+	bracketRefs := len(reBracketRef.FindAllStringIndex(trimmed, -1))
+	years := len(reCitationYear.FindAllStringIndex(trimmed, -1))
+
+	lower := strings.ToLower(trimmed)
+	bibTokens := 0
+	for _, tok := range bibMarkerTokens {
+		bibTokens += strings.Count(lower, tok)
+	}
+
+	return (bracketRefs >= 4 && (years >= 3 || bibTokens >= 2)) ||
+		(bibTokens >= 4 && years >= 4) ||
+		(years >= 6 && bibTokens >= 2)
+}
+
+func normalizeHeading(line string) string {
+	s := strings.ToLower(strings.TrimSpace(line))
+	s = strings.TrimLeft(s, "#*-—–• \t")
+	// Strip leading numeric section prefix like "7." or "7.2 "
+	i := 0
+	for i < len(s) && (s[i] >= '0' && s[i] <= '9' || s[i] == '.' || s[i] == ')') {
+		i++
+	}
+	if i > 0 && i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		s = strings.TrimSpace(s[i:])
+	}
+	s = strings.TrimRight(s, ":.#* \t")
+	return strings.Join(strings.Fields(s), " ")
 }
