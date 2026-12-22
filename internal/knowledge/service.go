@@ -246,7 +246,7 @@ func (s *Service) UpdateConcept(ctx context.Context, ownerID, conceptID string, 
 }
 
 func (s *Service) enforceGrounded(ctx context.Context, ownerID, kind string, sourceURLs, factIDs []string) error {
-	if kind == KindQuestion {
+	if kind == KindQuestion && len(sourceURLs) == 0 && len(factIDs) == 0 {
 		return nil
 	}
 	if len(sourceURLs) == 0 && len(factIDs) == 0 {
@@ -257,7 +257,7 @@ func (s *Service) enforceGrounded(ctx context.Context, ownerID, kind string, sou
 		if err != nil {
 			return err
 		}
-		if validURLs == 0 && validFacts == 0 {
+		if validURLs != len(sourceURLs) || validFacts != len(factIDs) {
 			return ErrUngrounded
 		}
 	}
@@ -671,10 +671,17 @@ func (s *Service) BuildOverview(ctx context.Context, ownerID string) (Overview, 
 	bridges := DiscoverHiddenBridges(concepts, edges, topicNames, 10)
 	suggestions := buildThemeSuggestions(themes, themeConceptSets, linkedThemePairs, 5)
 
+	indexedPages := corpus.IndexedPages
+	if indexedPages == 0 && corpus.Sources > 0 {
+		indexedPages = corpus.Sources
+	}
+
 	return Overview{
 		Stats: OverviewStats{
 			Topics:            max(corpus.Topics, len(themes)),
-			Sources:           corpus.Sources,
+			Sources:           indexedPages,
+			IndexedPages:      indexedPages,
+			FrontierWorks:     corpus.FrontierWorks,
 			Claims:            corpus.Claims,
 			Concepts:          verifiedCount,
 			UserNotes:         userNoteCount,

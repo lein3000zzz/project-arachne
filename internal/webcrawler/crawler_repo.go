@@ -18,6 +18,7 @@ import (
 	"web-crawler/internal/domain/data"
 	"web-crawler/internal/networker"
 	"web-crawler/internal/networker/sugaredworker"
+	"web-crawler/internal/pageparser"
 	"web-crawler/internal/parser"
 	"web-crawler/internal/processor"
 	"web-crawler/internal/robots"
@@ -353,7 +354,9 @@ func (repo *CrawlerRepo) scrap(task *config.Task) (*data.PageData, error) {
 	}
 
 	if parsed.Title == "" {
-		parsed.Title = fetchRes.Filename
+		if clean := pageparser.CleanTitle(fetchRes.Filename, "", ""); clean != "" {
+			parsed.Title = clean
+		}
 	}
 
 	// After a temporary redirect elsewhere the body is another page's - a login

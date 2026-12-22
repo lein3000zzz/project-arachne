@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"web-crawler/internal/copies"
 )
 
 var (
@@ -249,6 +250,8 @@ type PathResult struct {
 type OverviewStats struct {
 	Topics            int `json:"topics"`
 	Sources           int `json:"sources"`
+	IndexedPages      int `json:"indexed_pages"`
+	FrontierWorks     int `json:"frontier_works"`
 	Claims            int `json:"claims"`
 	Concepts          int `json:"concepts"`
 	UserNotes         int `json:"user_notes"`
@@ -378,22 +381,27 @@ type ThemeRecord struct {
 }
 
 type CorpusStats struct {
-	Topics  int
-	Sources int
-	Claims  int
+	Topics        int
+	Sources       int
+	IndexedPages  int
+	FrontierWorks int
+	Claims        int
 }
 
 type FactRecord struct {
-	ID        string
-	TopicID   string
-	TopicName string
-	URL       string
-	PageTitle string
-	Claim     string
-	About     string
-	Quote     string
-	Model     string
-	CreatedAt time.Time
+	ID          string
+	TopicID     string
+	TopicName   string
+	URL         string
+	PageTitle   string
+	Claim       string
+	About       string
+	Quote       string
+	Model       string
+	Embedding   []float32
+	Sketch      copies.Sketch
+	SameFactIDs []string
+	CreatedAt   time.Time
 }
 
 type FactContradiction struct {

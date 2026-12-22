@@ -198,3 +198,27 @@ func TestComputePageTags(t *testing.T) {
 		t.Fatalf("expected at most 5 tags, got %v", tags)
 	}
 }
+
+func TestAutoTagFiltersSerializationLiterals(t *testing.T) {
+	literals := []string{"null", "undefined", "nil", "nan", "true", "false", "none", "void"}
+
+	tags := ComputeTopicTags(AutoTagInput{
+		Name:              "Postgres JSONB Handling of null undefined nil NaN true false none void",
+		Description:       "Handling null and undefined fields cleanly in Postgres",
+		ExistingCanonical: append([]string{"postgres"}, literals...),
+	})
+	if !slices.Contains(tags, "postgres") {
+		t.Fatalf("expected postgres tag, got %v", tags)
+	}
+	for _, lit := range literals {
+		if slices.Contains(tags, lit) {
+			t.Fatalf("serialization literal %q must never be emitted as a tag: %v", lit, tags)
+		}
+	}
+
+	// Even when serialization literals are the only words present, return empty slice.
+	onlyLiterals := ComputePageTags("null undefined nil", "NaN true false none void null", literals)
+	if len(onlyLiterals) != 0 {
+		t.Fatalf("expected no tags for literal-only input, got %v", onlyLiterals)
+	}
+}

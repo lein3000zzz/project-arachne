@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 	"web-crawler/internal/domain/data"
+	"web-crawler/internal/pageparser"
 	"web-crawler/internal/parser"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -118,9 +119,9 @@ func (c *Client) Read(ctx context.Context, body []byte, contentType string) (Doc
 		return Document{}, ErrNoText
 	}
 
-	title := oneLine(field(entries[0], "dc:title"))
-	if title == "" {
-		title = firstLine(text)
+	title := pageparser.CleanTitle(oneLine(field(entries[0], "dc:title")), text, "")
+	if utf8.RuneCountInString(title) > maxTitleRunes {
+		title = string([]rune(title)[:maxTitleRunes])
 	}
 
 	var published time.Time
@@ -200,17 +201,6 @@ func cut(text string, limit int) string {
 }
 
 const maxTitleRunes = 200
-
-func firstLine(text string) string {
-	line, _, _ := strings.Cut(text, "\n")
-	line = strings.TrimSpace(strings.TrimLeft(line, "# "))
-
-	if utf8.RuneCountInString(line) > maxTitleRunes {
-		line = string([]rune(line)[:maxTitleRunes])
-	}
-
-	return line
-}
 
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")

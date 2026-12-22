@@ -18,6 +18,7 @@ var (
 	strictRomanRe = regexp.MustCompile(`^m{0,3}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})$`)
 	pageNumberRe  = regexp.MustCompile(`^(page\s*\d+(\s*(of|/)\s*\d+)?|\d+\s*/\s*\d+|-\s*\d+\s*-|p\.\s*\d+)$`)
 	urlLineRe     = regexp.MustCompile(`^(https?://|ftp://|www\.|mailto:)`)
+	untitledRe    = regexp.MustCompile(`^untitled([\s._-]*(\d+|doc(ument)?|page|presentation|spreadsheet|file))?$`)
 )
 
 var genericTitles = map[string]bool{
@@ -45,13 +46,19 @@ var genericTitles = map[string]bool{
 	"slide 1":                 true,
 	"powerpoint presentation": true,
 	"pdf":                     true,
+	"no title":                true,
 }
 
 var genericTitlePrefixes = []string{
 	"microsoft word -",
 	"microsoft word:",
 	"microsoft powerpoint -",
+	"microsoft excel -",
 	"index of /",
+}
+
+var docTitleExtensions = []string{
+	".pdf", ".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls", ".rtf", ".txt",
 }
 
 var interstitialTitlePrefixes = []string{
@@ -137,7 +144,7 @@ func CleanTitle(rawTitle, bodyText, rawURL string) string {
 		return host
 	}
 
-	return cleaned
+	return ""
 }
 
 func collapseTitleSpace(s string) string {
@@ -154,7 +161,8 @@ func isGarbageTitle(s string) bool {
 	}
 
 	lower := strings.ToLower(s)
-	trimmedPunct := strings.TrimFunc(lower, func(r rune) bool {
+	baseLower := stripDocTitleExtension(lower)
+	trimmedPunct := strings.TrimFunc(baseLower, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
 	if trimmedPunct == "" {
@@ -177,7 +185,11 @@ func isGarbageTitle(s string) bool {
 		return true
 	}
 
-	if genericTitles[lower] || genericTitles[trimmedPunct] {
+	if untitledRe.MatchString(trimmedPunct) {
+		return true
+	}
+
+	if genericTitles[lower] || genericTitles[baseLower] || genericTitles[trimmedPunct] {
 		return true
 	}
 
@@ -297,6 +309,15 @@ func titleFromURLPath(rawURL string) string {
 	}
 
 	return ""
+}
+
+func stripDocTitleExtension(lower string) string {
+	for _, ext := range docTitleExtensions {
+		if strings.HasSuffix(lower, ext) {
+			return strings.TrimSpace(lower[:len(lower)-len(ext)])
+		}
+	}
+	return lower
 }
 
 func stripKnownExtension(seg string) string {

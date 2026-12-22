@@ -799,11 +799,18 @@
 
     const st = graph.stats || {};
     const t = st.total_topics || 0;
+    const ip = st.indexed_pages || 0;
+    const fw = st.frontier_works || 0;
     const s = st.total_sources || 0;
     const c = st.total_claims || 0;
+    const sourceLabel = (ip > 0 || fw > 0)
+      ? (fw > 0
+        ? `${ip} indexed · ${fw} frontier`
+        : `${ip} ${ip === 1 ? "indexed page" : "indexed pages"}`)
+      : `${s} ${s === 1 ? "source" : "sources"}`;
     const parts = [
       `${t} ${t === 1 ? "topic" : "topics"}`,
-      `${s} ${s === 1 ? "source" : "sources"}`,
+      sourceLabel,
       `${c} ${c === 1 ? "claim" : "claims"}`,
     ];
     const nodes = [parts.join(" · ")];
@@ -1289,9 +1296,12 @@
     };
 
     // 1. Stats Strip + Quick Actions
+    const indexedPages = (st.indexed_pages != null ? st.indexed_pages : st.sources) || 0;
+    const frontierWorks = st.frontier_works || 0;
     const statItems = [
       { label: "Topics", val: st.topics || 0 },
-      { label: "Sources", val: st.sources || 0 },
+      { label: "Indexed Pages", val: indexedPages },
+      ...(frontierWorks > 0 ? [{ label: "Frontier Works", val: frontierWorks }] : []),
       { label: "Claims", val: st.claims || 0 },
       { label: "Concepts", val: st.concepts || 0 },
       { label: "User Notes", val: st.user_notes || 0 },

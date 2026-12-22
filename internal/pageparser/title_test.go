@@ -141,3 +141,28 @@ func TestParserBasicExtractTitle(t *testing.T) {
 		t.Errorf("ExtractTitle(good <title>) = %q, want %q", got, "Zero-Copy Parsing")
 	}
 }
+
+func TestCleanTitleReturnsEmptyForJunkWithoutFallbacks(t *testing.T) {
+	junk := []string{
+		"",
+		"146",
+		"1057",
+		"146.pdf",
+		"1057.pdf",
+		"Untitled",
+		"Untitled document",
+		"Untitled-1",
+		"Untitled 2.docx",
+		"Microsoft Word - chapter1.docx",
+		"Microsoft Excel - metrics.xlsx",
+		"document",
+		"document.pdf",
+		"No Title",
+	}
+
+	for _, raw := range junk {
+		if got := CleanTitle(raw, "", ""); got != "" {
+			t.Errorf("CleanTitle(%q, \"\", \"\") = %q, want empty string", raw, got)
+		}
+	}
+}
