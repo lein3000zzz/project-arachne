@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 	"web-crawler/internal/auth"
 	"web-crawler/internal/harness"
@@ -36,6 +37,9 @@ const (
 	defaultBriefingsLimit = 50
 	maxBriefingsLimit     = 200
 	maxInstructionRunes   = 1000
+
+	// Who CompileDeterministic signs entries as.
+	updatedByCompiler = "deterministic"
 )
 
 // MissionStep records one stage of an asynchronous topic agent mission.
@@ -102,6 +106,10 @@ type Store interface {
 	ListTopicSnapshots(ctx context.Context, ownerID string) ([]TopicSnapshot, error)
 	GetEntry(ctx context.Context, ownerID, labID string) (TopicEntry, error)
 	UpsertEntry(ctx context.Context, ownerID string, entry TopicEntry) (TopicEntry, error)
+	// RefreshEntry replaces a deterministic entry only while it is still the one
+	// at version; otherwise it changes nothing and returns what is there now. The
+	// version moves only if the content does.
+	RefreshEntry(ctx context.Context, ownerID string, entry TopicEntry, version int) (TopicEntry, error)
 	SetIntent(ctx context.Context, ownerID, labID string, intent Intent) (Intent, error)
 	CreateMission(ctx context.Context, mission Mission) (Mission, error)
 	UpdateMission(ctx context.Context, mission Mission) error
@@ -217,11 +225,34 @@ func (s *Service) GetEntry(ctx context.Context, ownerID, labID string) (TopicEnt
 		snap.Entry = &cp
 	}
 
-	if shouldAutoRefreshEntry(entry, snap) {
-		return s.compileAndSaveEntry(ctx, ownerID, snap, snap.Intent, false)
+	// Written while the evidence was being read: it rests on evidence at least
+	// as new as this snapshot's, or is an agent's own.
+	if snap.Entry.Version != entry.Version {
+		return *snap.Entry, nil
+	}
+	if !isDeterministic(entry) {
+		return entry, nil
+	}
+
+	fresh := CompileDeterministic(snap)
+	if shouldAutoRefreshEntry(entry, snap) || contentDiffers(entry, fresh) {
+		return s.store.RefreshEntry(ctx, ownerID, fresh, entry.Version)
 	}
 
 	return entry, nil
+}
+
+func isDeterministic(entry TopicEntry) bool {
+	by := strings.TrimSpace(entry.UpdatedBy)
+	return by == "" || by == updatedByCompiler
+}
+
+// contentDiffers catches what leaves no newer timestamp behind: a page taken
+// out of the topic, a link or a fact deleted, a work judged.
+func contentDiffers(entry, fresh TopicEntry) bool {
+	return entry.Title != fresh.Title || entry.Summary != fresh.Summary || entry.BodyMarkdown != fresh.BodyMarkdown ||
+		!slices.Equal(entry.Frontier, fresh.Frontier) || !slices.Equal(entry.Conflicts, fresh.Conflicts) ||
+		!slices.Equal(entry.Wikilinks, fresh.Wikilinks)
 }
 
 // RefreshEntry compiles (deterministically or with optional LLM polish) and persists
@@ -605,6 +636,13 @@ func classifyAction(action, instruction string, intent Intent) (string, error) {
 			return ActionCounterEvidence, nil
 		case containsAny(lower, "briefing", "scan", "alert", "monitor"):
 			return ActionScanBriefings, nil
+		}
+		if opening := strings.TrimLeftFunc(lower, func(r rune) bool { return !unicode.IsLetter(r) }); opening != "" && opening[0] >= utf8.RuneSelf {
+			if a := russianAction(opening); a != "" {
+				return a, nil
+			}
+		}
+		switch {
 		case containsAny(lower, "research", "discover", "find ", "paper", "article", "frontier", "survey", "search"):
 			return ActionResearch, nil
 		case containsAny(lower, "curate", "encyclopedia", "entry", "compile", "synthesize", "summary", "refresh"):
@@ -649,4 +687,69 @@ func containsAny(haystack string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+// russianAction reads the task out of an instruction that opens in Russian, or
+// returns "". What argues against something is told by its words alone;
+// otherwise the task named first is the task: "сводка по найденным
+// исследованиям" sums up, "исследовать тему и дать summary" searches.
+func russianAction(lower string) string {
+	if wordStarting(lower, "контраргумент", "контрдовод", "контрпример", "контр-", "аргументы против", "аргументов против", "доводы против",
+		"возражен", "опроверг", "опроверж", "оспор", "оспар", "противореч", "разноглас", "под сомнение", "критик", "критически оцен",
+		"критический разбор", "конфликт", "стресс-тест") >= 0 {
+		return ActionCounterEvidence
+	}
+	if wordStarting(lower, "брифинг", "мониторинг", "оповещ", "уведом", "отслеж", "отслед") >= 0 {
+		return ActionScanBriefings
+	}
+
+	verbs := []string{"исследуй", "исследуем", "исследовать", "изучи", "найди", "найти", "найдем", "найдём", "поищи", "поиск", "искать", "ищи"}
+	sums := []string{"синтез", "сводк", "сводн", "обобщ", "резюм", "суммир", "итог", "подытож", "излож", "конспект", "воедино", "энциклопед", "скомпилир", "обнови"}
+	checks := []string{"проверк", "проверь", "проверить", "проверим", "проверя", "перепровер"}
+
+	// "Новые источники", "проверь, нет ли свежих работ": new ones are searched
+	// for, and those at hand written from.
+	fresh := wordStarting(lower, "новы", "новую", "новая", "новое", "нового", "новей", "свеж", "добав", "дополн") >= 0
+	if fresh && wordStarting(lower, sums...) < 0 && wordStarting(lower, "источник", "публикаци", "литератур", "исследовани", "работ", "стать") >= 0 {
+		return ActionResearch
+	}
+
+	action, first := "", len(lower)
+	for _, task := range []struct {
+		action string
+		stems  []string
+	}{
+		{ActionResearch, append(verbs, "research", "find", "search", "discover")},
+		{ActionCurate, append(sums, "summar", "synthes", "curate")},
+		{ActionCounterEvidence, checks},
+	} {
+		if at := wordStarting(lower, task.stems...); at >= 0 && at < first {
+			action, first = task.action, at
+		}
+	}
+	return action
+}
+
+// wordStarting is where the first word of haystack beginning with one of the
+// stems is, or -1. Russian inflects its endings, and a stem inside a word is
+// another word: "синтез" is not in "фотосинтез".
+func wordStarting(haystack string, stems ...string) int {
+	first := -1
+	for _, stem := range stems {
+		for from := 0; ; {
+			i := strings.Index(haystack[from:], stem)
+			if i < 0 {
+				break
+			}
+			i += from
+			if r, _ := utf8.DecodeLastRuneInString(haystack[:i]); i == 0 || !unicode.IsLetter(r) {
+				if first < 0 || i < first {
+					first = i
+				}
+				break
+			}
+			from = i + len(stem)
+		}
+	}
+	return first
 }
