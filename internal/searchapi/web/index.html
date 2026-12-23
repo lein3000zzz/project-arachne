@@ -300,6 +300,8 @@
   let searchOnly = false;
   let matchMode = "any";
   const tagState = new Map(); // normalizedTag -> "include" | "exclude"
+  const topicScope = new Set(); // topic IDs answers are drawn from, beside the tags
+  let investigation = null; // { questionID, threadID, resolved } when opened from an Atlas question
   let selectedIntent = "default";
   let scopeReqSeq = 0;
   let usagePaused = false;
@@ -595,20 +597,35 @@
       if (st === "exclude") exclude_tags.push(tag);
       else if (st === "include") include_tags.push(tag);
     }
-    return { include_tags, exclude_tags, match: matchMode };
+    return { include: [...topicScope], include_tags, exclude_tags, match: matchMode };
+  }
+
+  function topicName(id) {
+    const t = topics.find((x) => x.id === id);
+    const missing = (activeThread && activeThread.missing_topic_ids) || [];
+    return (t && t.name) || (missing.includes(id) ? "Deleted topic" : "Topic " + id.slice(0, 8));
+  }
+
+  function scopeActive(scope) {
+    return scope.include.length + scope.include_tags.length + scope.exclude_tags.length > 0;
+  }
+
+  function threadScope(thread) {
+    return {
+      include: thread.include_topic_ids || [],
+      include_tags: thread.include_tags || [],
+      exclude_tags: thread.exclude_tags || [],
+      match: thread.match_mode || "any",
+    };
   }
 
   function hydrateTagStateFromThread(thread) {
     tagState.clear();
+    topicScope.clear();
     if (thread) {
-      for (const tg of (thread.include_tags || [])) {
-        const clean = normalizeTag(tg);
-        if (clean) tagState.set(clean, "include");
-      }
-      for (const tg of (thread.exclude_tags || [])) {
-        const clean = normalizeTag(tg);
-        if (clean) tagState.set(clean, "exclude");
-      }
+      for (const id of (thread.include_topic_ids || [])) topicScope.add(id);
+      for (const tg of (thread.include_tags || [])) tagState.set(tg, "include");
+      for (const tg of (thread.exclude_tags || [])) tagState.set(tg, "exclude");
       matchMode = thread.match_mode === "all" ? "all" : "any";
     } else {
       matchMode = "any";
@@ -630,6 +647,7 @@
 
   function formatTagScopeLabel(scope) {
     const parts = [
+      ...(scope.include || []).map(topicName),
       ...(scope.include_tags || []).map((t) => "#" + t),
       ...(scope.exclude_tags || []).map((t) => "-#" + t),
     ];
@@ -638,18 +656,14 @@
 
   function updateThreadScopePill() {
     if (!activeThread) return;
-    const scope = {
-      include_tags: activeThread.include_tags || [],
-      exclude_tags: activeThread.exclude_tags || [],
-      match: activeThread.match_mode || "any",
-    };
+    const scope = threadScope(activeThread);
     const label = formatTagScopeLabel(scope);
     const pill = $("threadScopePill");
     if (!label) {
       pill.textContent = "All knowledge";
       pill.className = "v2-pill";
     } else {
-      const modeSuffix = scope.include_tags.length >= 2 ? ` (${scope.match})` : "";
+      const modeSuffix = scope.include.length + scope.include_tags.length >= 2 ? ` (${scope.match})` : "";
       pill.textContent = label + modeSuffix;
       pill.className = scope.exclude_tags.length > 0 ? "v2-pill red" : "v2-pill";
     }
@@ -658,6 +672,7 @@
   async function syncActiveThreadScope() {
     if (!activeThread) return;
     const scope = currentTagScope();
+    activeThread.include_topic_ids = scope.include;
     activeThread.include_tags = scope.include_tags;
     activeThread.exclude_tags = scope.exclude_tags;
     activeThread.match_mode = scope.match;
@@ -667,6 +682,7 @@
         include_tags: scope.include_tags,
         exclude_tags: scope.exclude_tags,
         match_mode: scope.match,
+        include_topic_ids: scope.include,
       });
       if (activeThread && activeThread.id === updated.id) {
         activeThread = updated;
@@ -684,18 +700,26 @@
     }
 
     const scope = currentTagScope();
-    const hasActive = scope.include_tags.length > 0 || scope.exclude_tags.length > 0;
-    $("scopeMatchWrap").hidden = scope.include_tags.length < 2;
+    const hasActive = scopeActive(scope);
+    $("scopeMatchWrap").hidden = scope.include.length + scope.include_tags.length < 2;
     $("scopeClearBtn").hidden = !hasActive;
     $("tagEmptyHint").hidden = ordered.length > 0;
     $("tagFilterInput").placeholder = ordered.length > 0 ? "Type #tag or -#tag…" : "Filter by #tag…";
 
-    if (!ordered.length) {
-      $("tagPills").replaceChildren();
-      return;
-    }
+    const topicPills = scope.include.map((id) => el("button", {
+      type: "button",
+      class: "v2-tag-pill is-include",
+      "aria-pressed": "true",
+      title: "Answers are drawn from this topic · click to remove",
+      onclick: () => {
+        topicScope.delete(id);
+        renderTagPills();
+        refreshScopePreview();
+        syncActiveThreadScope();
+      },
+    }, `${topicName(id)} ×`));
 
-    $("tagPills").replaceChildren(...ordered.map((tag) => {
+    $("tagPills").replaceChildren(...topicPills, ...ordered.map((tag) => {
       const st = tagState.get(tag) || "neutral";
       const cls = st === "include" ? "v2-tag-pill is-include" : st === "exclude" ? "v2-tag-pill is-exclude" : "v2-tag-pill";
       const prefix = st === "include" ? "+" : st === "exclude" ? "−" : "";
@@ -761,6 +785,7 @@
 
   async function clearScopeFilters() {
     tagState.clear();
+    topicScope.clear();
     matchMode = "any";
     $("matchAny").setAttribute("aria-pressed", "true");
     $("matchAll").setAttribute("aria-pressed", "false");
@@ -776,7 +801,7 @@
   async function refreshScopePreview() {
     const seq = ++scopeReqSeq;
     const scope = currentTagScope();
-    const hasActive = scope.include_tags.length > 0 || scope.exclude_tags.length > 0;
+    const hasActive = scopeActive(scope);
     const label = formatTagScopeLabel(scope);
     try {
       const res = await send("POST", "/api/brain/scope/preview", scope);
@@ -800,7 +825,10 @@
 
   // ---- URL Deep-Linking (?thread=<id>) ----
   function updateThreadURL(threadID, replace) {
-    const nextURL = threadID ? `/?thread=${encodeURIComponent(threadID)}` : "/";
+    let nextURL = threadID ? `/?thread=${encodeURIComponent(threadID)}` : "/";
+    if (threadID && investigation && !investigation.resolved && investigation.threadID === threadID) {
+      nextURL += "&question_id=" + encodeURIComponent(investigation.questionID);
+    }
     if (location.pathname + location.search === nextURL) return;
     try {
       if (replace) history.replaceState({ threadID: threadID || "" }, "", nextURL);
@@ -809,13 +837,60 @@
   }
 
   window.addEventListener("popstate", () => {
-    const id = new URLSearchParams(location.search).get("thread") || "";
+    const qp = new URLSearchParams(location.search);
+    const id = qp.get("thread") || "";
     if (id && isID(id)) {
+      investigation = readInvestigation(qp, id);
       openThread(id, { skipPush: true });
     } else {
       resetToLanding({ skipPush: true });
+      hydrateLanding(qp);
     }
   });
+
+  // An Atlas link opens the page with its question, scope and question_id.
+  function hydrateLanding(qp) {
+    investigation = readInvestigation(qp, "");
+    applyScopeParams(qp);
+    refreshScopePreview();
+    const q = (qp.get("q") || "").trim();
+    if (q) {
+      $("brainQuery").value = q;
+      $("brainQuery").focus();
+    }
+  }
+
+  // question_id names the ledger question an answer here may be linked to.
+  function readInvestigation(qp, threadID) {
+    const questionID = (qp.get("question_id") || "").trim();
+    return questionID ? { questionID, threadID, resolved: null } : null;
+  }
+
+  // scope lists topic IDs and tags: "<topic>,<topic>,#tag,-#tag". lab_id and
+  // lab_ids name topics too.
+  function applyScopeParams(qp) {
+    const tokens = [qp.get("scope"), qp.get("lab_id"), qp.get("lab_ids")]
+      .flatMap((v) => String(v || "").split(","))
+      .map((v) => v.trim())
+      .filter(Boolean);
+    for (const token of tokens) {
+      if (isID(token)) {
+        const id = token.toLowerCase();
+        // A topic deleted since would fail the whole thread.
+        if (!topics.length || topics.some((t) => t.id === id)) topicScope.add(id);
+        continue;
+      }
+      // Tags as the server keeps them, in any alphabet.
+      const tag = token.replace(/^-?#?/, "").toLowerCase();
+      if (tag) tagState.set(tag, token.startsWith("-") ? "exclude" : "include");
+    }
+    if (qp.get("match") === "all") {
+      matchMode = "all";
+      $("matchAny").setAttribute("aria-pressed", "false");
+      $("matchAll").setAttribute("aria-pressed", "true");
+    }
+    renderTagPills();
+  }
 
   // ---- Threads Rail ----
   async function loadThreads() {
@@ -885,6 +960,8 @@
     if (isMobileViewport()) mobileThreadsOpen = false;
     try {
       const thread = await api(`/api/threads/${id}`);
+      const missing = thread.missing_topic_ids || [];
+      if ((thread.include_topic_ids || []).some((t) => !missing.includes(t) && !topics.some((x) => x.id === t))) await loadTopics();
       activeThread = thread;
       evidenceUserClosed = false;
       const ev = thread.evidence || {};
@@ -909,6 +986,7 @@
     threadErrorMsg = "";
     evidenceOpen = false;
     evidenceUserClosed = false;
+    investigation = null;
     expandedCompareTurns.clear();
     if (isMobileViewport()) mobileThreadsOpen = false;
     if (!opts.skipPush) updateThreadURL("", Boolean(opts.replace));
@@ -1245,11 +1323,7 @@
       },
     }, "✦ Start a Topic Agent");
 
-    const hasScopeFilters = Boolean(
-      activeThread &&
-      ((activeThread.include_tags && activeThread.include_tags.length > 0) ||
-        (activeThread.exclude_tags && activeThread.exclude_tags.length > 0))
-    );
+    const hasScopeFilters = Boolean(activeThread && scopeActive(threadScope(activeThread)));
 
     const clearScopeBtn = hasScopeFilters
       ? el("button", {
@@ -1263,7 +1337,7 @@
           statusEl.className = "v2-inline-status";
           statusEl.textContent = "Scope cleared — press Ask to search across all knowledge.";
         },
-      }, "Clear #tags")
+      }, "Clear scope")
       : null;
 
     const checkedSources = Array.isArray(turn.sources) ? turn.sources : [];
@@ -1573,7 +1647,64 @@
       showSavedLink(existingConcept);
     }
 
-    return el("div", { class: "v2-turn-actions" }, challengeBtn, compareBtn, secondOpinionBtn, crystallizeBtn, branchBtn, crystallizeSlot, actionStatus);
+    const resolveNode = renderResolveAction(turn, actionStatus);
+
+    return el("div", { class: "v2-turn-actions" }, resolveNode, challengeBtn, compareBtn, secondOpinionBtn, crystallizeBtn, branchBtn, crystallizeSlot, actionStatus);
+  }
+
+  // The server accepts no other: a claim or a hop borne out, or, from an outside
+  // agent, every citation.
+  function hasSupport(turn) {
+    const claims = (turn.verification && turn.verification.claims) || [];
+    const stamp = turn.epistemic_stamp || {};
+    if (!(stamp.cited_sources > 0)) return false;
+    if (turn.write_back) return stamp.grounded_rate >= 1;
+    return claims.some((c) => c.verdict === "supported") || (turn.hops || []).some((h) => h.supported_count > 0);
+  }
+
+  // Offered on grounded answers alone, and nothing is linked until it is pressed.
+  function renderResolveAction(turn, actionStatus) {
+    const inv = investigation;
+    const grounded = (turn.kind === "answer" || turn.kind === "web_fetch") && turn.answer_text &&
+      !turn.weak && !turn.abstained && (turn.sources || []).length > 0 && hasSupport(turn);
+    if (!inv || !activeThread || inv.threadID !== activeThread.id || !grounded) return null;
+
+    if (inv.resolved) {
+      if (inv.resolved.turnID !== turn.id) return null;
+      return el("span", { class: "v2-inline-status" },
+        "✓ Question resolved · ",
+        el("a", { class: "v2-link-btn", href: inv.resolved.href }, "View in Atlas →"));
+    }
+
+    const btn = el("button", {
+      type: "button",
+      class: "v2-btn primary xs",
+      title: "Link this answer to the Atlas question you came from, and mark the question resolved",
+      onclick: async () => {
+        btn.disabled = true;
+        actionStatus.className = "v2-inline-status";
+        actionStatus.textContent = "Linking the answer…";
+        try {
+          const q = await send("POST", `/api/knowledge/questions/${encodeURIComponent(inv.questionID)}/resolve`, {
+            thread_id: activeThread.id,
+            turn_id: turn.id,
+          });
+          const accepted = ((q && q.answers) || []).filter((a) => a.accepted);
+          const last = accepted[accepted.length - 1];
+          inv.resolved = {
+            turnID: turn.id,
+            href: last ? "/atlas?concept=" + encodeURIComponent(last.concept_id) : "/atlas",
+          };
+          updateThreadURL(activeThread.id, true);
+          renderActiveThread();
+        } catch (err) {
+          btn.disabled = false;
+          actionStatus.className = "v2-inline-status error";
+          actionStatus.textContent = err.message || "Could not link the answer.";
+        }
+      },
+    }, "✓ Accept as answer");
+    return btn;
   }
 
   function renderTurn(turn) {
@@ -2104,8 +2235,10 @@
           include_tags: scope.include_tags,
           exclude_tags: scope.exclude_tags,
           match_mode: scope.match,
+          include_topic_ids: scope.include,
         });
         activeThread = created;
+        if (investigation) investigation.threadID = created.id;
         evidenceUserClosed = false;
         updateThreadURL(created.id, false);
         loadThreads();
@@ -2762,14 +2895,10 @@
     const qp = new URLSearchParams(location.search);
     const initialThreadID = qp.get("thread") || "";
     if (initialThreadID && isID(initialThreadID)) {
+      investigation = readInvestigation(qp, initialThreadID);
       openThread(initialThreadID, { skipPush: true });
     } else {
-      refreshScopePreview();
-      const initialQ = (qp.get("q") || "").trim();
-      if (initialQ) {
-        $("brainQuery").value = initialQ;
-        $("brainQuery").focus();
-      }
+      hydrateLanding(qp);
     }
   });
 })();

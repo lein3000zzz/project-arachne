@@ -82,7 +82,7 @@ func BuildConnectKit(client, origin string) (ConnectKit, error) {
 		return ConnectKit{
 			Client:          "acp",
 			Title:           "ACP Agent (MCP + Local Worker)",
-			Summary:         "Connect an Agent Client Protocol (ACP) runtime to the scoped 8-tool MCP harness and optionally bridge it into Web Chat as a live worker driver.",
+			Summary:         "Connect an Agent Client Protocol (ACP) runtime to the scoped 9-tool MCP harness and optionally bridge it into Web Chat as a live worker driver.",
 			MCPEndpoint:     mcpEndpoint,
 			FullMCPEndpoint: fullMCPEndpoint,
 			MCPConfigJSON:   mcpConfig,
@@ -154,7 +154,7 @@ func BuildConnectKit(client, origin string) (ConnectKit, error) {
 		return ConnectKit{
 			Client:          "generic",
 			Title:           "Generic MCP Client",
-			Summary:         "Connect any MCP-capable client to the compact 8-tool research harness profile over Streamable HTTP.",
+			Summary:         "Connect any MCP-capable client to the compact 9-tool research harness profile over Streamable HTTP.",
 			MCPEndpoint:     mcpEndpoint,
 			FullMCPEndpoint: fullMCPEndpoint,
 			MCPConfigJSON:   mcpConfig,
@@ -186,28 +186,29 @@ func RenderSkillMarkdown(origin string) string {
 	var sb strings.Builder
 	sb.WriteString("---\n")
 	sb.WriteString("name: arachne-research-harness\n")
-	sb.WriteString("description: Grounded research workflow contract for the Arachne 8-tool MCP harness.\n")
+	sb.WriteString("description: Grounded research workflow contract for the Arachne 9-tool MCP harness.\n")
 	sb.WriteString("---\n\n")
 	sb.WriteString("# Arachne Research Harness Contract\n\n")
 	sb.WriteString("Connect via Streamable HTTP MCP at `" + mcpURL + "` with `Authorization: Bearer <ARACHNE_API_TOKEN>`.\n\n")
 	sb.WriteString("## Operating Rules\n\n")
 	sb.WriteString("1. **Always call `harness_brief` first.** Read existing coverage, verified claims, open conflicts, and active topic scope before running any search or drafting a synthesis.\n")
 	sb.WriteString("2. **Respect `#tag` algebra everywhere.** Propagate included tags (`#tag`), excluded tags (`-#tag`), and `match_mode` (`any` or `all`) across every search, read, and write-back call. Never silently widen scope.\n")
-	sb.WriteString("3. **Verify locally before expanding.** Use `harness_search`, `harness_read`, and `harness_provenance` to inspect indexed passages and source lineage before concluding there is an evidence gap.\n")
+	sb.WriteString("3. **Leads are not evidence.** The `leads` block of a brief (concepts, hidden bridges, open questions) may shape your queries and scope. Never cite it or state anything on its word: follow a concept's `fact_ids` and `source_urls` to the evidence, and treat `user_note` concepts as unverified personal notes.\n")
 	sb.WriteString("4. **Ask the user before calling `harness_discover`.** External web and scholarly discovery triggers crawling and indexing. State the exact gap, proposed query, and target tags, and wait for user approval.\n")
-	sb.WriteString("5. **Surface conflicts explicitly.** When evidence disagrees, invoke `harness_challenge` to test brittle claims and report supporting vs. contradicting sources side by side rather than averaging them away.\n")
-	sb.WriteString("6. **Write back verified findings.** Persist atomic, source-grounded claims with `harness_submit_claims` and structured, cited syntheses with `harness_submit_synthesis` so future turns and agents build on verified state.\n")
+	sb.WriteString("5. **Surface conflicts explicitly.** When evidence disagrees, inspect it with `harness_conflicts` and report supporting vs. contradicting sources side by side rather than averaging them away.\n")
+	sb.WriteString("6. **Write back verified findings.** Persist atomic, source-grounded claims with `harness_submit_claims`, concepts and typed relations resting on those facts with `harness_submit_concepts`, and structured, cited syntheses with `harness_submit_synthesis` so future turns and agents build on verified state.\n")
 	sb.WriteString("7. **Abstain when evidence is insufficient.** Distinguish verified claims from hypotheses, cite concrete source URLs/IDs, and state clearly what could not be verified.\n\n")
-	sb.WriteString("## The 8 Harness Tools\n\n")
+	sb.WriteString("## The 9 Harness Tools\n\n")
 	sb.WriteString("| Tool | Purpose | Gate |\n")
 	sb.WriteString("| --- | --- | --- |\n")
-	sb.WriteString("| `harness_brief` | Load scoped research state: coverage, verified claims, conflicts, and key sources | Call first |\n")
-	sb.WriteString("| `harness_search` | Hybrid retrieval over indexed passages within `#tag` scope | Local read |\n")
-	sb.WriteString("| `harness_read` | Read full indexed excerpts and metadata for cited sources | Local read |\n")
-	sb.WriteString("| `harness_provenance` | Trace claim-to-source lineage, freshness, and contradiction links | Local read |\n")
+	sb.WriteString("| `harness_brief` | Load scoped research state: ranked passages, verified claims, conflicts, and non-citable leads | Call first |\n")
 	sb.WriteString("| `harness_discover` | Run external web/scholar search and ingest new sources | **Ask user first** |\n")
-	sb.WriteString("| `harness_challenge` | Search for counter-evidence and stress-test a target claim | Explicit check |\n")
+	sb.WriteString("| `harness_conflicts` | Inspect contradictions, corpus health, and fragile sources of a topic | Local read |\n")
+	sb.WriteString("| `harness_threads` | List, read, create, and ask in research threads | Local read |\n")
+	sb.WriteString("| `harness_atlas` | Navigate topics, tags, concepts, hidden bridges, and the open-question ledger | Local read |\n")
+	sb.WriteString("| `harness_export` | Export PRISMA, Obsidian summary, BibTeX, or CSL-JSON | Local read |\n")
 	sb.WriteString("| `harness_submit_claims` | Write back verified, source-cited claims into the fact ledger | Write-back |\n")
+	sb.WriteString("| `harness_submit_concepts` | Write back concepts resting on ledger facts, and typed relations between them | Write-back |\n")
 	sb.WriteString("| `harness_submit_synthesis` | Write back a grounded research synthesis with citations and open conflicts | Write-back |\n\n")
 	sb.WriteString("## Tag Scope Syntax\n\n")
 	sb.WriteString("- Include tags: `#systems`, `#rag` (matches pages/topics tagged with these terms).\n")

@@ -298,7 +298,7 @@ func (t *mcpTools) register(s *mcp.Server) {
 		Description: "Read, write, bootstrap, and crystallize knowledge concepts and personal user notes (action: list, get, create, update, delete, bootstrap, or crystallize). Verified concepts require grounded sources or facts; personal user_note entries remain strictly separated."},
 		t.knowledgeConcepts)
 	addTextTool(s, &mcp.Tool{Name: "knowledge_graph", Annotations: changes("Inspect and link the knowledge graph", false),
-		Description: "Inspect the conceptual knowledge graph and manage typed concept edges (action: overview, ideas, hidden, path, link, or unlink), including Swanson-ABC hidden bridges and shortest-path discovery."},
+		Description: "Inspect the conceptual knowledge graph and manage typed concept edges (action: overview, ideas, hidden, questions, path, link, or unlink), including Swanson-ABC hidden bridges, the ledger of open questions, and shortest-path discovery."},
 		t.knowledgeGraph)
 	addTextTool(s, &mcp.Tool{Name: "theme_hierarchy", Annotations: changes("Inspect and organize theme hierarchy", false),
 		Description: "Inspect and organize the theme DAG hierarchy (action: hierarchy, overlaps, nest, unnest, or merge) with cycle protection, deterministic overlap detection, and lossless theme merging."},

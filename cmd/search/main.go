@@ -369,7 +369,8 @@ func main() {
 
 	services.Hypotheses = hypotheses.NewService(hypotheses.NewPostgresStore(db), labService, services.Facts, chat)
 
-	services.Questions = questions.NewStore(db)
+	questionStore := questions.NewStore(db)
+	services.Questions = questionStore
 	services.History = history.NewService(history.NewPostgresStore(db))
 	if driverRouter != nil {
 		services.Turns = serverTurns{gate: gate, router: driverRouter}
@@ -383,12 +384,14 @@ func main() {
 	brainService := brain.NewService(brain.NewPostgresStore(db))
 	services.Brain = brainService
 	knowledgeStore := knowledge.NewPostgresStore(db)
-	services.Knowledge = knowledge.NewService(
+	knowledgeService := knowledge.NewService(
 		knowledgeStore,
 		knowledge.WithFactSource(knowledgeStore),
 		knowledge.WithTurnSource(knowledgeStore),
 		knowledge.WithPageVerifier(knowledgeStore),
+		knowledge.WithGapSource(questionStore),
 	)
+	services.Knowledge = knowledgeService
 	services.Atlas = atlas.NewService(atlas.NewPostgresStore(db))
 	services.Bookmarks = bookmarks.NewService(bookmarks.NewPostgresStore(db))
 	services.ZoteroFetcher = &interop.ZoteroClient{}
@@ -427,6 +430,7 @@ func main() {
 		Topics:    labService,
 		Intents:   topicAgentService,
 		Chat:      chat,
+		Leads:     knowledgeService,
 	})
 
 	harnessStore := harness.NewPostgresWritebackStore(db, func(ctx context.Context, pageURL string) ([]harness.IndexedChunk, error) {
@@ -447,6 +451,7 @@ func main() {
 	briefOpts := []harness.BriefOption{
 		harness.WithBrain(brainService),
 		harness.WithDates(pages.NewDates(db)),
+		harness.WithLeads(knowledgeService),
 	}
 	if cfg.Facts.Enabled {
 		briefOpts = append(briefOpts,
@@ -456,7 +461,7 @@ func main() {
 	}
 	services.Harness = harness.NewService(
 		harness.NewBriefService(retriever, briefOpts...),
-		harness.NewGate(harnessStore, harnessStore, harnessStore, harnessStore),
+		harness.NewGate(harnessStore, harnessStore, harnessStore, harnessStore, harness.WithConcepts(knowledgeService)),
 	)
 
 	handler := searchapi.NewHandler(logger, services, searchapi.Config{

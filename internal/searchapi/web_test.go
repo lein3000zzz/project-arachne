@@ -31,7 +31,7 @@ func TestWebTemplatesCSPAndHarnessUI(t *testing.T) {
 		`/api/harness/connect/`,
 		`/api/harness/skill.md`,
 		`/api/harness/jobs?limit=15`,
-		`44 full MCP tools · 8-tool harness profile at /mcp?profile=harness`,
+		`47 full MCP tools · 9-tool harness profile at /mcp?profile=harness`,
 		`is-online`,
 		`is-offline`,
 		`is-configured`,
@@ -60,6 +60,11 @@ func TestWebTemplatesCSPAndHarnessUI(t *testing.T) {
 		`/api/knowledge/crystallize`,
 		`Crystallize`,
 		`View in Atlas`,
+		`include_topic_ids`,
+		`question_id`,
+		`lab_ids`,
+		`/api/knowledge/questions/`,
+		`Accept as answer`,
 	} {
 		if !strings.Contains(index, want) {
 			t.Errorf("index.html missing expected element %q", want)
@@ -113,6 +118,11 @@ func TestWebTemplatesCSPAndHarnessUI(t *testing.T) {
 		`v2-auth-badge`,
 		`v2-tree-subtoggle`,
 		`v2-note-modal`,
+		`/api/knowledge/questions/ledger`,
+		`Investigate Bridge`,
+		`Mark Resolved / Link Answer`,
+		`Lab Gap`,
+		`Abstained Turn`,
 	} {
 		if !strings.Contains(atlas, want) {
 			t.Errorf("atlas.html missing expected element %q", want)
@@ -148,6 +158,9 @@ func TestWebTemplatesCSPAndHarnessUI(t *testing.T) {
 		".v2-theme-crumbs",
 		".v2-tree-subtoggle",
 		".v2-note-modal",
+		".v2-question-source",
+		".v2-question-resolve",
+		".v2-question-actions",
 	} {
 		if !strings.Contains(css, cls) {
 			t.Errorf("v2.css missing expected class %q", cls)

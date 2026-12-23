@@ -238,6 +238,7 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	}
 	mux.Handle("POST /api/harness/brief", signIn.api(harnessWritebackAPI.buildBrief))
 	mux.Handle("POST /api/harness/claims", signIn.api(harnessWritebackAPI.submitClaims))
+	mux.Handle("POST /api/harness/concepts", signIn.api(harnessWritebackAPI.submitConcepts))
 	mux.Handle("POST /api/harness/synthesis", signIn.api(harnessWritebackAPI.submitSynthesis))
 
 	var brainHierarchy BrainHierarchyService
@@ -275,9 +276,15 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/brain/themes/merge", signIn.api(brainAPI.mergeThemes))
 	mux.Handle("GET /api/brain/topics/{id}/overlaps", signIn.api(brainAPI.topicOverlaps))
 
+	var questionLedger QuestionLedgerService
+	if qs, ok := services.Knowledge.(QuestionLedgerService); ok {
+		questionLedger = qs
+	}
+
 	knowledgeAPI := &knowledgeHandler{
 		logger:         logger,
 		service:        services.Knowledge,
+		questions:      questionLedger,
 		requestTimeout: cfg.RequestTimeout,
 	}
 	mux.Handle("GET /api/knowledge/concepts", signIn.api(knowledgeAPI.listConcepts))
@@ -291,6 +298,9 @@ func NewHandler(logger *zap.SugaredLogger, services Services, cfg Config) http.H
 	mux.Handle("POST /api/knowledge/crystallize", signIn.api(knowledgeAPI.crystallize))
 	mux.Handle("GET /api/knowledge/hidden", signIn.api(knowledgeAPI.hiddenBridges))
 	mux.Handle("GET /api/knowledge/path", signIn.api(knowledgeAPI.shortestPath))
+	mux.Handle("GET /api/knowledge/questions/ledger", signIn.api(knowledgeAPI.questionLedger))
+	mux.Handle("POST /api/knowledge/questions/{id}/resolve", signIn.api(knowledgeAPI.resolveQuestion))
+	mux.Handle("POST /api/knowledge/questions/{id}/reopen", signIn.api(knowledgeAPI.reopenQuestion))
 	mux.Handle("GET /api/atlas/overview", signIn.api(knowledgeAPI.overview))
 	mux.Handle("GET /api/atlas/ideas", signIn.api(knowledgeAPI.ideasGraph))
 

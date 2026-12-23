@@ -19,19 +19,20 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const harnessMCPInstructions = `arachne harness mode exposes 8 composite research tools for external agents with deterministic verification gates.
-1. Start with harness_brief to retrieve ranked indexed snippets, verified quote-backed facts, active contradictions, and deterministic gap signals (weak_match, needs_web_lookup, suggested_tags). harness_brief never auto-fetches from the web.
+const harnessMCPInstructions = `arachne harness mode exposes 9 composite research tools for external agents with deterministic verification gates.
+1. Start with harness_brief to retrieve ranked indexed snippets, verified quote-backed facts, active contradictions, and deterministic gap signals (weak_match, needs_web_lookup, suggested_tags). harness_brief never auto-fetches from the web. Its leads block (concepts, hidden bridges, open questions) is background from the user's knowledge graph: use it to shape queries and scope, NEVER cite it or state anything on its word; follow a concept's fact_ids and source_urls to the evidence instead, and treat user_note concepts as unverified personal notes.
 2. Only when authorized to gather new external evidence, call harness_discover (action: add_sources | research | counter_evidence).
 3. Persist newly extracted claims via harness_submit_claims — every quote is checked verbatim against indexed chunks before entering the fact ledger.
-4. Persist grounded answers or topic encyclopedia entries via harness_submit_synthesis (kind: thread_turn | encyclopedia) — inline [n] citations and cited URLs are verified against accessible indexed pages and target ownership is enforced.
-5. Use harness_conflicts to inspect contradictions, corpus health/entropy, and load-bearing source fragility for a topic.
-6. Use harness_threads (list | read | create | ask), harness_atlas (action/view: topics | tags | backlinks | graph | sources | overview | ideas | hidden | concepts | bootstrap | nest_theme), and harness_export (prisma | obsidian_summary | bibtex | csljson) for structured navigation, knowledge organization, and export.`
+4. Persist concepts and typed relations via harness_submit_concepts — a concept rests on fact_ids from the user's ledger, and an answers relation to an open question is a proposal until the user accepts it.
+5. Persist grounded answers or topic encyclopedia entries via harness_submit_synthesis (kind: thread_turn | encyclopedia) — inline [n] citations and cited URLs are verified against accessible indexed pages and target ownership is enforced.
+6. Use harness_conflicts to inspect contradictions, corpus health/entropy, and load-bearing source fragility for a topic.
+7. Use harness_threads (list | read | create | ask), harness_atlas (action/view: topics | tags | backlinks | graph | sources | overview | ideas | hidden | questions | concepts | bootstrap | nest_theme), and harness_export (prisma | obsidian_summary | bibtex | csljson) for structured navigation, knowledge organization, and export.`
 
 func (t *mcpTools) registerHarnessProfile(s *mcp.Server) {
 	addTool(s, &mcp.Tool{
 		Name:        "harness_brief",
 		Annotations: readOnly("Build a verified evidence brief"),
-		Description: "Build a zero-LLM evidence brief over indexed sources: ranked snippets, verified facts, contradictions, and deterministic gap signals (weak_match, needs_web_lookup, suggested_tags). Supports tag/lab scoping and never auto-fetches from the web.",
+		Description: "Build a zero-LLM evidence brief over indexed sources: ranked snippets, verified facts, contradictions, and deterministic gap signals (weak_match, needs_web_lookup, suggested_tags). A separate leads block lists nearby concepts, hidden bridges, and open questions from the user's knowledge graph: hints for queries and scope, never citable. Supports tag/lab scoping and never auto-fetches from the web.",
 	}, t.harnessBrief)
 
 	addTextTool(s, &mcp.Tool{
@@ -45,6 +46,12 @@ func (t *mcpTools) registerHarnessProfile(s *mcp.Server) {
 		Annotations: changes("Submit claims through the deterministic quote gate", false),
 		Description: "Submit candidate claims with verbatim quotes for deterministic verification against indexed chunks via facts.Locate. Only verbatim matches are persisted to the fact ledger; mismatches and unindexed URLs are rejected with explicit reasons.",
 	}, t.harnessSubmitClaims)
+
+	addTool(s, &mcp.Tool{
+		Name:        "harness_submit_concepts",
+		Annotations: changes("Submit concepts and relations through the trust gate", false),
+		Description: "Submit concepts and typed relations (causes, enables, contrasts_with, refutes, depends_on, supports, answers, ...) for the user's knowledge graph. Every concept but a question needs fact_ids that exist in the user's ledger; the server sets authorship to agent_verified and counts independent texts itself. Each item is accepted or rejected with its own reason; an answers relation stays proposed until the user accepts it.",
+	}, t.harnessSubmitConcepts)
 
 	addTool(s, &mcp.Tool{
 		Name:        "harness_submit_synthesis",
@@ -67,7 +74,7 @@ func (t *mcpTools) registerHarnessProfile(s *mcp.Server) {
 	addTextTool(s, &mcp.Tool{
 		Name:        "harness_atlas",
 		Annotations: changes("Navigate and organize topics, concepts, and knowledge atlas", false),
-		Description: "Unified brain, knowledge graph, and theme hierarchy tool supporting action (or view alias): topics, tags, backlinks, graph, sources, overview, ideas, hidden, concepts (list/get/create/update/delete via concept_action), bootstrap (zero-LLM distillation from facts), or nest_theme.",
+		Description: "Unified brain, knowledge graph, and theme hierarchy tool supporting action (or view alias): topics, tags, backlinks, graph, sources, overview, ideas, hidden, questions (the open-question ledger), concepts (list/get/create/update/delete via concept_action), bootstrap (zero-LLM distillation from facts), or nest_theme.",
 	}, t.harnessAtlas)
 
 	addTextTool(s, &mcp.Tool{
@@ -118,6 +125,11 @@ func (t *mcpTools) harnessBrief(ctx context.Context, user auth.User, _ *mcp.Call
 	var opts []harness.BriefOption
 	if t.brain != nil && t.brain.service != nil {
 		opts = append(opts, harness.WithBrain(t.brain.service))
+	}
+	if t.knowledge != nil {
+		if leads, ok := t.knowledge.service.(harness.LeadSource); ok {
+			opts = append(opts, harness.WithLeads(leads))
+		}
 	}
 
 	fallback := harness.NewBriefService(t.searcher, opts...)
@@ -227,7 +239,32 @@ func (t *mcpTools) harnessSubmitClaims(ctx context.Context, user auth.User, _ *m
 	})
 }
 
-// ---- 4. harness_submit_synthesis ----
+// ---- 4. harness_submit_concepts ----
+
+type harnessSubmitConceptsInput struct {
+	Concepts  []harness.ConceptInput  `json:"concepts,omitempty" jsonschema:"concepts to store, each resting on fact_ids (at most 50)"`
+	Relations []harness.RelationInput `json:"relations,omitempty" jsonschema:"typed relations between concepts of this submission or existing ones (at most 200)"`
+	AgentName string                  `json:"agent_name,omitempty" jsonschema:"external agent identifier stamped on accepted concepts; only a named agent may update its own concepts later"`
+	Model     string                  `json:"model,omitempty" jsonschema:"external model name stamped on accepted concepts"`
+}
+
+func (t *mcpTools) harnessSubmitConcepts(ctx context.Context, user auth.User, _ *mcp.CallToolRequest, in harnessSubmitConceptsInput) (harness.ConceptGateResult, error) {
+	if t.harnessAPI == nil || t.harnessAPI.service == nil {
+		return harness.ConceptGateResult{}, errors.New("harness write-back is not available on this server")
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, t.harnessAPI.reqTimeout())
+	defer cancel()
+
+	return t.harnessAPI.service.SubmitConcepts(runCtx, user.ID, harness.ConceptSubmission{
+		Concepts:  in.Concepts,
+		Relations: in.Relations,
+		AgentName: in.AgentName,
+		Model:     in.Model,
+	})
+}
+
+// ---- 5. harness_submit_synthesis ----
 
 type harnessSubmitSynthesisInput struct {
 	Kind      string   `json:"kind" jsonschema:"write-back destination: thread_turn or encyclopedia"`
@@ -258,7 +295,7 @@ func (t *mcpTools) harnessSubmitSynthesis(ctx context.Context, user auth.User, _
 	})
 }
 
-// ---- 5. harness_conflicts ----
+// ---- 6. harness_conflicts ----
 
 type harnessConflictsInput struct {
 	LabID string `json:"lab_id" jsonschema:"topic/lab UUID to inspect for contradictions, health/entropy, and source fragility"`
@@ -597,7 +634,7 @@ func recomputeEvidenceStats(g *facts.EvidenceGraph) {
 	g.Stats = stats
 }
 
-// ---- 6. harness_threads ----
+// ---- 7. harness_threads ----
 
 type harnessThreadsInput struct {
 	Action      string   `json:"action" jsonschema:"thread action: list, read, create, or ask"`
@@ -632,7 +669,7 @@ func (t *mcpTools) harnessThreads(ctx context.Context, user auth.User, call *mcp
 			}
 			fmt.Fprintf(&b, "- **%s** (`%s`) — %s, %s, scope: %s\n",
 				title, th.ID, count(th.TurnCount, "turn"), count(th.SourceCount, "source"),
-				formatThreadScope(th.IncludeTags, th.ExcludeTags, th.MatchMode))
+				formatThreadScope(th.IncludeTopicIDs, th.IncludeTags, th.ExcludeTags, th.MatchMode))
 		}
 		return b.String(), nil
 
@@ -662,7 +699,7 @@ func (t *mcpTools) harnessThreads(ctx context.Context, user auth.User, call *mcp
 			return "", t.threadsFailed("create", err)
 		}
 		return fmt.Sprintf("# Research Thread Created\n\n- ID: %s\n- Title: %s\n- Scope: %s\n",
-			created.ID.String(), oneLine(created.Title), formatThreadScope(created.IncludeTags, created.ExcludeTags, created.MatchMode)), nil
+			created.ID.String(), oneLine(created.Title), formatThreadScope(uuidStrings(created.IncludeTopicIDs), created.IncludeTags, created.ExcludeTags, created.MatchMode)), nil
 
 	case "ask":
 		return t.threadAsk(ctx, user, call, threadAskInput{
@@ -680,21 +717,21 @@ func (t *mcpTools) harnessThreads(ctx context.Context, user auth.User, call *mcp
 	}
 }
 
-// ---- 7. harness_atlas ----
+// ---- 8. harness_atlas ----
 
 type harnessAtlasInput struct {
-	Action           string   `json:"action,omitempty" jsonschema:"atlas action: topics, tags, backlinks, graph, sources, overview, ideas, hidden, concepts, bootstrap, or nest_theme"`
+	Action           string   `json:"action,omitempty" jsonschema:"atlas action: topics, tags, backlinks, graph, sources, overview, ideas, hidden, questions, concepts, bootstrap, or nest_theme"`
 	View             string   `json:"view,omitempty" jsonschema:"alias for action (e.g. overview, ideas, sources, graph, topics, tags, hidden, concepts)"`
-	TopicID          string   `json:"topic_id,omitempty" jsonschema:"topic/lab UUID (required for backlinks; optional filter for concepts and bootstrap)"`
+	TopicID          string   `json:"topic_id,omitempty" jsonschema:"topic/lab UUID (required for backlinks; optional filter for questions, concepts and bootstrap)"`
 	Include          []string `json:"include,omitempty" jsonschema:"optional topic UUIDs to include (for action=graph)"`
 	Exclude          []string `json:"exclude,omitempty" jsonschema:"optional topic UUIDs to exclude (for action=graph)"`
 	Match            string   `json:"match,omitempty" jsonschema:"how include filters combine for action=graph: any (default) or all"`
-	Limit            int      `json:"limit,omitempty" jsonschema:"max items to return for action=hidden or action=concepts"`
+	Limit            int      `json:"limit,omitempty" jsonschema:"max items to return for action=hidden, action=questions or action=concepts"`
 	ConceptAction    string   `json:"concept_action,omitempty" jsonschema:"sub-action for action=concepts: list (default), get, create, update, or delete"`
 	ConceptID        string   `json:"concept_id,omitempty" jsonschema:"concept UUID for action=concepts with concept_action=get|update|delete"`
 	Kind             string   `json:"kind,omitempty" jsonschema:"concept kind for action=concepts: concept, mechanism, question, thesis, or user_note"`
 	Authorship       string   `json:"authorship,omitempty" jsonschema:"authorship for action=concepts: verified, agent_verified, or user_note"`
-	Status           string   `json:"status,omitempty" jsonschema:"epistemic status for action=concepts: consensus, contested, thin, open, or personal"`
+	Status           string   `json:"status,omitempty" jsonschema:"epistemic status for action=concepts: consensus, contested, thin, open, or personal; question status for action=questions: open (default), resolved, dismissed, or all"`
 	Query            string   `json:"query,omitempty" jsonschema:"text filter for action=concepts (list)"`
 	Title            *string  `json:"title,omitempty" jsonschema:"concept title for action=concepts (create/update)"`
 	Summary          *string  `json:"summary,omitempty" jsonschema:"concept summary for action=concepts (create/update)"`
@@ -819,6 +856,9 @@ func (t *mcpTools) harnessAtlas(ctx context.Context, user auth.User, call *mcp.C
 	case "hidden":
 		return t.knowledgeGraph(ctx, user, call, knowledgeGraphInput{Action: "hidden", Limit: in.Limit})
 
+	case "questions":
+		return t.knowledgeGraph(ctx, user, call, knowledgeGraphInput{Action: "questions", TopicID: in.TopicID, Status: in.Status, Limit: in.Limit})
+
 	case "concepts":
 		subAction := strings.ToLower(strings.TrimSpace(in.ConceptAction))
 		if subAction == "" {
@@ -862,11 +902,11 @@ func (t *mcpTools) harnessAtlas(ctx context.Context, user auth.User, call *mcp.C
 		})
 
 	default:
-		return "", errors.New("action (or view) must be topics, tags, backlinks, graph, sources, overview, ideas, hidden, concepts, bootstrap, or nest_theme")
+		return "", errors.New("action (or view) must be topics, tags, backlinks, graph, sources, overview, ideas, hidden, questions, concepts, bootstrap, or nest_theme")
 	}
 }
 
-// ---- 8. harness_export ----
+// ---- 9. harness_export ----
 
 type harnessExportInput struct {
 	Format string `json:"format" jsonschema:"export format: prisma, obsidian_summary, bibtex, or csljson"`

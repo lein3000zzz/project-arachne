@@ -110,6 +110,15 @@ func restsOnEvidence(c Concept) bool {
 	return c.Kind == KindQuestion || len(c.SourceURLs)+len(c.FactIDs) > 0
 }
 
+// edgeHolds says whether both ends of an edge bear it. A question asserts
+// nothing, so an answer to one rests on the answer alone, whoever asked.
+func edgeHolds(from, to Concept, relation string) bool {
+	if relation == RelAnswers && to.Kind == KindQuestion {
+		return restsOnEvidence(from)
+	}
+	return restsOnEvidence(from) && restsOnEvidence(to)
+}
+
 // editedAuthorship is who a concept is by after an outside edit: the user, once
 // they rewrote its text. A verified concept stays so only while everything the
 // server vouched for is as it was: its tags, topics and questions may change.

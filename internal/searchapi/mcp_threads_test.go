@@ -649,16 +649,16 @@ func (m *memThreadsStore) DeleteThread(_ context.Context, ownerID string, thread
 	return nil
 }
 
-func (m *memThreadsStore) UpdateThreadScope(_ context.Context, ownerID string, threadID uuid.UUID, inc, exc []string, mode string) (threads.Thread, error) {
+func (m *memThreadsStore) UpdateThreadScope(_ context.Context, ownerID string, threadID uuid.UUID, scope threads.ScopeUpdate) (threads.Thread, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	th, ok := m.threads[threadID]
 	if !ok || th.OwnerID != ownerID {
 		return threads.Thread{}, threads.ErrNotFound
 	}
-	th.IncludeTags = slices.Clone(inc)
-	th.ExcludeTags = slices.Clone(exc)
-	th.MatchMode = mode
+	th.IncludeTags = slices.Clone(scope.IncludeTags)
+	th.ExcludeTags = slices.Clone(scope.ExcludeTags)
+	th.MatchMode = scope.MatchMode
 	m.threads[threadID] = th
 	return th, nil
 }

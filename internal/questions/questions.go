@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"web-crawler/internal/answer"
+	"web-crawler/internal/knowledge"
 	"web-crawler/internal/labs"
 
 	"github.com/jackc/pgx/v5"
@@ -63,6 +64,8 @@ type Store struct {
 	pool *pgxpool.Pool
 }
 
+var _ knowledge.GapSource = (*Store)(nil)
+
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
@@ -104,13 +107,40 @@ func (s *Store) Gaps(ctx context.Context, ownerID, labID string) ([]Question, er
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Question])
 }
 
+// Most gaps read across a user's labs, the latest first.
+const maxOwnerGaps = 1000
+
+// OwnerGaps is the gaps of every lab the owner has, dismissed ones included.
+func (s *Store) OwnerGaps(ctx context.Context, ownerID string) ([]knowledge.LabGap, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT q.lab_id::text, q.question, q.gap, q.asked_at, q.dismissed
+		FROM lab_questions q
+		JOIN labs l ON l.id = q.lab_id
+		WHERE l.owner_id = $1 AND q.gap <> ''
+		ORDER BY q.asked_at DESC LIMIT $2`, ownerID, maxOwnerGaps)
+	if err != nil {
+		return nil, err
+	}
+
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[knowledge.LabGap])
+}
+
 // Dismiss hides a gap the owner does not mean to fill.
 func (s *Store) Dismiss(ctx context.Context, ownerID, labID, question string) error {
+	return s.setDismissed(ctx, ownerID, labID, question, true)
+}
+
+// Restore shows a dismissed gap again.
+func (s *Store) Restore(ctx context.Context, ownerID, labID, question string) error {
+	return s.setDismissed(ctx, ownerID, labID, question, false)
+}
+
+func (s *Store) setDismissed(ctx context.Context, ownerID, labID, question string, dismissed bool) error {
 	if err := s.owned(ctx, ownerID, labID); err != nil {
 		return err
 	}
 
-	_, err := s.pool.Exec(ctx, `UPDATE lab_questions SET dismissed = true WHERE lab_id = $1 AND question = $2`, labID, normalize(question))
+	_, err := s.pool.Exec(ctx, `UPDATE lab_questions SET dismissed = $3 WHERE lab_id = $1 AND question = $2`, labID, normalize(question), dismissed)
 
 	return err
 }

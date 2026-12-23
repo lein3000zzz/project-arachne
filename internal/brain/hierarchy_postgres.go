@@ -603,6 +603,19 @@ func mergeThemesTx(ctx context.Context, tx mergeTx, ownerID string, targetID, so
 	}
 	movedThreads := int(threadsTag.RowsAffected())
 
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO research_thread_topics (thread_id, topic_id)
+		SELECT thread_id, $1
+		FROM research_thread_topics
+		WHERE topic_id = $2
+		ON CONFLICT (thread_id, topic_id) DO NOTHING`,
+		targetStr, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM research_thread_topics WHERE topic_id = $1`, sourceStr); err != nil {
+		return MergeResult{}, err
+	}
+
 	// Drop obsolete cross-topic bridge briefings between target and source, plus any
 	// source briefings whose rewritten dedupe_key would collide on (owner_id, dedupe_key).
 	// Two source briefings may collide with each other: the lowest id stays.

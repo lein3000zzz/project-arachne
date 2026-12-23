@@ -23,10 +23,11 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("research thread not found")
-	ErrTurnNotFound = errors.New("research turn not found")
-	ErrInvalid      = errors.New("invalid research thread request")
-	ErrUnavailable  = errors.New("service unavailable")
+	ErrNotFound      = errors.New("research thread not found")
+	ErrTurnNotFound  = errors.New("research turn not found")
+	ErrTopicNotFound = errors.New("a topic in the scope was not found")
+	ErrInvalid       = errors.New("invalid research thread request")
+	ErrUnavailable   = errors.New("service unavailable")
 )
 
 const (
@@ -43,19 +44,24 @@ const (
 // Thread represents a multi-turn research conversation scoped by user tags and
 // optionally linked to a Topic (Lab).
 type Thread struct {
-	ID          uuid.UUID    `json:"id"`
-	OwnerID     string       `json:"owner_id"`
-	Title       string       `json:"title"`
-	IncludeTags []string     `json:"include_tags"`
-	ExcludeTags []string     `json:"exclude_tags"`
-	MatchMode   string       `json:"match_mode"`
-	TopicID     *uuid.UUID   `json:"topic_id,omitempty"`
-	TurnCount   int          `json:"turn_count"`
-	SourceCount int          `json:"source_count"`
-	CreatedAt   time.Time    `json:"created_at"`
-	UpdatedAt   time.Time    `json:"updated_at"`
-	Turns       []Turn       `json:"turns,omitempty"`
-	Evidence    EvidenceRail `json:"evidence"`
+	ID          uuid.UUID `json:"id"`
+	OwnerID     string    `json:"owner_id"`
+	Title       string    `json:"title"`
+	IncludeTags []string  `json:"include_tags"`
+	ExcludeTags []string  `json:"exclude_tags"`
+	MatchMode   string    `json:"match_mode"`
+	// Topics its questions are answered from, beside the tags. TopicID is the
+	// topic the thread was saved as.
+	IncludeTopicIDs []uuid.UUID `json:"include_topic_ids"`
+	// Those of them deleted since.
+	MissingTopicIDs []uuid.UUID  `json:"missing_topic_ids,omitempty"`
+	TopicID         *uuid.UUID   `json:"topic_id,omitempty"`
+	TurnCount       int          `json:"turn_count"`
+	SourceCount     int          `json:"source_count"`
+	CreatedAt       time.Time    `json:"created_at"`
+	UpdatedAt       time.Time    `json:"updated_at"`
+	Turns           []Turn       `json:"turns,omitempty"`
+	Evidence        EvidenceRail `json:"evidence"`
 }
 
 // TurnEpistemicStamp records provenance, grounding metrics, and cross-agent
@@ -99,6 +105,8 @@ type Turn struct {
 	DriverID       string                     `json:"driver_id,omitempty"`
 	DriverName     string                     `json:"driver_name,omitempty"`
 	EpistemicStamp *TurnEpistemicStamp        `json:"epistemic_stamp,omitempty"`
+	// An outside agent handed it in through the harness gate.
+	WriteBack bool `json:"write_back,omitempty"`
 }
 
 // EvidenceRail aggregates deduplicated sources, conflicts, counter-evidence,
@@ -145,11 +153,21 @@ type RailCounter struct {
 }
 
 type CreateRequest struct {
-	Title       string     `json:"title,omitempty"`
-	IncludeTags []string   `json:"include_tags,omitempty"`
-	ExcludeTags []string   `json:"exclude_tags,omitempty"`
-	MatchMode   string     `json:"match_mode,omitempty"`
-	TopicID     *uuid.UUID `json:"topic_id,omitempty"`
+	Title           string      `json:"title,omitempty"`
+	IncludeTags     []string    `json:"include_tags,omitempty"`
+	ExcludeTags     []string    `json:"exclude_tags,omitempty"`
+	MatchMode       string      `json:"match_mode,omitempty"`
+	IncludeTopicIDs []uuid.UUID `json:"include_topic_ids,omitempty"`
+	TopicID         *uuid.UUID  `json:"topic_id,omitempty"`
+}
+
+// ScopeUpdate replaces a thread's scope. Nil IncludeTopicIDs leave its topics
+// as they are.
+type ScopeUpdate struct {
+	IncludeTags     []string     `json:"include_tags,omitempty"`
+	ExcludeTags     []string     `json:"exclude_tags,omitempty"`
+	MatchMode       string       `json:"match_mode,omitempty"`
+	IncludeTopicIDs *[]uuid.UUID `json:"include_topic_ids,omitempty"`
 }
 
 type AskRequest struct {
@@ -422,6 +440,13 @@ func nonNilStrings(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+func nonNilTopics(ids []uuid.UUID) []uuid.UUID {
+	if ids == nil {
+		return []uuid.UUID{}
+	}
+	return ids
 }
 
 func nonNilSources(s []answer.Source) []answer.Source {
