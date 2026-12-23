@@ -66,7 +66,7 @@ func TestTheWebIsReadBeforeTheAnswer(t *testing.T) {
 	}
 
 	rec = serveWeb(Services{Answerer: &fakeAnswerer{}, WebLookup: &fakeLookup{err: errors.New("searxng: 502")}}, "/answer/web/stream?q=zzz")
-	if body := rec.Body.String(); !strings.Contains(body, `"error":"the web could not be searched"`) || strings.Contains(body, "502") {
+	if body := rec.Body.String(); !strings.Contains(body, `"error":"the web could not be searched"`) || strings.Contains(body, "searxng") {
 		t.Errorf("an unknown failure is logged, not shown:\n%s", body)
 	}
 

@@ -13,6 +13,8 @@ import (
 	"web-crawler/internal/auth"
 	"web-crawler/internal/harness"
 	"web-crawler/internal/llm"
+
+	"go.uber.org/zap"
 )
 
 const (
@@ -32,6 +34,7 @@ const (
 	StepFailed  = "failed"
 
 	defaultMissionTimeout = 2 * time.Minute
+	missionSaveTimeout    = 10 * time.Second
 	defaultMissionsLimit  = 20
 	maxMissionsLimit      = 100
 	defaultBriefingsLimit = 50
@@ -95,11 +98,6 @@ type ResearchTrigger interface {
 	StartResearch(ctx context.Context, ownerID, labID, instruction string, intent Intent) (string, error)
 }
 
-// CounterTrigger runs an adversarial counter-evidence search for a claim.
-type CounterTrigger interface {
-	RunCounterEvidence(ctx context.Context, ownerID, labID, claim, contextText string) (string, error)
-}
-
 // Store persists encyclopedia entries, intents, missions, briefings, and reads topic snapshots.
 type Store interface {
 	TopicSnapshot(ctx context.Context, ownerID, labID string) (TopicSnapshot, error)
@@ -134,6 +132,14 @@ func WithCounter(c CounterTrigger) Option {
 	return func(s *Service) { s.counter = c }
 }
 
+func WithLogger(logger *zap.SugaredLogger) Option {
+	return func(s *Service) {
+		if logger != nil {
+			s.logger = logger
+		}
+	}
+}
+
 func WithMissionTimeout(d time.Duration) Option {
 	return func(s *Service) {
 		if d > 0 {
@@ -153,6 +159,7 @@ func WithBaseContext(ctx context.Context) Option {
 // Service coordinates parallel topic agents, Living Encyclopedia compilation,
 // state-aware suggestions, and proactive briefings.
 type Service struct {
+	logger         *zap.SugaredLogger
 	store          Store
 	chat           llm.Client
 	research       ResearchTrigger
@@ -168,6 +175,7 @@ type Service struct {
 // NewService creates a Topic Agent service backed by store.
 func NewService(store Store, opts ...Option) *Service {
 	s := &Service{
+		logger:         zap.NewNop().Sugar(),
 		store:          store,
 		missionTimeout: defaultMissionTimeout,
 		baseCtx:        context.Background(),
@@ -473,6 +481,16 @@ func (s *Service) runMission(m Mission, initialSnap TopicSnapshot, intent Intent
 	ctx, cancel := context.WithTimeout(baseCtx, s.missionTimeout)
 	defer cancel()
 
+	// What a mission did and found is saved even when its time ran out.
+	saving := func(save func(ctx context.Context) error) error {
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), missionSaveTimeout)
+		defer cancel()
+		return save(saveCtx)
+	}
+	update := func() {
+		_ = saving(func(ctx context.Context) error { return s.store.UpdateMission(ctx, m.clone()) })
+	}
+
 	recordStep := func(name, status, detail string) {
 		m.Steps = append(m.Steps, MissionStep{
 			Name:   name,
@@ -480,7 +498,7 @@ func (s *Service) runMission(m Mission, initialSnap TopicSnapshot, intent Intent
 			Detail: detail,
 			At:     time.Now().UTC(),
 		})
-		_ = s.store.UpdateMission(ctx, m.clone())
+		update()
 	}
 
 	var actionErr error
@@ -511,17 +529,36 @@ func (s *Service) runMission(m Mission, initialSnap TopicSnapshot, intent Intent
 		} else if claim == "" {
 			recordStep("counter_evidence", StepSkipped, "no claim available to stress-test")
 		} else {
-			detail, err := s.counter.RunCounterEvidence(ctx, m.OwnerID, m.LabID, claim, topicTitle(initialSnap))
+			res, err := s.counter.FindCounter(ctx, m.OwnerID, counterRequest(claim, initialSnap))
 			if err != nil {
 				actionErr = err
 				recordStep("counter_evidence", StepFailed, err.Error())
-			} else {
-				if detail == "" {
-					detail = "counter-evidence check completed"
-				}
-				recordStep("counter_evidence", StepDone, detail)
-				summaryParts = append(summaryParts, detail)
+				break
 			}
+
+			findings := cleanFindings(res.Findings)
+			detail := counterSummary(claim, findings)
+			recordStep("counter_evidence", StepDone, detail)
+			summaryParts = append(summaryParts, detail)
+			if len(findings) == 0 {
+				break
+			}
+
+			briefing := counterBriefing(m, initialSnap, claim, findings)
+			if err := saving(func(ctx context.Context) error {
+				_, err := s.store.SaveBriefings(ctx, []Briefing{briefing})
+				return err
+			}); err != nil {
+				actionErr = fmt.Errorf("keeping the findings: %w", err)
+				// The trace is then the only place they are left.
+				recordStep("keep_findings", StepFailed, err.Error()+"\n"+briefing.Body)
+				break
+			}
+
+			kept := fmt.Sprintf("%d %s kept as a briefing, %d ready to add to the topic",
+				len(findings), plural(len(findings), "finding", "findings"), len(briefing.Action.Sources))
+			recordStep("keep_findings", StepDone, kept)
+			summaryParts = append(summaryParts, kept)
 		}
 
 	case ActionScanBriefings:
@@ -545,7 +582,7 @@ func (s *Service) runMission(m Mission, initialSnap TopicSnapshot, intent Intent
 		m.Error = actionErr.Error()
 		m.Summary = fmt.Sprintf("Mission failed during %s: %s", action, actionErr.Error())
 		m.FinishedAt = &finished
-		_ = s.store.UpdateMission(ctx, m.clone())
+		update()
 		return
 	}
 
@@ -563,7 +600,7 @@ func (s *Service) runMission(m Mission, initialSnap TopicSnapshot, intent Intent
 		m.Error = err.Error()
 		m.Summary = "Failed to refresh Living Encyclopedia entry: " + err.Error()
 		m.FinishedAt = &finished
-		_ = s.store.UpdateMission(ctx, m.clone())
+		update()
 		return
 	}
 
@@ -594,7 +631,7 @@ func (s *Service) runMission(m Mission, initialSnap TopicSnapshot, intent Intent
 	m.Status = MissionDone
 	m.Summary = strings.Join(summaryParts, "; ")
 	m.FinishedAt = &finished
-	_ = s.store.UpdateMission(ctx, m.clone())
+	update()
 }
 
 func (s *Service) compileAndSaveEntry(ctx context.Context, ownerID string, snap TopicSnapshot, intent Intent, useLLM bool) (TopicEntry, error) {
@@ -660,24 +697,6 @@ func classifyAction(action, instruction string, intent Intent) (string, error) {
 	default:
 		return "", fmt.Errorf("%w: unknown action %q", ErrInvalid, action)
 	}
-}
-
-func pickCounterClaim(instruction string, snap TopicSnapshot) string {
-	live := filterLiveFacts(snap.Facts)
-	for _, f := range live {
-		if len(f.Contested) > 0 {
-			return f.Claim
-		}
-	}
-	for _, f := range live {
-		if f.Agree <= 1 {
-			return f.Claim
-		}
-	}
-	if len(live) > 0 {
-		return live[0].Claim
-	}
-	return strings.TrimSpace(instruction)
 }
 
 func containsAny(haystack string, needles ...string) bool {

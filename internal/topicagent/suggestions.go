@@ -1,6 +1,7 @@
 package topicagent
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -29,6 +30,7 @@ type TopicState struct {
 	TotalClaims       int
 	ContestedCount    int
 	TopContestedClaim string
+	TopClaim          string
 	SingleSourceCount int
 	SingleSourceClaim string
 	SingleSourceRatio float64
@@ -57,6 +59,9 @@ func StateFromSnapshot(snap TopicSnapshot) TopicState {
 			continue
 		}
 		state.TotalClaims++
+		if state.TopClaim == "" {
+			state.TopClaim = strings.TrimSpace(f.Claim)
+		}
 		if len(f.Contested) > 0 {
 			state.ContestedCount++
 			if state.TopContestedClaim == "" {
@@ -213,7 +218,7 @@ func BuildSuggestions(state TopicState) []PromptSuggestion {
 	}
 
 	// Deterministic fallbacks to guarantee 4-6 actionable suggestions.
-	add(counterEvidenceSuggestion(subject, state.TopContestedClaim))
+	add(counterEvidenceSuggestion(subject, cmp.Or(state.TopContestedClaim, state.SingleSourceClaim, state.TopClaim)))
 
 	add(PromptSuggestion{
 		ID:     "compare_raw_vs_harness",

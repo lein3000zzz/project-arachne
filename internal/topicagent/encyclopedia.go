@@ -108,12 +108,14 @@ type SiblingTopic struct {
 // TopicSnapshot holds all evidence needed to compile an encyclopedia entry,
 // compute prompt suggestions, and scan briefings without extra queries.
 type TopicSnapshot struct {
-	LabID      string
-	OwnerID    string
-	Name       string
-	Topic      string
-	Intent     Intent
-	PageURLs   []string
+	LabID    string
+	OwnerID  string
+	Name     string
+	Topic    string
+	Intent   Intent
+	PageURLs []string
+	// The topic's own sources, whether or not a page came of them.
+	SourceURLs []string
 	Facts      []FactSnapshot
 	Works      []WorkSnapshot
 	Siblings   []SiblingTopic

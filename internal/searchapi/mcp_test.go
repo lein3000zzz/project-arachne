@@ -261,7 +261,7 @@ func TestMCPAskReadsTheWebFirst(t *testing.T) {
 	// The web giving nothing is said, and the index answers anyway.
 	session, _, _ = connect(t, mcpServer(t, Services{Answerer: &fakeAnswerer{}, WebLookup: &fakeLookup{err: errors.New("searxng: 502")}}), testToken)
 	if res, text = call(t, session, "ask", map[string]any{"question": "zig", "web": true}, false); res.IsError ||
-		!strings.Contains(text, "Looked on the web: the web could not be searched.") || strings.Contains(text, "502") {
+		!strings.Contains(text, "Looked on the web: the web could not be searched.") || strings.Contains(text, "searxng") {
 		t.Errorf("the web failing:\n%s", text)
 	}
 

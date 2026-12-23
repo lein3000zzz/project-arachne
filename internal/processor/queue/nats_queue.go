@@ -455,6 +455,9 @@ func (p *NATSPublisher) Publish(ctx context.Context, payload []byte) error {
 	return nil
 }
 
+// Conn is the publisher's connection, for others to share while it is open.
+func (p *NATSPublisher) Conn() *nats.Conn { return p.conn }
+
 func (p *NATSPublisher) Close() error {
 	if p.closed.Swap(true) {
 		return nil

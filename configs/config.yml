@@ -217,6 +217,9 @@ facts:
   number_shortlist: 0.5
   # pairs compared per sweep (two short calls each, ~1 s on CPU)
   pairs_per_sweep: 40
+  # pairs compared per sweep across an owner's topics, nested ones first, on top
+  # of those within labs; 0 compares facts within labs alone
+  cross_pairs_per_sweep: 12
   # max output tokens per relation-judging call; raise for reasoning models
   relate_max_tokens: 256
   # answers read the sentences of a page's facts instead of whole passages

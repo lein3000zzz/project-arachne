@@ -10,6 +10,7 @@ import (
 	"time"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
+	"web-crawler/internal/weblookup"
 )
 
 type memStore struct {
@@ -208,6 +209,9 @@ func (m *memStore) ListBriefings(_ context.Context, ownerID string, filter Brief
 		if filter.LabID != "" && b.LabID != filter.LabID {
 			continue
 		}
+		if filter.Kind != "" && b.Kind != filter.Kind {
+			continue
+		}
 		out = append(out, b)
 	}
 	slices.SortFunc(out, func(a, b Briefing) int {
@@ -299,23 +303,22 @@ func (b *blockingResearch) StartResearch(ctx context.Context, _, labID, _ string
 }
 
 type fakeCounter struct {
-	mu      sync.Mutex
-	claims  []string
-	err     error
-	summary string
+	mu       sync.Mutex
+	asked    []weblookup.CounterRequest
+	err      error
+	findings []weblookup.CounterFinding
+	// Holds the search until the mission's time is up.
+	slow bool
 }
 
-func (f *fakeCounter) RunCounterEvidence(_ context.Context, _, _, claim, _ string) (string, error) {
+func (f *fakeCounter) FindCounter(ctx context.Context, _ string, req weblookup.CounterRequest) (weblookup.CounterResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.claims = append(f.claims, claim)
-	if f.err != nil {
-		return "", f.err
+	f.asked = append(f.asked, req)
+	if f.slow {
+		<-ctx.Done()
 	}
-	if f.summary != "" {
-		return f.summary, nil
-	}
-	return "checked counter-evidence for claim", nil
+	return weblookup.CounterResult{Claim: req.Claim, Findings: f.findings}, f.err
 }
 
 func TestIntentsCatalogNormalizeAndDirective(t *testing.T) {
@@ -817,7 +820,7 @@ func TestGetEntryOnTheFlyAndCounterAction(t *testing.T) {
 		},
 	})
 
-	counter := &fakeCounter{summary: "found 1 challenging benchmark"}
+	counter := &fakeCounter{}
 	svc := NewService(store, WithCounter(counter))
 
 	// GetEntry before any mission or refresh compiles deterministically on the fly (0 LLM calls).
@@ -838,11 +841,8 @@ func TestGetEntryOnTheFlyAndCounterAction(t *testing.T) {
 	}
 	svc.Wait()
 
-	counter.mu.Lock()
-	gotClaims := slices.Clone(counter.claims)
-	counter.mu.Unlock()
-	if len(gotClaims) != 1 || gotClaims[0] != "SIMD JSON parsing exceeds 3 GB/s." {
-		t.Errorf("counter-evidence received claims = %v", gotClaims)
+	if len(counter.asked) != 1 || counter.asked[0].Claim != "SIMD JSON parsing exceeds 3 GB/s." {
+		t.Errorf("counter-evidence was asked for %+v", counter.asked)
 	}
 }
 

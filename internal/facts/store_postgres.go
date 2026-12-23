@@ -53,6 +53,31 @@ func TextHash(text string) string {
 // is tried again; a new review of it ends the wait at once.
 const skipHold = time.Hour
 
+// heldPages is the pages each lab holds, brought in by a source or assigned to
+// it, with when; a page held both ways is there twice.
+const heldPages = `
+	SELECT s.lab_id, p.url, sp.added_at FROM source_pages sp
+	JOIN sources s ON s.id = sp.source_id
+	JOIN pages p ON p.id = sp.page_id
+	UNION ALL
+	SELECT tp.lab_id, p.url, tp.created_at FROM topic_pages tp
+	JOIN pages p ON p.url = tp.page_url`
+
+// duePages is every page Due may list; $1 is skipHold in seconds.
+const duePages = `
+	SELECT r.url, r.content_hash, r.reviewed_at, k.skipped_at FROM page_reviews r
+	JOIN pages p ON p.url = r.url
+	LEFT JOIN fact_pages f ON f.url = r.url
+	LEFT JOIN fact_skips k ON k.url = r.url AND k.review_hash = r.content_hash
+	WHERE r.decision = 'index'
+	  AND (EXISTS (SELECT 1 FROM source_pages sp WHERE sp.page_id = p.id)
+	       OR (p.status BETWEEN 200 AND 299
+	           AND EXISTS (SELECT 1 FROM topic_pages tp WHERE tp.page_url = p.url)))
+	  AND (k.url IS NULL OR k.skipped_at < now() - $1 * interval '1 second')
+	  AND (f.url IS NULL OR f.review_hash <> r.content_hash
+	       OR NOT f.planned <@ coalesce((SELECT array_agg(c.ordinal) FROM fact_chunks c
+	                                     WHERE c.url = f.url AND c.index_hash = f.index_hash), '{}'))`
+
 // Due lists lab pages - brought in by a source, or assigned to the lab and
 // fetched - kept on review, whose reviewed version is not the one
 // digested or whose planned chunks are not all done; oldest review first. A
@@ -60,20 +85,9 @@ const skipHold = time.Hour
 // digested never fill a sweep.
 func (s *PostgresStore) Due(ctx context.Context, limit int) ([]Due, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT r.url, r.content_hash, r.reviewed_at FROM page_reviews r
-		JOIN pages p ON p.url = r.url
-		LEFT JOIN fact_pages f ON f.url = r.url
-		LEFT JOIN fact_skips k ON k.url = r.url AND k.review_hash = r.content_hash
-		WHERE r.decision = 'index'
-		  AND (EXISTS (SELECT 1 FROM source_pages sp WHERE sp.page_id = p.id)
-		       OR (p.status BETWEEN 200 AND 299
-		           AND EXISTS (SELECT 1 FROM topic_pages tp WHERE tp.page_url = p.url)))
-		  AND (k.url IS NULL OR k.skipped_at < now() - $2 * interval '1 second')
-		  AND (f.url IS NULL OR f.review_hash <> r.content_hash
-		       OR NOT f.planned <@ coalesce((SELECT array_agg(c.ordinal) FROM fact_chunks c
-		                                     WHERE c.url = f.url AND c.index_hash = f.index_hash), '{}'))
-		ORDER BY k.skipped_at NULLS FIRST, r.reviewed_at
-		LIMIT $1`, limit, skipHold.Seconds())
+		SELECT url, content_hash, reviewed_at FROM (`+duePages+`) due
+		ORDER BY skipped_at NULLS FIRST, reviewed_at
+		LIMIT $2`, skipHold.Seconds(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -84,6 +98,53 @@ func (s *PostgresStore) Due(ctx context.Context, limit int) ([]Due, error) {
 
 		return d, err
 	})
+}
+
+// LabDigest is how far digesting a lab's pages has come.
+type LabDigest struct {
+	OwnerID string
+	LabID   string
+	// Its pages still to digest.
+	Due []Due
+}
+
+// LabsDigesting is the labs that hold any of the pages, and those named.
+func (s *PostgresStore) LabsDigesting(ctx context.Context, urls, labIDs []string) ([]LabDigest, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH held AS (`+heldPages+`), due AS (`+duePages+`)
+		SELECT DISTINCT l.owner_id::text, l.id::text, d.url, d.content_hash, d.reviewed_at FROM labs l
+		LEFT JOIN (held h JOIN due d ON d.url = h.url) ON h.lab_id = l.id
+		WHERE l.id IN (SELECT lab_id FROM held WHERE url = ANY($2)) OR l.id = ANY($3::uuid[])
+		ORDER BY 2, 3`, skipHold.Seconds(), urls, labIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []LabDigest
+
+	for rows.Next() {
+		var (
+			owner, lab string
+			url, hash  *string
+			reviewed   *time.Time
+		)
+
+		if err := rows.Scan(&owner, &lab, &url, &hash, &reviewed); err != nil {
+			return nil, err
+		}
+
+		if len(out) == 0 || out[len(out)-1].LabID != lab {
+			out = append(out, LabDigest{OwnerID: owner, LabID: lab})
+		}
+
+		if url != nil {
+			last := &out[len(out)-1]
+			last.Due = append(last.Due, Due{URL: *url, ReviewHash: *hash, ReviewedAt: *reviewed})
+		}
+	}
+
+	return out, rows.Err()
 }
 
 // Skip holds a page back: its reviewed version cannot be digested yet.
@@ -188,7 +249,8 @@ func (s *PostgresStore) Undigested(ctx context.Context, url, indexHash string, o
 
 // SaveChunk records a digested chunk and its facts; a fact whose quote the
 // page has a live fact for already - carried over from an earlier version -
-// is not added twice. Saving the same chunk again changes nothing.
+// is not added twice. A claim an agent submitted on the quote does not count:
+// its submitter alone sees it. Saving the same chunk again changes nothing.
 func (s *PostgresStore) SaveChunk(ctx context.Context, url, indexHash string, d Digested) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `
@@ -203,7 +265,7 @@ func (s *PostgresStore) SaveChunk(ctx context.Context, url, indexHash string, d 
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO facts (url, index_hash, ordinal, claim, about, quote, model)
 				SELECT $1, $2, $3, $4, $5, $6, $7
-				WHERE NOT EXISTS (SELECT 1 FROM facts WHERE url = $1 AND quote = $6 AND stale_at IS NULL)`,
+				WHERE NOT EXISTS (SELECT 1 FROM facts WHERE url = $1 AND quote = $6 AND stale_at IS NULL AND submitted_by IS NULL)`,
 				url, indexHash, d.Ordinal, f.Claim, f.About, f.Quote, d.Model); err != nil {
 				return err
 			}

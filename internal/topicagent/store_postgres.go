@@ -146,6 +146,10 @@ func (s *PostgresStore) hydrateSnapshot(ctx context.Context, snap *TopicSnapshot
 		return err
 	}
 
+	if err := s.pool.QueryRow(ctx, `SELECT coalesce(array_agg(url), '{}') FROM sources WHERE lab_id = $1`, snap.LabID).Scan(&snap.SourceURLs); err != nil {
+		return err
+	}
+
 	joined, err := s.pagesJoinedAt(ctx, labIDs)
 	if err != nil {
 		return err
@@ -813,6 +817,31 @@ func (s *PostgresStore) ListMissions(ctx context.Context, ownerID, labID string,
 	})
 }
 
+const briefingCols = `id, owner_id, lab_id::text, kind, severity, title, body, action_prompt, action_json, status, dedupe_key, created_at`
+
+func scanBriefing(row pgx.Row) (Briefing, error) {
+	var (
+		b         Briefing
+		labID     *string
+		rawAction []byte
+	)
+	if err := row.Scan(
+		&b.ID, &b.OwnerID, &labID, &b.Kind, &b.Severity, &b.Title,
+		&b.Body, &b.ActionPrompt, &rawAction, &b.Status, &b.DedupeKey, &b.CreatedAt,
+	); err != nil {
+		return Briefing{}, err
+	}
+	if labID != nil {
+		b.LabID = *labID
+	}
+	if len(rawAction) > 0 {
+		if err := json.Unmarshal(rawAction, &b.Action); err != nil {
+			return Briefing{}, fmt.Errorf("reading the action of briefing %s: %w", b.ID, err)
+		}
+	}
+	return b, nil
+}
+
 func (s *PostgresStore) SaveBriefings(ctx context.Context, briefings []Briefing) ([]Briefing, error) {
 	saved := make([]Briefing, 0, len(briefings))
 	for _, b := range briefings {
@@ -829,27 +858,27 @@ func (s *PostgresStore) SaveBriefings(ctx context.Context, briefings []Briefing)
 			b.CreatedAt = time.Now().UTC()
 		}
 
-		var out Briefing
-		var labPtr *string
-		err := s.pool.QueryRow(ctx, `
-			INSERT INTO agent_briefings (id, owner_id, lab_id, kind, severity, title, body, action_prompt, status, dedupe_key, created_at)
-			VALUES ($1, $2, nullif($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10, $11)
+		var rawAction []byte
+		if b.Action != nil {
+			var err error
+			if rawAction, err = json.Marshal(b.Action); err != nil {
+				return nil, err
+			}
+		}
+
+		out, err := scanBriefing(s.pool.QueryRow(ctx, `
+			INSERT INTO agent_briefings (id, owner_id, lab_id, kind, severity, title, body, action_prompt, action_json, status, dedupe_key, created_at)
+			VALUES ($1, $2, nullif($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 			ON CONFLICT (owner_id, dedupe_key) WHERE dedupe_key <> '' DO NOTHING
-			RETURNING id, owner_id, lab_id::text, kind, severity, title, body, action_prompt, status, dedupe_key, created_at`,
-			b.ID, b.OwnerID, b.LabID, b.Kind, b.Severity, b.Title, b.Body, b.ActionPrompt, b.Status, b.DedupeKey, b.CreatedAt,
-		).Scan(
-			&out.ID, &out.OwnerID, &labPtr, &out.Kind, &out.Severity, &out.Title,
-			&out.Body, &out.ActionPrompt, &out.Status, &out.DedupeKey, &out.CreatedAt,
-		)
+			RETURNING `+briefingCols,
+			b.ID, b.OwnerID, b.LabID, b.Kind, b.Severity, b.Title, b.Body, b.ActionPrompt, rawAction, b.Status, b.DedupeKey, b.CreatedAt,
+		))
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Deduplicated against an existing briefing; skip cleanly.
 			continue
 		}
 		if err != nil {
 			return nil, err
-		}
-		if labPtr != nil {
-			out.LabID = *labPtr
 		}
 		saved = append(saved, out)
 	}
@@ -858,14 +887,15 @@ func (s *PostgresStore) SaveBriefings(ctx context.Context, briefings []Briefing)
 
 func (s *PostgresStore) ListBriefings(ctx context.Context, ownerID string, filter BriefingFilter) ([]Briefing, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, owner_id, lab_id::text, kind, severity, title, body, action_prompt, status, dedupe_key, created_at
+		SELECT `+briefingCols+`
 		FROM agent_briefings
 		WHERE owner_id = $1
 		  AND ($2 = '' OR status = $2)
 		  AND ($3 = '' OR lab_id = nullif($3, '')::uuid)
+		  AND ($4 = '' OR kind = $4)
 		ORDER BY (status = 'unread') DESC, created_at DESC, id DESC
-		LIMIT $4`,
-		ownerID, filter.Status, filter.LabID, filter.Limit,
+		LIMIT $5`,
+		ownerID, filter.Status, filter.LabID, filter.Kind, filter.Limit,
 	)
 	if isInvalidUUID(err) {
 		return []Briefing{}, nil
@@ -874,49 +904,21 @@ func (s *PostgresStore) ListBriefings(ctx context.Context, ownerID string, filte
 		return nil, err
 	}
 
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Briefing, error) {
-		var (
-			b      Briefing
-			labPtr *string
-		)
-		if scanErr := row.Scan(
-			&b.ID, &b.OwnerID, &labPtr, &b.Kind, &b.Severity, &b.Title,
-			&b.Body, &b.ActionPrompt, &b.Status, &b.DedupeKey, &b.CreatedAt,
-		); scanErr != nil {
-			return Briefing{}, scanErr
-		}
-		if labPtr != nil {
-			b.LabID = *labPtr
-		}
-		return b, nil
-	})
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Briefing, error) { return scanBriefing(row) })
 }
 
 func (s *PostgresStore) SetBriefingStatus(ctx context.Context, ownerID, briefingID, status string) (Briefing, error) {
-	var (
-		b      Briefing
-		labPtr *string
-	)
-	err := s.pool.QueryRow(ctx, `
+	b, err := scanBriefing(s.pool.QueryRow(ctx, `
 		UPDATE agent_briefings
 		SET status = $3
 		WHERE id = $1 AND owner_id = $2
-		RETURNING id, owner_id, lab_id::text, kind, severity, title, body, action_prompt, status, dedupe_key, created_at`,
+		RETURNING `+briefingCols,
 		briefingID, ownerID, status,
-	).Scan(
-		&b.ID, &b.OwnerID, &labPtr, &b.Kind, &b.Severity, &b.Title,
-		&b.Body, &b.ActionPrompt, &b.Status, &b.DedupeKey, &b.CreatedAt,
-	)
+	))
 	if isInvalidUUID(err) || errors.Is(err, pgx.ErrNoRows) {
 		return Briefing{}, ErrNotFound
 	}
-	if err != nil {
-		return Briefing{}, err
-	}
-	if labPtr != nil {
-		b.LabID = *labPtr
-	}
-	return b, nil
+	return b, err
 }
 
 func (s *PostgresStore) ensureLabOwned(ctx context.Context, ownerID, labID string) error {

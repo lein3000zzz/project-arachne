@@ -38,7 +38,13 @@ const (
 	DefaultAnthropicBaseURL = "https://api.anthropic.com"
 
 	ServerDefaultDriverID = "server-default"
-	WorkerOnlineWindow    = 90 * time.Second
+	// A model the user set up outside the driver registry: no driver of theirs,
+	// and not the server's either.
+	PersonalEndpointDriverID = "personal-endpoint"
+	WorkerOnlineWindow       = 90 * time.Second
+	// Longer than an answer and its checks take: a worker seen since may have
+	// written the one being stamped before it went.
+	workerDoubtWindow = 15 * time.Minute
 
 	driverCacheTTL       = 5 * time.Minute
 	defaultTestTimeout   = 30 * time.Second
@@ -920,50 +926,72 @@ func (r *DriverRouter) Model() string {
 }
 
 func (r *DriverRouter) ModelFor(ctx context.Context) string {
-	_, _, model := r.ResolveDriverInfo(ctx)
+	_, _, model, _ := r.route(ctx)
 	return model
 }
 
-// ResolveDriverInfo reports which driver and model will answer a request for
-// ctx, enabling research turns to stamp their provenance.
+// ResolveDriverInfo reports which driver and model answer a request for ctx,
+// for turns to stamp their provenance once they are written. It names none when
+// the user's own worker may have answered and left since.
 func (r *DriverRouter) ResolveDriverInfo(ctx context.Context) (driverID, driverName, model string) {
+	driverID, driverName, model, doubtful := r.route(ctx)
+	if doubtful {
+		return "", "", model
+	}
+
+	return driverID, driverName, model
+}
+
+// route is where a request for ctx goes now. It is doubtful whether one just
+// answered went there too when the user's default worker was online until lately.
+func (r *DriverRouter) route(ctx context.Context) (driverID, driverName, model string, doubtful bool) {
 	explicit := DriverIDFrom(ctx)
 	user, hasUser := auth.UserFrom(ctx)
 
 	if explicit != "" && explicit != "default" && explicit != ServerDefaultDriverID {
 		if hasUser && r.service != nil {
 			if rec, err := r.service.resolveForUser(ctx, user.ID, explicit); err == nil {
-				return rec.Driver.ID, rec.Driver.Name, rec.Driver.Model
+				return rec.Driver.ID, rec.Driver.Name, rec.Driver.Model, false
 			}
 		}
-		return "", "", ""
+		return "", "", "", false
 	}
 
 	if explicit != ServerDefaultDriverID && hasUser && r.service != nil {
-		if rec, found, err := r.service.resolveDefaultForUser(ctx, user.ID); err == nil && found {
+		rec, found, err := r.service.resolveDefaultForUser(ctx, user.ID)
+		if err != nil {
+			return "", "", "", false
+		}
+		if found {
 			if rec.Driver.Kind.IsHTTP() || (rec.Driver.Kind.IsWorker() && r.worker != nil && rec.Driver.Online) {
-				return rec.Driver.ID, rec.Driver.Name, rec.Driver.Model
+				return rec.Driver.ID, rec.Driver.Name, rec.Driver.Model, false
 			}
+			doubtful = rec.Driver.Kind.IsWorker() && rec.Driver.LastSeenAt != nil && r.service.now().Sub(*rec.Driver.LastSeenAt) < workerDoubtWindow
 		}
 	}
 
 	if r.fallback == nil {
-		return "", "", ""
+		return "", "", "", false
 	}
 
-	return ServerDefaultDriverID, "Server Default", llm.ModelOf(ctx, r.fallback)
+	model = llm.ModelOf(ctx, r.fallback)
+
+	// What the server's model wrote is trusted as its own, so nothing else may
+	// go by its name.
+	if !r.fallbackUsesServer(ctx) {
+		return PersonalEndpointDriverID, "Personal Endpoint", model, doubtful
+	}
+
+	return ServerDefaultDriverID, "Server Default", model, doubtful
+}
+
+func (r *DriverRouter) fallbackUsesServer(ctx context.Context) bool {
+	u, ok := r.fallback.(interface{ UsesServer(context.Context) bool })
+	return !ok || u.UsesServer(ctx)
 }
 
 // UsesServer reports whether ctx routes to the server's own chat model.
 func (r *DriverRouter) UsesServer(ctx context.Context) bool {
-	driverID, _, _ := r.ResolveDriverInfo(ctx)
-	if driverID != ServerDefaultDriverID || r.fallback == nil {
-		return false
-	}
-
-	if u, ok := r.fallback.(interface{ UsesServer(context.Context) bool }); ok {
-		return u.UsesServer(ctx)
-	}
-
-	return true
+	driverID, _, _, _ := r.route(ctx)
+	return driverID == ServerDefaultDriverID
 }

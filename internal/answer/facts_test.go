@@ -304,3 +304,68 @@ func TestOnlySentencesHoldingEnoughOfTheQuestionAreSelected(t *testing.T) {
 		t.Errorf("nothing asked, %q selected", got)
 	}
 }
+
+func TestAQuestionInAnotherScriptStillReadsWhatTheFactsLeaveOut(t *testing.T) {
+	english := "Brackwater is a durable job queue written in Go. Workers pull jobs over a small protocol. " +
+		"Failed jobs are retried with exponential backoff, up to 25 attempts by default. The admin interface lists queues."
+	russian := "Brackwater — надёжная очередь задач, написанная на Go. Обработчики забирают задачи по простому протоколу. " +
+		"Неудачные задачи повторяются с растущей паузой, до 25 попыток по умолчанию. Панель управления показывает очереди."
+
+	for _, c := range []struct{ name, passage, fact, query, answer, other string }{
+		{"a Russian question on an English page", english, "Brackwater is a durable job queue written in Go.",
+			"Сколько раз повторяется неудачная задача?", "up to 25 attempts", "Workers pull jobs"},
+		{"an English question on a Russian page", russian, "Brackwater — надёжная очередь задач, написанная на Go.",
+			"How many times is a failed job retried?", "до 25 попыток", "Обработчики забирают"},
+		// The name is in a sentence that says nothing of retries.
+		{"a question naming what the page names", english, "The admin interface lists queues.",
+			"Сколько попыток делает Brackwater?", "up to 25 attempts", "written in Go"},
+		{"a Russian question whose terms are all Latin", english, "The admin interface lists queues.",
+			"Какой backoff у Brackwater?", "up to 25 attempts", "written in Go"},
+	} {
+		search := &fakeSearch{results: []retrieval.Result{{URL: "https://a.dev/", Title: "A", Snippet: c.passage}}}
+		ledger := &fakeLedger{facts: []facts.LabFact{{ID: "a1", URL: "https://a.dev/", Quote: c.fact, Agree: 1}}}
+		ledger.digest(search.results[0])
+		s, _ := New(search, &fakeChat{reply: "25 [1]."}, Config{Sources: 1, MaxTokens: 100})
+		s.ReadsFacts(ledger)
+
+		res, err := s.Answer(context.Background(), Request{Query: c.query, LabURLs: []string{"https://a.dev/"}}, Events{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if shown := res.shown[0]; !strings.Contains(shown, c.answer) || !strings.Contains(shown, c.other) || !strings.Contains(shown, c.fact) || res.Read.Facts != 1 {
+			t.Errorf("%s: read %q, %+v", c.name, shown, res.Read)
+		}
+	}
+}
+
+func TestSentencesAcrossScriptsAreBoundedAndLedByNames(t *testing.T) {
+	var passage []string
+	for i := range 3 * selectedAcrossScripts {
+		passage = append(passage, "Filler sentence number "+strings.Repeat("x", i+1)+" about the weather.")
+	}
+	passage = append(passage, "Raft elects a leader by majority vote.")
+
+	got := selectedAcross(strings.Join(passage, " "), nil, terms("Как Raft выбирает лидера"))
+	if len(got) != selectedAcrossScripts || got[0] != "Raft elects a leader by majority vote." {
+		t.Errorf("selected %d, first %q", len(got), got[0])
+	}
+}
+
+func TestARussianQuestionNamingLatinTermsReadsARussianPageByItsWords(t *testing.T) {
+	passage := "Raft выбирает лидера большинством голосов. Погода была хорошей весь год. Подпишитесь на рассылку. Все права защищены."
+	search := &fakeSearch{results: []retrieval.Result{{URL: "https://a.dev/", Title: "A", Snippet: passage}}}
+	ledger := &fakeLedger{facts: []facts.LabFact{{ID: "a1", URL: "https://a.dev/", Quote: "Погода была хорошей весь год.", Agree: 1}}}
+	ledger.digest(search.results[0])
+	s, _ := New(search, &fakeChat{reply: "Лидера [1]."}, Config{Sources: 1, MaxTokens: 100})
+	s.ReadsFacts(ledger)
+
+	res, err := s.Answer(context.Background(), Request{Query: "Зачем Raft?", LabURLs: []string{"https://a.dev/"}}, Events{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Read.Selected != 1 || !strings.Contains(res.shown[0], "Raft выбирает лидера") || strings.Contains(res.shown[0], "рассылку") {
+		t.Errorf("read %q, %+v", res.shown[0], res.Read)
+	}
+}

@@ -5,6 +5,7 @@ package facts
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"web-crawler/internal/database/dbtest"
 	"web-crawler/internal/labs"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
 )
 
@@ -689,5 +691,263 @@ func TestAPageAssignedToATopicIsDigestedOnceFetched(t *testing.T) {
 	due, err := NewPostgresStore(pool).Due(ctx, 10)
 	if err != nil || len(due) != 1 || due[0].URL != "https://assigned.dev/" {
 		t.Errorf("due %+v, %v: the assigned page alone is fetched, reviewed and in a topic", due, err)
+	}
+}
+
+// ground is a database with labs to put pages and facts in.
+type ground struct {
+	t     *testing.T
+	pool  *pgxpool.Pool
+	store *PostgresStore
+}
+
+func newGround(t *testing.T) ground {
+	pool := dbtest.NewPool(t)
+	return ground{t, pool, NewPostgresStore(pool)}
+}
+
+func (g ground) id(sql string, args ...any) string {
+	g.t.Helper()
+
+	var id string
+	if err := g.pool.QueryRow(context.Background(), sql, args...).Scan(&id); err != nil {
+		g.t.Fatalf("%s: %v", sql, err)
+	}
+
+	return id
+}
+
+func (g ground) exec(sql string, args ...any) {
+	g.t.Helper()
+
+	if _, err := g.pool.Exec(context.Background(), sql, args...); err != nil {
+		g.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func (g ground) user(name string) string {
+	return g.id(`INSERT INTO users (username, password_hash) VALUES ($1, 'x') RETURNING id::text`, name)
+}
+
+func (g ground) lab(owner, name string) string {
+	return g.id(`INSERT INTO labs (owner_id, name) VALUES ($1, $2) RETURNING id::text`, owner, name)
+}
+
+// assign puts a page in a lab with no source of the lab's bringing it in.
+func (g ground) assign(lab, url string) {
+	g.exec(`INSERT INTO pages (url, host, status) VALUES ($1, 'h', 200) ON CONFLICT (url) DO NOTHING`, url)
+	g.exec(`INSERT INTO topic_pages (lab_id, page_url) VALUES ($1, $2)`, lab, url)
+}
+
+func (g ground) source(lab, url string) {
+	g.exec(`WITH s AS (INSERT INTO sources (lab_id, kind, url, max_depth, max_links) VALUES ($1, 'research', $2, 1, 1) RETURNING id),
+		p AS (INSERT INTO pages (url, host, status) VALUES ($2, 'h', 200) ON CONFLICT (url) DO UPDATE SET host = EXCLUDED.host RETURNING id)
+		INSERT INTO source_pages (source_id, page_id) SELECT s.id, p.id FROM s, p`, lab, url)
+}
+
+func (g ground) fact(url, claim string) {
+	g.t.Helper()
+
+	if err := g.store.SaveChunk(context.Background(), url, "i1", Digested{TextHash: "t", Model: "m", Facts: []Fact{{Claim: claim, Quote: claim}}}); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func TestAnAgentsClaimDoesNotKeepTheDigesterFromSavingItsOwn(t *testing.T) {
+	g := newGround(t)
+	owner, other := g.user("lein"), g.user("other")
+	lab := g.lab(owner, "Raft")
+	g.source(lab, "https://a.dev/")
+
+	const quote = "Raft elects a leader."
+	g.exec(`INSERT INTO facts (url, index_hash, ordinal, claim, quote, model, submitted_by) VALUES ('https://a.dev/', 'i1', 0, 'an agent said', $1, 'agent', $2)`, quote, other)
+	g.fact("https://a.dev/", quote)
+
+	count := `SELECT count(*)::text FROM facts WHERE url = 'https://a.dev/' AND submitted_by IS NULL`
+	if n := g.id(count); n != "1" {
+		t.Fatalf("%s facts of the digester's own, want 1", n)
+	}
+
+	// Its own fact on the quote is still not added twice.
+	if err := g.store.SaveChunk(context.Background(), "https://a.dev/", "i1", Digested{Ordinal: 1, TextHash: "t1", Model: "m", Facts: []Fact{{Claim: "again", Quote: quote}}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := g.id(count); n != "1" {
+		t.Errorf("%s facts of the digester's own on one quote", n)
+	}
+
+	// Another user's claim is no fact of this lab's to relate.
+	r := NewRelater(zap.NewNop().Sugar(), g.store, &wordEmbedder{}, &judge{}, noSketches{}, RelateConfig{})
+	if err := r.Embed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := g.store.LabClaims(context.Background(), lab, embedKey(&wordEmbedder{}))
+	if err != nil || len(claims) != 1 || claims[0].Text != quote {
+		t.Errorf("claims of the lab %+v, %v", claims, err)
+	}
+
+	g.exec(`UPDATE facts SET submitted_by = $1 WHERE submitted_by IS NOT NULL`, owner)
+	if claims, _ := g.store.LabClaims(context.Background(), lab, embedKey(&wordEmbedder{})); len(claims) != 2 {
+		t.Errorf("%d claims, want the owner's own submission too", len(claims))
+	}
+}
+
+func TestFactsOfAssignedPagesAreRelatedInTheirLab(t *testing.T) {
+	g := newGround(t)
+	ctx := context.Background()
+	lab := g.lab(g.user("lein"), "chiefs")
+	g.source(lab, "https://a.dev/")
+	g.assign(lab, "https://b.dev/")
+	// Held both ways, a page is one page.
+	g.assign(lab, "https://a.dev/")
+	g.fact("https://a.dev/", "chiefs compete with the state")
+	g.fact("https://b.dev/", "chiefs never compete with the state")
+
+	r := NewRelater(zap.NewNop().Sugar(), g.store, &wordEmbedder{}, &judge{}, noSketches{}, RelateConfig{Shortlist: 0.7})
+	if err := r.Embed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Relate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if rel := g.id(`SELECT string_agg(relation, ',') FROM fact_links`); rel != Contradict {
+		t.Errorf("links %q", rel)
+	}
+	if claims, _ := g.store.LabClaims(ctx, lab, embedKey(&wordEmbedder{})); len(claims) != 2 || claims[0].Added.IsZero() || claims[1].Added.IsZero() {
+		t.Errorf("claims %+v", claims)
+	}
+}
+
+func TestTopicsArePairedNearestFirstWithinAnOwner(t *testing.T) {
+	g := newGround(t)
+	ctx := context.Background()
+	owner, other := g.user("lein"), g.user("other")
+
+	labs := map[string]string{}
+	for _, name := range []string{"root", "mid", "leaf", "sibling", "friend", "far", "empty"} {
+		labs[name] = g.lab(owner, name)
+	}
+	labs["theirs"] = g.lab(other, "theirs")
+
+	names := map[string]string{}
+	for name, id := range labs {
+		names[id] = name
+		if name != "empty" {
+			g.source(id, "https://"+name+".dev/")
+			g.fact("https://"+name+".dev/", "chiefs compete, says "+name)
+		}
+	}
+
+	relate := func(parent, child, relation, by string) {
+		g.exec(`INSERT INTO theme_relations (parent_id, child_id, owner_id, relation) VALUES ($1, $2, $3, $4)`, labs[parent], labs[child], by, relation)
+	}
+	relate("root", "mid", "contains", owner)
+	relate("mid", "leaf", "contains", owner)
+	relate("root", "sibling", "contains", owner)
+	relate("friend", "leaf", "related", owner)
+
+	if err := NewRelater(zap.NewNop().Sugar(), g.store, &wordEmbedder{}, &judge{}, noSketches{}, RelateConfig{}).Embed(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	pairs, err := g.store.TopicPairs(ctx, embedKey(&wordEmbedder{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, last := map[[2]string]int{}, 0
+	for _, p := range pairs {
+		if p.Distance < last {
+			t.Errorf("%s and %s at %d come after %d", names[p.A], names[p.B], p.Distance, last)
+		}
+		last = p.Distance
+		got[key(names[p.A], names[p.B])] = p.Distance
+	}
+
+	want := map[[2]string]int{
+		{"mid", "root"}: 0, {"leaf", "mid"}: 0, {"leaf", "root"}: 0, {"root", "sibling"}: 0,
+		{"mid", "sibling"}: 1, {"friend", "leaf"}: 1,
+		{"leaf", "sibling"}: 2, {"friend", "root"}: 2, {"friend", "mid"}: 2, {"friend", "sibling"}: 2,
+		{"far", "root"}: 2, {"far", "mid"}: 2, {"far", "leaf"}: 2, {"far", "sibling"}: 2, {"far", "friend"}: 2,
+	}
+	if len(pairs) != len(want) || !maps.Equal(got, want) {
+		t.Errorf("pairs %v\nwant  %v", got, want)
+	}
+
+	// A loop of themes ends too.
+	relate("leaf", "root", "contains", owner)
+	if pairs, err := g.store.TopicPairs(ctx, embedKey(&wordEmbedder{})); err != nil || len(pairs) != len(want) {
+		t.Errorf("%d pairs in a loop, %v", len(pairs), err)
+	}
+}
+
+func TestFactsAreComparedAcrossTheTopicsOfOneOwner(t *testing.T) {
+	g := newGround(t)
+	ctx := context.Background()
+	owner, other := g.user("lein"), g.user("other")
+
+	for name, claim := range map[string]string{"one": "chiefs compete with the state", "two": "chiefs never compete with the state"} {
+		lab := g.lab(owner, name)
+		g.source(lab, "https://"+name+".dev/")
+		g.fact("https://"+name+".dev/", claim)
+	}
+	theirs := g.lab(other, "theirs")
+	g.source(theirs, "https://theirs.dev/")
+	g.fact("https://theirs.dev/", "chiefs rival the state")
+
+	model := &judge{}
+	r := NewRelater(zap.NewNop().Sugar(), g.store, &wordEmbedder{}, model, noSketches{}, RelateConfig{Shortlist: 0.7}).AcrossTopics(g.store)
+	if err := r.Embed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Relate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if rel := g.id(`SELECT coalesce(string_agg(relation, ','), '') FROM fact_links`); rel != Contradict || len(model.asked) != 2 {
+		t.Errorf("links %q after %d calls: the owner's two topics are compared, another's never", rel, len(model.asked))
+	}
+}
+
+func TestTheLabsOfADigestedPageAreKnownWithWhatTheyStillWaitFor(t *testing.T) {
+	g := newGround(t)
+	ctx := context.Background()
+	owner := g.user("lein")
+	done, waiting, named, unrelated := g.lab(owner, "done"), g.lab(owner, "waiting"), g.lab(owner, "named"), g.lab(owner, "unrelated")
+
+	g.source(done, "https://p.dev/")
+	g.assign(waiting, "https://p.dev/")
+	g.assign(waiting, "https://due.dev/")
+	g.source(waiting, "https://due.dev/")
+	g.source(waiting, "https://held.dev/")
+	g.source(unrelated, "https://due.dev/")
+
+	for _, h := range []string{"due", "held"} {
+		g.exec(`INSERT INTO page_reviews (url, content_hash, decision, model, tool_calls, seconds) VALUES ($1, 'r1', 'index', 'm', 0, 1)`, "https://"+h+".dev/")
+	}
+	if err := g.store.Skip(ctx, "https://held.dev/", "r1", "no chunks in the index"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := g.store.LabsDigesting(ctx, []string{"https://p.dev/", "https://nowhere.dev/"}, []string{named})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	byLab := map[string]LabDigest{}
+	for _, d := range got {
+		byLab[d.LabID] = d
+	}
+
+	if len(got) != 3 || len(byLab[done].Due) != 0 || len(byLab[named].Due) != 0 || byLab[named].OwnerID != owner {
+		t.Errorf("labs %+v", got)
+	}
+	if due := byLab[waiting].Due; len(due) != 1 || due[0].URL != "https://due.dev/" || due[0].ReviewHash != "r1" || due[0].ReviewedAt.IsZero() {
+		t.Errorf("still due %+v: a page held back is not waited for, one held twice is one", due)
+	}
+
+	if none, err := g.store.LabsDigesting(ctx, []string{"https://p.dev/"}, nil); err != nil || len(none) != 2 {
+		t.Errorf("by page alone: %+v, %v", none, err)
 	}
 }

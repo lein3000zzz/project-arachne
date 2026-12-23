@@ -23,6 +23,7 @@ import (
 	"web-crawler/internal/copies"
 	"web-crawler/internal/diagnostics"
 	"web-crawler/internal/endpoints"
+	"web-crawler/internal/events"
 	"web-crawler/internal/facts"
 	"web-crawler/internal/harness"
 	"web-crawler/internal/history"
@@ -192,15 +193,21 @@ func main() {
 	if cfg.Facts.Enabled && serverChat != nil {
 		background := gate.Background(serverChat)
 
+		relater := facts.NewRelater(logger, factStore, embedder, background, review.NewPostgresStore(db), facts.RelateConfig{
+			Shortlist:          cfg.Facts.Shortlist,
+			NumberShortlist:    cfg.Facts.NumberShortlist,
+			PairsPerSweep:      cfg.Facts.PairsPerSweep,
+			CrossPairsPerSweep: cfg.Facts.CrossPairsPerSweep,
+			MaxTokens:          cfg.Facts.RelateMaxTokens,
+		})
+		if cfg.Facts.CrossPairsPerSweep > 0 {
+			relater.AcrossTopics(factStore)
+		}
+
 		digester = facts.NewDigester(logger, factStore, store, facts.NewExtractor(background), facts.DigestConfig{
 			MaxChunks: cfg.Facts.MaxChunks,
 			Every:     cfg.Facts.Every.Std(),
-		}).WithRelater(facts.NewRelater(logger, factStore, embedder, background, review.NewPostgresStore(db), facts.RelateConfig{
-			Shortlist:       cfg.Facts.Shortlist,
-			NumberShortlist: cfg.Facts.NumberShortlist,
-			PairsPerSweep:   cfg.Facts.PairsPerSweep,
-			MaxTokens:       cfg.Facts.RelateMaxTokens,
-		}))
+		}).WithRelater(relater)
 	}
 
 	if chat != nil {
@@ -287,6 +294,11 @@ func main() {
 		logger.Infow("Crawl submission enabled (in-process queue)", "maxDepth", cfg.CrawlAPI.MaxDepth, "maxLinks", cfg.CrawlAPI.MaxLinks)
 	}
 
+	bus := events.NewMemory()
+	if digester != nil {
+		digester.WithEvents(bus, factStore)
+	}
+
 	uploadStore := uploads.NewStore(db, func(ctx context.Context, url string) error { return store.Replace(ctx, url, nil) })
 
 	labStore := labs.NewPostgresStore(db)
@@ -347,7 +359,7 @@ func main() {
 		Timeout:       cfg.Research.Timeout.Std(),
 		Poll:          5 * time.Second,
 		Documents:     cfg.Documents.Enabled,
-	}).WithEmbedder(embedder)
+	}).WithEmbedder(embedder).WithEvents(bus)
 	researchService.Recover(context.Background())
 
 	if cfg.Research.Enabled {
@@ -400,7 +412,7 @@ func main() {
 	services.Bookmarks = bookmarks.NewService(bookmarks.NewPostgresStore(db))
 	services.ZoteroFetcher = &interop.ZoteroClient{}
 
-	topicOpts := []topicagent.Option{topicagent.WithBaseContext(ctx)}
+	topicOpts := []topicagent.Option{topicagent.WithBaseContext(ctx), topicagent.WithLogger(logger)}
 	if chat != nil {
 		topicOpts = append(topicOpts, topicagent.WithChat(chat))
 	}
@@ -408,9 +420,10 @@ func main() {
 		topicOpts = append(topicOpts, topicagent.WithResearch(topicResearchAdapter{service: researchService}))
 	}
 	if webLookupSvc != nil {
-		topicOpts = append(topicOpts, topicagent.WithCounter(topicCounterAdapter{service: webLookupSvc}))
+		topicOpts = append(topicOpts, topicagent.WithCounter(webLookupSvc))
 	}
 	topicAgentService := topicagent.NewService(topicagent.NewPostgresStore(db), topicOpts...)
+	topicAgentService.Follow(bus)
 	services.TopicAgent = topicAgentService
 
 	var (
@@ -552,6 +565,7 @@ func main() {
 	topicDone := make(chan struct{})
 	go func() {
 		defer close(topicDone)
+		bus.Close()
 		topicAgentService.Wait()
 	}()
 	select {
@@ -599,27 +613,4 @@ func (a topicResearchAdapter) StartResearch(ctx context.Context, ownerID, labID,
 	}
 
 	return fmt.Sprintf("research run %s (%s)", run.ID, run.Status), nil
-}
-
-type topicCounterAdapter struct {
-	service *weblookup.Service
-}
-
-func (a topicCounterAdapter) RunCounterEvidence(ctx context.Context, ownerID, _, claim, contextText string) (string, error) {
-	res, err := a.service.FindCounter(ctx, ownerID, weblookup.CounterRequest{
-		Claim:   claim,
-		Context: contextText,
-	})
-	if err != nil {
-		return "", err
-	}
-
-	challenges := 0
-	for _, f := range res.Findings {
-		if f.Stance == weblookup.StanceChallenges {
-			challenges++
-		}
-	}
-
-	return fmt.Sprintf("counter-evidence found %d findings (%d challenging)", len(res.Findings), challenges), nil
 }

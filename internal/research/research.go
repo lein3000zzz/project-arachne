@@ -17,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 	"web-crawler/internal/embedding"
+	"web-crawler/internal/events"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/openalex"
@@ -317,6 +318,7 @@ type Service struct {
 
 	embedder embedding.Embedder
 	fits     fitCache
+	events   events.Publisher
 
 	// RetryRenderedEmpty enables a one-time JS-rendered crawl retry when a
 	// kept web work comes back empty after a static fetch.
@@ -329,6 +331,12 @@ func NewService(logger *zap.SugaredLogger, store Store, labsService Labs, search
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &Service{logger: logger, store: store, labs: labsService, search: search, scholar: scholar, chat: chat, cfg: cfg, ctx: ctx, cancel: cancel}
+}
+
+// WithEvents has the service tell when a run ends.
+func (s *Service) WithEvents(pub events.Publisher) *Service {
+	s.events = pub
+	return s
 }
 
 const maxRequestRunes = 1000

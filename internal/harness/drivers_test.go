@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 	"web-crawler/internal/auth"
+	"web-crawler/internal/endpoints"
 	"web-crawler/internal/llm"
 )
 
@@ -679,5 +680,108 @@ func TestDriverRouterPriorityAndFallback(t *testing.T) {
 	noFallbackRouter := NewDriverRouter(svc, nil)
 	if _, err := noFallbackRouter.Stream(bobCtx, llm.Request{}, nil); !errors.Is(err, llm.ErrNoModel) {
 		t.Errorf("no fallback, no driver = %v, want llm.ErrNoModel", err)
+	}
+}
+
+type ownEndpoints map[string]llm.Client
+
+func (o ownEndpoints) Client(_ context.Context, userID string) (llm.Client, bool, error) {
+	c, ok := o[userID]
+	return c, ok, nil
+}
+
+func TestAUsersOwnEndpointIsNotStampedAsTheServers(t *testing.T) {
+	svc, err := NewDriverService(newMemoryDriverStore(), testSealKey, DriverServiceConfig{ServerModel: "server-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := &stubLLM{name: "server-model", reply: "from-server"}
+	router := NewDriverRouter(svc, endpoints.NewRouter(ownEndpoints{"alice": &stubLLM{name: "alices-model", reply: "from-alices"}}, server))
+
+	for _, c := range []struct {
+		user, driver         string
+		id, name, model, got string
+		server               bool
+	}{
+		{"alice", "", PersonalEndpointDriverID, "Personal Endpoint", "alices-model", "from-alices", false},
+		// Asking for the server's does not take a user off their own endpoint, so
+		// the stamp must not say it did.
+		{"alice", ServerDefaultDriverID, PersonalEndpointDriverID, "Personal Endpoint", "alices-model", "from-alices", false},
+		{"bob", "", ServerDefaultDriverID, "Server Default", "server-model", "from-server", true},
+		{"bob", ServerDefaultDriverID, ServerDefaultDriverID, "Server Default", "server-model", "from-server", true},
+	} {
+		ctx := WithDriverID(auth.WithUser(context.Background(), auth.User{ID: c.user}), c.driver)
+
+		id, name, model := router.ResolveDriverInfo(ctx)
+		if id != c.id || name != c.name || model != c.model || router.UsesServer(ctx) != c.server {
+			t.Errorf("%s asking for %q: (%q, %q, %q), server %v", c.user, c.driver, id, name, model, router.UsesServer(ctx))
+		}
+
+		if resp, err := router.Stream(ctx, llm.Request{}, nil); err != nil || resp.Text != c.got {
+			t.Errorf("%s asking for %q was answered %q, %v", c.user, c.driver, resp.Text, err)
+		}
+	}
+}
+
+type failingDefaults struct{ DriverStore }
+
+func (failingDefaults) GetDefault(context.Context, string) (DriverRecord, error) {
+	return DriverRecord{}, errors.New("connection reset")
+}
+
+func TestAnAnswerAWorkerMayHaveWrittenIsNotStampedAsTheServers(t *testing.T) {
+	store, now := newMemoryDriverStore(), time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	svc, err := NewDriverService(store, testSealKey, DriverServiceConfig{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	alice := auth.User{ID: "alice"}
+	worker, err := svc.CreateDriver(context.Background(), alice, DriverInput{Name: "Alice Worker", Kind: KindWorkerACP, Model: "acp", IsDefault: boolPtr(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := auth.WithUser(context.Background(), alice)
+	router := NewDriverRouter(svc, &stubLLM{name: "server-model", reply: "from-server"}).WithWorkerExecutor(&stubWorkerExec{reply: "from-worker"})
+	stamp := func() string {
+		id, name, _ := router.ResolveDriverInfo(ctx)
+		return id + "|" + name
+	}
+
+	if got := stamp(); got != ServerDefaultDriverID+"|Server Default" {
+		t.Errorf("a worker never seen wrote nothing: stamped %q", got)
+	}
+
+	_ = store.TouchLastSeen(context.Background(), worker.ID, "online", now)
+	if resp, err := router.Stream(ctx, llm.Request{}, nil); err != nil || resp.Text != "from-worker" || stamp() != worker.ID+"|Alice Worker" {
+		t.Fatalf("answered %q, %v, stamped %q", resp.Text, err, stamp())
+	}
+
+	// It leaves while its answer is being checked.
+	now = now.Add(2 * WorkerOnlineWindow)
+	if got := stamp(); got != "|" {
+		t.Errorf("the worker's answer is stamped %q", got)
+	}
+	if !router.UsesServer(ctx) || router.ModelFor(ctx) != "server-model" {
+		t.Error("the next request goes to the server's model all the same")
+	}
+
+	// Nor as written by the endpoint that would answer now.
+	router.fallback = endpoints.NewRouter(ownEndpoints{"alice": &stubLLM{name: "alices-model"}}, nil)
+	if got := stamp(); got != "|" {
+		t.Errorf("the worker's answer is stamped %q", got)
+	}
+	router.fallback = &stubLLM{name: "server-model"}
+
+	now = now.Add(workerDoubtWindow)
+	if got := stamp(); got != ServerDefaultDriverID+"|Server Default" {
+		t.Errorf("long after the worker left, stamped %q", got)
+	}
+
+	svc.store = failingDefaults{store}
+	if got := stamp(); got != "|" || router.UsesServer(ctx) {
+		t.Errorf("with no telling whose driver it is, stamped %q", got)
 	}
 }

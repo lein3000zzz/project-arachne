@@ -36,7 +36,7 @@ func TestRenderLinksCitationsAndMarksClaims(t *testing.T) {
 		`<pre class="chroma">`,
 		`<button type="button" class="mark supported" data-claim="0-0" aria-label="supported">✓</button>`,
 		`<button type="button" class="mark unsupported" data-claim="0-1" aria-label="unsupported">✗</button>`,
-		`data-focus="GPUs &#34;and&#34; &lt;TPUs&gt;"`,
+		`It was to cover: GPUs &#34;and&#34; &lt;TPUs&gt;</p></div>`,
 		`<p class="note pending">writing…</p>`,
 		`<li id="ref-1"><a href="https://go.dev/ref/spec" target="_blank" rel="noopener noreferrer">The Go &lt;Spec&gt;</a> <span class="host">go.dev</span></li>`,
 		`<a href="/uploads/0123456789abcdef0123456789abcdef01234567"`,

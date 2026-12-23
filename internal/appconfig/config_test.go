@@ -98,6 +98,7 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		{"zero slot lease", "run_state:\n  slot_lease: 0s\n"},
 		{"zero indexer queue", "indexer:\n  queue_size: 0\n"},
 		{"zero enqueue timeout", "indexer:\n  enqueue_timeout: 0s\n"},
+		{"negative facts cross_pairs_per_sweep", "facts:\n  cross_pairs_per_sweep: -1\n"},
 		{"zero facts relate_max_tokens", "facts:\n  relate_max_tokens: 0\n"},
 		{"component timeout over budget", "shutdown:\n  timeout: 5s\n  component_timeout: 10s\n"},
 		{"malformed yaml", "crawler: [\n"},

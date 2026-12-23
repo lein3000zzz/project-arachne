@@ -338,6 +338,11 @@
             </div>
           </form>
 
+          <div class="v2-field" id="counterField" hidden>
+            <span class="v2-field-label">Counter-Evidence Found</span>
+            <div id="counterFindings" class="v2-lib-list"></div>
+          </div>
+
           <div class="v2-field">
             <span class="v2-field-label">Mission Trace</span>
             <div id="missionsList" class="v2-lib-list"></div>
@@ -774,6 +779,7 @@
         wasLiveRunning = false;
         loadEntry();
         loadSuggestions();
+        loadCounterFindings();
         loadCoreTopicData().then(() => {
           if (activeLens === "map") ensureMapLoaded(true);
           if (activeLens === "sources") renderSourcesLens();
@@ -2741,7 +2747,10 @@
     });
     $("assistantAskPanel").hidden = asstTab !== "ask";
     $("assistantMissionPanel").hidden = asstTab !== "mission";
-    if (asstTab === "mission") loadMissions();
+    if (asstTab === "mission") {
+      loadMissions();
+      loadCounterFindings();
+    }
   }
 
   $("assistantTabSwitch").addEventListener("click", (e) => {
@@ -2905,6 +2914,63 @@
       $("missionsList").replaceChildren(el("p", { class: "v2-muted" }, "No missions yet."));
       syncLivePolling();
     }
+  }
+
+  // What counter-evidence missions found, kept as briefings until dismissed.
+  async function loadCounterFindings() {
+    let found = [];
+    try {
+      const res = await api(`/api/briefings?kind=counter_evidence&lab_id=${encodeURIComponent(topicID)}&limit=100`);
+      found = (res.briefings || []).filter((b) => b.action && b.status !== "dismissed");
+    } catch (_) {}
+    $("counterField").hidden = !found.length;
+    $("counterFindings").replaceChildren(...found.slice(0, 5).map(counterCard));
+  }
+
+  function counterCard(b) {
+    const stanceCls = { challenges: "v2-pill red", nuances: "v2-pill warn", supports: "v2-pill ok" };
+    const sources = b.action.sources || [];
+    const status = el("span", { class: "v2-inline-status", "aria-live": "polite" });
+    const settle = (value) => send("POST", `/api/briefings/${b.id}/status`, { status: value });
+
+    const add = sources.length ? el("button", { type: "button", class: "v2-btn primary xs", onclick: async () => {
+      add.disabled = true;
+      status.className = "v2-inline-status";
+      status.textContent = "Adding…";
+      try {
+        // One source the topic has by now would turn all of them away.
+        detail = await api(labBase);
+        const held = new Set((detail.sources || []).map((s) => s.url));
+        const fresh = sources.filter((s) => !held.has(s.url));
+        if (fresh.length) detail = await send("POST", `${labBase}/sources`, { sources: fresh });
+      } catch (err) {
+        add.disabled = false;
+        status.className = "v2-inline-status error";
+        status.textContent = err.message || "Could not add the sources";
+        return;
+      }
+      status.textContent = "In the topic: being read now";
+      settle("dismissed").catch(() => {});
+      if (activeLens === "sources") renderSourcesLens();
+    } }, `Add ${sources.length} to topic`) : null;
+
+    return el("article", { class: "v2-mission-card" },
+      el("p", {}, el("strong", {}, b.action.claim || b.title)),
+      el("ul", { class: "v2-step-list" }, (b.action.findings || []).map((f) => el("li", { class: "v2-step-item" },
+        el("span", { class: stanceCls[f.stance] || "v2-pill" }, f.stance || "unclear"),
+        el("span", {},
+          el("a", { href: f.url, target: "_blank", rel: "noopener noreferrer", title: f.snippet || null }, f.title || hostOf(f.url) || f.url),
+          f.reason ? " — " + f.reason : null)))),
+      el("div", { class: "v2-form-row" }, add,
+        el("button", { type: "button", class: "v2-btn subtle xs", onclick: async () => {
+          try {
+            await settle("dismissed");
+            loadCounterFindings();
+          } catch (err) {
+            status.className = "v2-inline-status error";
+            status.textContent = err.message;
+          }
+        } }, "Dismiss"), status));
   }
 
   function renderMissions(list) {
