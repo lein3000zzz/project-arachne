@@ -124,6 +124,20 @@ vault_auth() {
   $COMPOSE exec -T -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$ROOT_TOKEN" vault vault "$@"
 }
 
+# The broker reads its token from the env file, its clients from Vault. A token
+# given wins, one already in the env file stays, otherwise one is made up here.
+nats_token_before="$(get_env NATS_TOKEN)"
+NATS_TOKEN="${NATS_TOKEN:-$nats_token_before}"
+NATS_TOKEN="${NATS_TOKEN:-$(random_token)}"
+# Compose reads the env file with rules of its own for quotes, $ and #: with any
+# of them the broker and Vault would hold different tokens.
+case "$NATS_TOKEN" in
+  *[!A-Za-z0-9._~+/=-]*)
+    echo "NATS_TOKEN may hold only letters, digits and . _ ~ + / = - (no quotes or spaces); check $ENV_FILE" >&2
+    exit 1
+    ;;
+esac
+
 echo "==> waiting for vault"
 status=""
 for _ in $(seq 1 60); do
@@ -187,11 +201,6 @@ vault_auth kv put kv/main/postgres \
 # Left behind by the Neo4j/Kafka eras; vault-config-manager would keep loading them.
 vault_auth kv metadata delete kv/main/neo4j >/dev/null 2>&1 || true
 vault_auth kv metadata delete kv/main/kafka >/dev/null 2>&1 || true
-# The broker reads its token from the env file, its clients from Vault. A token
-# given wins, one already in the env file stays, otherwise one is made up here.
-NATS_TOKEN="${NATS_TOKEN:-$(get_env NATS_TOKEN)}"
-NATS_TOKEN="${NATS_TOKEN:-$(random_token)}"
-set_env NATS_TOKEN "$NATS_TOKEN"
 vault_auth kv put kv/main/nats \
   NATS_URL="$NATS_URL" \
   NATS_TOKEN="$NATS_TOKEN" \
@@ -285,9 +294,17 @@ set_env CONFIG_PATH "$CONFIG_PATH"
 set_env EMBEDDER "$EMBEDDER"
 set_env CHAT "$CHAT"
 set_env RERANKER "$RERANKER"
+set_env NATS_TOKEN "$NATS_TOKEN"
+# Read from Vault, and only at start: kept here for a change to recreate the
+# services on the next `make up`.
+set_env OTLP_ENDPOINT "$OTLP_ENDPOINT"
 
 # NATS was started before it had a token. Last, once the env file is complete:
 # any change to it recreates the container, and no change leaves it running.
 $COMPOSE up -d --wait --no-deps nats
+
+if [ "$NATS_TOKEN" != "$nats_token_before" ] && [ -n "$($COMPOSE ps -q crawler search 2>/dev/null || true)" ]; then
+  echo "==> the NATS token changed: crawler and search are locked out until recreated (make up does it)"
+fi
 
 echo "==> vault ready"
