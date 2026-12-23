@@ -112,7 +112,7 @@ func (h *knowledgeHandler) createConcept(w http.ResponseWriter, r *http.Request)
 	if !decodeBodyLimit(w, r, &in, "body must be JSON concept payload", maxKnowledgeBodyBytes) {
 		return
 	}
-	in.Authorship = sanitizeExternalConceptAuthorship(in.Kind, in.Authorship)
+	in = knowledge.SanitizeConceptInput(in)
 
 	user, _ := auth.UserFrom(r.Context())
 
@@ -224,6 +224,7 @@ func (h *knowledgeHandler) createEdge(w http.ResponseWriter, r *http.Request) {
 	if !decodeBodyLimit(w, r, &in, "body must be JSON: {from_concept_id, to_concept_id, relation, rationale?, authorship?, confidence?}", maxKnowledgeBodyBytes) {
 		return
 	}
+	in = knowledge.SanitizeEdgeInput(in)
 
 	user, _ := auth.UserFrom(r.Context())
 
@@ -520,18 +521,4 @@ func (h *knowledgeHandler) log() *zap.SugaredLogger {
 		return h.logger
 	}
 	return zap.NewNop().Sugar()
-}
-
-// sanitizeExternalConceptAuthorship prevents external API/MCP callers from
-// claiming system "verified" authorship on manually created concepts.
-func sanitizeExternalConceptAuthorship(kind, authorship string) string {
-	k := strings.ToLower(strings.TrimSpace(kind))
-	a := strings.ToLower(strings.TrimSpace(authorship))
-	if k == knowledge.KindUserNote || a == knowledge.AuthorshipUserNote {
-		return knowledge.AuthorshipUserNote
-	}
-	if a == "" || a == knowledge.AuthorshipVerified {
-		return knowledge.AuthorshipAgentVerified
-	}
-	return strings.TrimSpace(authorship)
 }

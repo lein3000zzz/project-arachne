@@ -62,6 +62,48 @@ func TestFocusKeepsThePartTheQuestionIsAbout(t *testing.T) {
 	}
 }
 
+func TestFocusAcrossScripts(t *testing.T) {
+	text := "The leader takes every write and gives it a place in the log. Followers copy the log in that order. " +
+		"See the 2014 survey for a list of systems. " +
+		"Raft elects a new leader when the old one goes quiet for longer than a timeout."
+
+	for _, tc := range []struct{ name, question, want string }{
+		{"no words in common", "Как упорядочены записи журнала?", "The leader takes"},
+		{"a number alone", "Что было известно в 2014 году?", "The leader takes"},
+		{"a name", "Как Raft выбирает лидера?", "Raft elects"},
+		{"a number in the same script", "What did the 2014 overview say?", "See the 2014"},
+	} {
+		if got := strings.TrimPrefix(focus(text, 90, terms(tc.question)), "… "); !strings.Contains(got, tc.want) || got == "" {
+			t.Errorf("%s: %q, want %q in it", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestFocusKeepsTheVersionAsked(t *testing.T) {
+	ru := "PostgreSQL 15 добавил команду MERGE и сжатие журнала. PostgreSQL 16 ускорил параллельные соединения и копирование. " +
+		"PostgreSQL 17 переписал очистку и сократил её память."
+	if got := focus(ru, 70, terms("Что было в PostgreSQL 17?")); !strings.Contains(got, "PostgreSQL 17") {
+		t.Errorf("focus = %q", got)
+	}
+}
+
+func TestCrossScript(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"Как работает журнал?", "How the log works", true},
+		{"Как работает WAL в PostgreSQL?", "Журнал упреждающей записи (WAL) в PostgreSQL хранит изменения.", false},
+		{"How does it work?", "How the log works", false},
+		{"2014", "Как работает журнал?", false},
+		{"", "text of some length", false},
+	} {
+		if CrossScript(tc.a, tc.b) != tc.want || CrossScript(tc.b, tc.a) != tc.want {
+			t.Errorf("CrossScript(%q, %q) != %v", tc.a, tc.b, tc.want)
+		}
+	}
+}
+
 func TestTerms(t *testing.T) {
 	if got := terms("What is the borrow checker, and what does the borrow checker do?"); !slices.Equal(got, []string{"borrow", "checker"}) {
 		t.Errorf("terms = %q", got)

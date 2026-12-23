@@ -146,12 +146,23 @@ func (s *PostgresStore) hydrateSnapshot(ctx context.Context, snap *TopicSnapshot
 		return err
 	}
 
+	joined, err := s.pagesJoinedAt(ctx, labIDs)
+	if err != nil {
+		return err
+	}
+	if joined.After(snap.LatestData) {
+		snap.LatestData = joined
+	}
+
 	if len(snap.PageURLs) > 0 {
-		facts, err := s.loadFacts(ctx, snap.PageURLs, pageTitles)
+		facts, changed, err := s.loadFacts(ctx, snap.PageURLs, pageTitles)
 		if err != nil {
 			return err
 		}
 		snap.Facts = facts
+		if changed.After(snap.LatestData) {
+			snap.LatestData = changed
+		}
 		for _, f := range facts {
 			if f.CreatedAt.After(snap.LatestData) {
 				snap.LatestData = f.CreatedAt
@@ -184,6 +195,21 @@ func (s *PostgresStore) hydrateSnapshot(ctx context.Context, snap *TopicSnapshot
 	}
 
 	return nil
+}
+
+// pagesJoinedAt is when the topics last gained a page: its facts may be older
+// than the entry and new to it all the same.
+func (s *PostgresStore) pagesJoinedAt(ctx context.Context, labIDs []string) (time.Time, error) {
+	var latest *time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT greatest(
+			(SELECT max(sp.added_at) FROM source_pages sp JOIN sources s ON s.id = sp.source_id WHERE s.lab_id = ANY($1::uuid[])),
+			(SELECT max(tp.created_at) FROM topic_pages tp WHERE tp.lab_id = ANY($1::uuid[]))
+		)`, labIDs).Scan(&latest)
+	if err != nil || latest == nil {
+		return time.Time{}, err
+	}
+	return *latest, nil
 }
 
 // descendantLabIDs returns labID together with all recursively nested child
@@ -238,26 +264,40 @@ func (s *PostgresStore) descendantLabIDs(ctx context.Context, ownerID, labID str
 	return ids, latest, nil
 }
 
-func (s *PostgresStore) loadFacts(ctx context.Context, urls []string, pageTitles map[string]string) ([]FactSnapshot, error) {
+// loadFacts reads the facts of the pages, and when one of them last went stale
+// or was linked to another.
+func (s *PostgresStore) loadFacts(ctx context.Context, urls []string, pageTitles map[string]string) ([]FactSnapshot, time.Time, error) {
+	var changed time.Time
+	latest := func(t *time.Time) {
+		if t != nil && t.After(changed) {
+			changed = *t
+		}
+	}
+
 	rows, err := s.pool.Query(ctx, `
-		SELECT f.id, f.claim, f.about, f.quote, f.url, f.created_at, f.stale_at IS NOT NULL
+		SELECT f.id, f.claim, f.about, f.quote, f.url, f.created_at, f.stale_at
 		FROM facts f
 		WHERE f.url = ANY($1)
 		ORDER BY f.stale_at IS NOT NULL, f.url, f.ordinal, f.id
 		LIMIT $2`, urls, maxSnapshotFacts)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 
 	facts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (FactSnapshot, error) {
-		var f FactSnapshot
-		err := row.Scan(&f.ID, &f.Claim, &f.About, &f.Quote, &f.URL, &f.CreatedAt, &f.Stale)
+		var (
+			f       FactSnapshot
+			staleAt *time.Time
+		)
+		err := row.Scan(&f.ID, &f.Claim, &f.About, &f.Quote, &f.URL, &f.CreatedAt, &staleAt)
+		f.Stale = staleAt != nil
+		latest(staleAt)
 		f.Title = pageTitles[f.URL]
 		f.Agree = 1
 		return f, err
 	})
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 
 	liveIDs := make([]string, 0, len(facts))
@@ -267,32 +307,36 @@ func (s *PostgresStore) loadFacts(ctx context.Context, urls []string, pageTitles
 		}
 	}
 	if len(liveIDs) == 0 {
-		return facts, nil
+		return facts, changed, nil
 	}
 
 	linkRows, err := s.pool.Query(ctx, `
-		SELECT a, b, relation
+		SELECT a, b, relation, checked_at
 		FROM fact_links
 		WHERE relation <> 'different' AND a = ANY($1) AND b = ANY($1)`, liveIDs)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	defer linkRows.Close()
 
 	var links []factLinkRow
 	for linkRows.Next() {
-		var lk factLinkRow
-		if err := linkRows.Scan(&lk.a, &lk.b, &lk.rel); err != nil {
-			return nil, err
+		var (
+			lk        factLinkRow
+			checkedAt time.Time
+		)
+		if err := linkRows.Scan(&lk.a, &lk.b, &lk.rel, &checkedAt); err != nil {
+			return nil, time.Time{}, err
 		}
+		latest(&checkedAt)
 		links = append(links, lk)
 	}
 	if err := linkRows.Err(); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 
 	applyFactLinks(facts, links)
-	return facts, nil
+	return facts, changed, nil
 }
 
 type factLinkRow struct {
@@ -518,26 +562,19 @@ func (s *PostgresStore) GetEntry(ctx context.Context, ownerID, labID string) (To
 	return s.readEntryRow(ctx, labID)
 }
 
-func (s *PostgresStore) readEntryRow(ctx context.Context, labID string) (TopicEntry, error) {
+const entryCols = `lab_id, title, summary, body_markdown, frontier_json, conflicts_json, wikilinks, version, updated_at, updated_by`
+
+func scanEntry(row pgx.Row) (TopicEntry, error) {
 	var (
 		e            TopicEntry
 		rawFrontier  []byte
 		rawConflicts []byte
 	)
-	err := s.pool.QueryRow(ctx, `
-		SELECT lab_id, title, summary, body_markdown, frontier_json, conflicts_json,
-		       wikilinks, version, updated_at, updated_by
-		FROM topic_entries
-		WHERE lab_id = $1`, labID,
-	).Scan(
+	if err := row.Scan(
 		&e.LabID, &e.Title, &e.Summary, &e.BodyMarkdown,
 		&rawFrontier, &rawConflicts, &e.Wikilinks,
 		&e.Version, &e.UpdatedAt, &e.UpdatedBy,
-	)
-	if isInvalidUUID(err) || errors.Is(err, pgx.ErrNoRows) {
-		return TopicEntry{}, ErrNotFound
-	}
-	if err != nil {
+	); err != nil {
 		return TopicEntry{}, err
 	}
 
@@ -556,11 +593,19 @@ func (s *PostgresStore) readEntryRow(ctx context.Context, labID string) (TopicEn
 	return e, nil
 }
 
-func (s *PostgresStore) UpsertEntry(ctx context.Context, ownerID string, entry TopicEntry) (TopicEntry, error) {
-	if err := s.ensureLabOwned(ctx, ownerID, entry.LabID); err != nil {
-		return TopicEntry{}, err
+func (s *PostgresStore) readEntryRow(ctx context.Context, labID string) (TopicEntry, error) {
+	e, err := scanEntry(s.pool.QueryRow(ctx, `
+		SELECT `+entryCols+`
+		FROM topic_entries
+		WHERE lab_id = $1`, labID))
+	if isInvalidUUID(err) || errors.Is(err, pgx.ErrNoRows) {
+		return TopicEntry{}, ErrNotFound
 	}
+	return e, err
+}
 
+// entryArgs are an entry's columns as written, up to the wikilinks.
+func entryArgs(entry TopicEntry) ([]any, error) {
 	frontier := entry.Frontier
 	if frontier == nil {
 		frontier = []FrontierItem{}
@@ -576,21 +621,32 @@ func (s *PostgresStore) UpsertEntry(ctx context.Context, ownerID string, entry T
 
 	rawFrontier, err := json.Marshal(frontier)
 	if err != nil {
-		return TopicEntry{}, err
+		return nil, err
 	}
 	rawConflicts, err := json.Marshal(conflicts)
+	if err != nil {
+		return nil, err
+	}
+
+	return []any{entry.LabID, entry.Title, entry.Summary, entry.BodyMarkdown, rawFrontier, rawConflicts, wikilinks}, nil
+}
+
+func (s *PostgresStore) UpsertEntry(ctx context.Context, ownerID string, entry TopicEntry) (TopicEntry, error) {
+	if err := s.ensureLabOwned(ctx, ownerID, entry.LabID); err != nil {
+		return TopicEntry{}, err
+	}
+
+	args, err := entryArgs(entry)
 	if err != nil {
 		return TopicEntry{}, err
 	}
 
 	updatedBy := strings.TrimSpace(entry.UpdatedBy)
 	if updatedBy == "" {
-		updatedBy = "deterministic"
+		updatedBy = updatedByCompiler
 	}
 
-	var saved TopicEntry
-	var outFrontier, outConflicts []byte
-	err = s.pool.QueryRow(ctx, `
+	return scanEntry(s.pool.QueryRow(ctx, `
 		INSERT INTO topic_entries (lab_id, title, summary, body_markdown, frontier_json, conflicts_json, wikilinks, version, updated_at, updated_by)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), $9)
 		ON CONFLICT (lab_id) DO UPDATE SET
@@ -603,31 +659,37 @@ func (s *PostgresStore) UpsertEntry(ctx context.Context, ownerID string, entry T
 			version = topic_entries.version + 1,
 			updated_at = now(),
 			updated_by = EXCLUDED.updated_by
-		RETURNING lab_id, title, summary, body_markdown, frontier_json, conflicts_json, wikilinks, version, updated_at, updated_by`,
-		entry.LabID, entry.Title, entry.Summary, entry.BodyMarkdown,
-		rawFrontier, rawConflicts, wikilinks, max(entry.Version, 1), updatedBy,
-	).Scan(
-		&saved.LabID, &saved.Title, &saved.Summary, &saved.BodyMarkdown,
-		&outFrontier, &outConflicts, &saved.Wikilinks,
-		&saved.Version, &saved.UpdatedAt, &saved.UpdatedBy,
-	)
+		RETURNING `+entryCols, append(args, max(entry.Version, 1), updatedBy)...))
+}
+
+func (s *PostgresStore) RefreshEntry(ctx context.Context, ownerID string, entry TopicEntry, version int) (TopicEntry, error) {
+	if err := s.ensureLabOwned(ctx, ownerID, entry.LabID); err != nil {
+		return TopicEntry{}, err
+	}
+
+	args, err := entryArgs(entry)
 	if err != nil {
 		return TopicEntry{}, err
 	}
 
-	saved.Frontier = []FrontierItem{}
-	if len(outFrontier) > 0 {
-		_ = json.Unmarshal(outFrontier, &saved.Frontier)
+	saved, err := scanEntry(s.pool.QueryRow(ctx, `
+		UPDATE topic_entries SET
+			title = $2,
+			summary = $3,
+			body_markdown = $4,
+			frontier_json = $5,
+			conflicts_json = $6,
+			wikilinks = $7,
+			version = version + ((title, summary, body_markdown, frontier_json, conflicts_json, wikilinks)
+				IS DISTINCT FROM ($2, $3, $4, $5::jsonb, $6::jsonb, $7::text[]))::int,
+			updated_at = now(),
+			updated_by = $9
+		WHERE lab_id = $1 AND version = $8 AND btrim(updated_by) IN ('', $9)
+		RETURNING `+entryCols, append(args, version, updatedByCompiler)...))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s.readEntryRow(ctx, entry.LabID)
 	}
-	saved.Conflicts = []ConflictItem{}
-	if len(outConflicts) > 0 {
-		_ = json.Unmarshal(outConflicts, &saved.Conflicts)
-	}
-	if saved.Wikilinks == nil {
-		saved.Wikilinks = []string{}
-	}
-
-	return saved, nil
+	return saved, err
 }
 
 func (s *PostgresStore) SetIntent(ctx context.Context, ownerID, labID string, intent Intent) (Intent, error) {

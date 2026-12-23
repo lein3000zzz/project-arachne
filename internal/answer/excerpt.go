@@ -34,8 +34,19 @@ func excerpt(text string, limit int) string {
 // focus cuts text like excerpt, but from the sentence where the excerpt holds
 // the most of the question's words. A chunk is about twice an excerpt, and what
 // the search matched is as often in its second half as in its first.
+//
+// In a text of another script only names and numbers can match, and a number
+// alone - a year, a footnote - says nothing of where the answer is: when no
+// name of the question is there, the excerpt is the text's beginning.
 func focus(text string, limit int, terms []string) string {
 	text = strings.TrimSpace(text)
+	if CrossScript(strings.Join(terms, " "), text) {
+		names := slices.DeleteFunc(slices.Clone(terms), func(t string) bool { return !strings.ContainsFunc(t, unicode.IsLetter) })
+		if hits(text, names) == 0 {
+			terms = nil
+		}
+	}
+
 	if limit <= 0 || utf8.RuneCountInString(text) <= limit || len(terms) == 0 {
 		return excerpt(text, limit)
 	}
@@ -51,6 +62,65 @@ func focus(text string, limit int, terms []string) string {
 	}
 
 	return best
+}
+
+// CrossScript reports whether the two texts are in different scripts, as a
+// Russian question and an English page are: their words cannot match as
+// written. A text without letters is in no script.
+func CrossScript(a, b string) bool {
+	sa, sb := scriptOf(a), scriptOf(b)
+	return sa != "" && sb != "" && sa != sb
+}
+
+type script struct {
+	name   string
+	tables []*unicode.RangeTable
+}
+
+var scripts = []script{
+	{"cyrillic", []*unicode.RangeTable{unicode.Cyrillic}},
+	{"cjk", []*unicode.RangeTable{unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul}},
+	{"arabic", []*unicode.RangeTable{unicode.Arabic}},
+	{"greek", []*unicode.RangeTable{unicode.Greek}},
+	{"hebrew", []*unicode.RangeTable{unicode.Hebrew}},
+	{"devanagari", []*unicode.RangeTable{unicode.Devanagari}},
+	{"thai", []*unicode.RangeTable{unicode.Thai}},
+	{"latin", []*unicode.RangeTable{unicode.Latin}},
+}
+
+// scriptOf is the script a text is written in. Technical prose in any other
+// script is full of Latin names and code, hardly the reverse: a sixth of the
+// letters is enough for it not to be Latin.
+func scriptOf(text string) string {
+	letters, latin := 0, len(scripts)-1
+	counts := make([]int, len(scripts))
+
+	for _, r := range text {
+		if !unicode.IsLetter(r) {
+			continue
+		}
+
+		letters++
+		if i := slices.IndexFunc(scripts, func(s script) bool { return unicode.In(r, s.tables...) }); i >= 0 {
+			counts[i]++
+		}
+	}
+
+	best := 0
+	for i := range counts[:latin] {
+		if counts[i] > counts[best] {
+			best = i
+		}
+	}
+
+	switch {
+	case counts[best] > 0 && counts[best]*6 >= letters:
+		return scripts[best].name
+	case counts[latin] > 0:
+		return scripts[latin].name
+	default:
+		return ""
+	}
 }
 
 // sentences lists where each sentence or line after the first begins.

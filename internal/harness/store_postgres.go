@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 	"web-crawler/internal/answer"
+	"web-crawler/internal/knowledge"
 	"web-crawler/internal/retrieval"
 
 	"github.com/google/uuid"
@@ -37,6 +38,8 @@ var (
 	_ PageChecker     = (*PostgresWritebackStore)(nil)
 	_ SynthesisWriter = (*PostgresWritebackStore)(nil)
 	_ ConflictLookup  = (*PostgresWritebackStore)(nil)
+
+	_ IndependenceCounter = (*PostgresWritebackStore)(nil)
 )
 
 func NewPostgresWritebackStore(pool *pgxpool.Pool, chunkLoader ChunkLoaderFunc) *PostgresWritebackStore {
@@ -155,9 +158,11 @@ func (s *PostgresWritebackStore) userHasPageAccess(ctx context.Context, userID, 
 	return allowed, nil
 }
 
-// WriteClaim stores a verified claim in facts after verifying userID has access
-// to the source page, deduplicating against any live (non-stale) fact with the
-// same URL and verbatim quote.
+// WriteClaim stores a verified claim in facts, with who submitted it, after
+// verifying userID has access to the source page. A live fact making the same
+// claim from the same quote is returned instead, unless it is another user's
+// submission, which only they see. One that merely quotes the same words is not:
+// a poor claim would keep every better one out.
 func (s *PostgresWritebackStore) WriteClaim(ctx context.Context, userID string, claim VerifiedClaim) (string, error) {
 	if s.pool == nil {
 		return "", ErrUnavailable
@@ -176,34 +181,74 @@ func (s *PostgresWritebackStore) WriteClaim(ctx context.Context, userID string, 
 		indexHash = defaultIndexHash
 	}
 
-	var existingID string
-	err = s.pool.QueryRow(ctx, `
-		SELECT id::text
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Two agents, or a client's retry, may hand in one claim at once.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, claim.URL+"\n"+claim.Quote); err != nil {
+		return "", err
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, claim
 		FROM facts
 		WHERE url = $1 AND quote = $2 AND stale_at IS NULL
-		ORDER BY created_at ASC
-		LIMIT 1`,
-		claim.URL, claim.Quote,
-	).Scan(&existingID)
-	if err == nil && existingID != "" {
-		return existingID, nil
+		  AND (submitted_by IS NULL OR submitted_by = $3::uuid)
+		ORDER BY created_at ASC, id ASC`,
+		claim.URL, claim.Quote, userID,
+	)
+	if err != nil {
+		return "", err
 	}
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, text string
+		if err := rows.Scan(&id, &text); err != nil {
+			return "", err
+		}
+		if normalizeClaim(text) == normalizeClaim(claim.Claim) {
+			return id, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
 		return "", err
 	}
 
 	var id string
-	err = s.pool.QueryRow(ctx, `
-		INSERT INTO facts (url, index_hash, ordinal, claim, about, quote, model)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+	err = tx.QueryRow(ctx, `
+		INSERT INTO facts (url, index_hash, ordinal, claim, about, quote, model, submitted_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid)
 		RETURNING id::text`,
-		claim.URL, indexHash, claim.Ordinal, claim.Claim, claim.About, claim.Quote, claim.Model,
+		claim.URL, indexHash, claim.Ordinal, claim.Claim, claim.About, claim.Quote, claim.Model, userID,
 	).Scan(&id)
 	if err != nil {
 		return "", err
 	}
 
-	return id, nil
+	return id, tx.Commit(ctx)
+}
+
+// normalizeClaim sets aside case, spacing and closing punctuation. Signs inside
+// stay: "p < 0.05" and "p > 0.05" are different claims.
+func normalizeClaim(claim string) string {
+	return strings.TrimRight(strings.ToLower(strings.Join(strings.Fields(claim), " ")), " .!?…")
+}
+
+// IndependentTexts counts the distinct texts behind urls by their sketches.
+func (s *PostgresWritebackStore) IndependentTexts(ctx context.Context, urls []string) (int, error) {
+	if s.pool == nil {
+		return 0, ErrUnavailable
+	}
+
+	sketches, err := knowledge.NewPostgresStore(s.pool).Sketches(ctx, urls)
+	if err != nil {
+		return 0, err
+	}
+	return knowledge.CountIndependentTexts(urls, sketches), nil
 }
 
 // ContradictionsForFacts loads live opposing facts linked via 'contradict'
@@ -629,16 +674,14 @@ func summarizeMarkdown(body string, maxRunes int) string {
 	return trimmed
 }
 
+// formatEncyclopediaBody ends the body with the sources its citations point to,
+// in place of any list it came with.
 func formatEncyclopediaBody(body string, sources []answer.Source) string {
-	trimmed := strings.TrimSpace(body)
+	trimmed := stripSourceLists(body)
 	if len(sources) == 0 {
 		if trimmed == "" {
 			return ""
 		}
-		return trimmed + "\n"
-	}
-
-	if hasPersistedSources(trimmed, sources) {
 		return trimmed + "\n"
 	}
 
@@ -654,22 +697,4 @@ func formatEncyclopediaBody(body string, sources []answer.Source) string {
 		fmt.Fprintf(&b, "%d. [%s](<%s>)\n", src.N, label, src.URL)
 	}
 	return b.String()
-}
-
-func hasPersistedSources(body string, sources []answer.Source) bool {
-	lower := strings.ToLower(body)
-	idx := strings.Index(lower, "## sources")
-	if idx < 0 {
-		idx = strings.Index(lower, "## references")
-	}
-	if idx < 0 {
-		return false
-	}
-	tail := body[idx:]
-	for _, src := range sources {
-		if src.URL != "" && !strings.Contains(tail, src.URL) {
-			return false
-		}
-	}
-	return true
 }

@@ -65,31 +65,70 @@ var clauseConnectorPhrases = []string{
 	"а также", "при этом", "тогда как", "кроме того",
 }
 
-var anaphoraWords = map[string]bool{
-	"it": true, "its": true, "they": true, "them": true, "their": true, "theirs": true,
-	"this": true, "that": true, "those": true, "these": true,
-	"he": true, "him": true, "his": true, "she": true, "her": true, "hers": true,
-	"both": true, "former": true, "latter": true, "why": true, "elaborate": true,
-	"same": true, "above": true, "previous": true, "earlier": true,
-	"он": true, "она": true, "оно": true, "они": true,
-	"его": true, "её": true, "ее": true, "их": true,
-	"ему": true, "ей": true, "им": true, "нём": true, "нем": true, "ней": true, "них": true,
-	"это": true, "этого": true, "этому": true, "этом": true, "этой": true, "эту": true,
-	"эти": true, "этих": true, "этот": true, "эта": true,
-	"то": true, "того": true, "том": true, "та": true, "те": true, "тех": true,
-	"оба": true, "обе": true, "обоих": true,
-	"подробнее": true, "почему": true, "зачем": true,
-}
+// Words that may stand for something named elsewhere.
+var anaphoraWords = wordSet(`
+	it its they them their theirs this that those these he him his she her hers both same above previous earlier
+	он она оно они его её ее их ему ей им ими него неё нее нём нем ней ним них ними
+	это этого этому этом этой эту эти этих этим этими этот эта то того тому том тот той та те тех теми оба обе обоих обеих`)
+
+var (
+	demonstratives = wordSet(`this that these those это этого этому этом этой эту эти этих этим этими этот эта`)
+	distal         = wordSet(`то того тому том тот той та те тех теми`)
+	possessives    = wordSet(`its their theirs his hers`)
+	comparatives   = wordSet(`same above previous earlier`)
+	// "This year" points at the calendar.
+	timeWords = wordSet(`
+		year years month months week weeks day days decade decades century morning night weekend season
+		summer winter spring autumn quarter moment
+		год года году месяц месяца месяце неделя неделе неделю день дня дни век веке раз момент момента квартал квартале`)
+	// "Those who", "то, что": what they stand for comes next.
+	openers = wordSet(`who whose which that with что чтобы кто как где когда который которая которое которые есть`)
+	// What a clause with "that" hangs on: "guarantee that", "true that".
+	clauseTakers = wordSet(`
+		guarantee guarantees know knows say says said show shows shown prove proves proven mean means ensure ensures
+		claim claims suggest suggests think thinks believe believes find found argue argues assume assumes imply implies
+		indicate indicates report reports confirm confirms fact evidence idea hypothesis theory proof true possible
+		likely clear sure certain it so such`)
+	// "Is it safe to take X", "why is it so hard to cure X": it stands for the
+	// rest of the sentence.
+	expletives = wordSet(`
+		possible impossible true safe legal illegal necessary important likely hard easy difficult dangerous common
+		normal good bad better best ok okay required recommended healthy ethical feasible
+		take takes cost costs make makes matter mean hurt that`)
+	weatherWords = wordSet(`dark cold colder hot hotter warm warmer rain raining snow snowing windy`)
+	degreeWords  = wordSet(`so too very more less much really still`)
+
+	prepositions = wordSet(`
+		in on at for with under over without during by from to of as via through per about than against up out off down
+		в во на для при с со без под над через из от до по у к ко о об про`)
+	questionWords = wordSet(`what which whom whose чём чем чего кого ком какой какая какое какие каком какую каких`)
+	clauseWords   = wordSet(`
+		and but or if when while because since although though after before whereas then
+		и а но или если когда пока потому поскольку хотя затем`)
+	persons = wordSet(`i you we my our я ты вы мы мне нам мой моя моё мое мои наш наша наше наши`)
+	// "Compared to Kafka", "согласно Google": named beside the subject, not as it.
+	asides = wordSet(`compared unlike besides except apart according кроме помимо согласно судя`)
+	// "Safe to take daily", "take to see results": no object of the verb.
+	notObjects = wordSet(`every each daily long again raw effect results while`)
+	// "Why is the second one better", "why use X then": of a list, or a choice, before.
+	listed     = wordSet(`second third второй вторая второе вторые третий третья третье последний последняя первый первая первое тогда`)
+	bareDegree = wordSet(`faster slower better worse cheaper быстрее медленнее лучше хуже дешевле`)
+	whyWords   = wordSet(`why почему зачем`)
+	stubs      = wordSet(`isn doesn didn wasn weren aren don won hasn haven hadn couldn shouldn wouldn many much`)
+	// Said about the last answer, before the question.
+	ackWords = wordSet(`
+		ok okay thanks thank great cool nice interesting right understood sure hmm
+		ок хорошо спасибо понятно понял поняла ясно ладно интересно отлично`)
+)
 
 var followUpPhrases = []string{
-	"it's", "what about", "how about", "and what", "and how", "and why",
-	"and when", "and where", "but what", "so what", "more details",
-	"tell me more", "expand on", "dig deeper", "go deeper", "explain more",
-	"explain further", "what else", "any caveats", "any downsides", "which one",
-	"а что", "а как", "а почему", "а зачем", "а где", "а когда",
-	"и что", "что ещё", "что еще", "как насчёт", "как насчет",
-	"расскажи подробнее", "ещё подробнее", "еще подробнее",
+	"what about", "how about", "more details", "tell me more", "expand on", "elaborate", "dig deeper", "go deeper",
+	"explain more", "explain further", "what else", "the former", "the latter",
+	"как насчёт", "как насчет", "что насчёт", "что насчет", "что ещё", "что еще", "подробнее",
 }
+
+// Ask about what was listed before, unless the question says of what.
+var pickPhrases = []string{"which one", "any caveats", "any downsides"}
 
 var leadingFollowUpWords = map[string]bool{
 	"and": true, "or": true, "but": true, "so": true, "also": true, "plus": true,
@@ -218,44 +257,325 @@ func countDistinctConnectors(lower string, toks []string) int {
 }
 
 // NeedsContextualization reports whether a follow-up question appears to depend
-// on prior turns (via pronouns, ellipses, or conversational cues) rather than
-// standing on its own.
+// on prior turns rather than standing on its own: it opens as a continuation, is
+// too short to say what it is about, or has a word standing for something it
+// does not name. "Why" and "this" alone prove nothing. A needless rewrite costs
+// a call and a missed one costs the subject, so doubt counts as dependence.
 func NeedsContextualization(question string) bool {
-	q := strings.TrimSpace(question)
-	if q == "" {
+	clauses := askedClauses(stripTagTokens(question))
+	if len(clauses) == 0 {
 		return false
 	}
 
-	stripped := stripTagTokens(q)
-	if stripped == "" {
-		return false
+	var all []askedWord
+	for _, c := range clauses {
+		all = append(all, c.words...)
 	}
 
-	lower := strings.ToLower(stripped)
-	toks := words(lower)
-	if len(toks) == 0 {
-		return false
-	}
+	lower := strings.ToLower(question)
+	inPhrase := func(p string) bool { return containsPhrase(lower, p) }
 
-	for _, phrase := range followUpPhrases {
-		if containsPhrase(lower, phrase) {
-			return true
-		}
-	}
-
-	if leadingFollowUpWords[toks[0]] {
+	switch {
+	// "Benchmarks?", "Memory usage?" go on about the thread's subject.
+	case len(all) <= 2, leadingFollowUpWords[all[0].text], slices.ContainsFunc(followUpPhrases, inPhrase):
+		return true
+	case whyWords[all[0].text] && asksWhyOfBefore(all):
 		return true
 	}
 
-	for _, t := range toks {
-		if anaphoraWords[t] {
+	explained := func(i int) bool { return clauses[i].colon && i+1 < len(clauses) && saysWhat(clauses[i+1].words, 1) }
+
+	if slices.ContainsFunc(pickPhrases, inPhrase) {
+		downsidesOf := !inPhrase("which one") && slices.ContainsFunc(all, func(w askedWord) bool { return w.name })
+		if !downsidesOf && !explained(0) {
 			return true
 		}
 	}
 
-	// Short fragments (1–2 words like "Benchmarks?" or "Cost?") are typically
-	// elliptical follow-ups against the active thread subject.
-	return len(toks) <= 2
+	for i, clause := range clauses {
+		if i > 0 && clauses[i-1].namesSubject() {
+			return false
+		}
+
+		var following string
+		if i+1 < len(clauses) {
+			following = clauses[i+1].words[0].text
+		}
+
+		for j := range clause.words {
+			if !explained(i) && refersBack(clause.words, j, i > 0, following) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// asksWhyOfBefore: "why so slow", "why is the second option better", "why is
+// Redis faster", "why not use Redis instead".
+func asksWhyOfBefore(all []askedWord) bool {
+	if len(all) <= 3 && !saysWhat(all, 2) || bareDegree[all[len(all)-1].text] {
+		return true
+	}
+
+	for i, w := range all {
+		if listed[w.text] && !w.name || w.text == "instead" && (i+1 == len(all) || all[i+1].text != "of") {
+			return true
+		}
+	}
+
+	return false
+}
+
+// askedWord is a word of a question. A name is a proper one, an acronym or a
+// version; code is quoted as written, and stands for nothing but itself.
+type askedWord struct {
+	text       string
+	name, code bool
+}
+
+type askedClause struct {
+	words []askedWord
+	// A colon or a dash follows: the next clause says what this one is about.
+	colon bool
+}
+
+// askedClauses cuts a question into clauses, what was said about the last
+// answer left out.
+func askedClauses(question string) []askedClause {
+	var (
+		out     []askedClause
+		current askedClause
+		first   = true
+		// A sentence opens with a capital, name or not.
+		opening = true
+		russian = scriptOf(question) == "cyrillic"
+		shouted = strings.ToUpper(question) == question
+	)
+
+	cut := func(colon bool) {
+		if len(current.words) > 0 {
+			current.colon = colon
+			out = append(out, current)
+			current = askedClause{}
+		}
+	}
+
+	for _, field := range strings.Fields(question) {
+		core := strings.TrimFunc(field, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '`' })
+		code := strings.ContainsAny(core, "`._(") || inQuotes(field)
+		runes := []rune(core)
+		name := code || strings.ContainsFunc(core, unicode.IsDigit) ||
+			!shouted && len(runes) > 1 && slices.ContainsFunc(runes[1:], unicode.IsUpper) ||
+			!shouted && !opening && len(runes) > 0 && unicode.IsUpper(runes[0]) ||
+			russian && strings.ContainsFunc(core, func(r rune) bool { return unicode.Is(unicode.Latin, r) })
+
+		parts := strings.FieldsFunc(core, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+		// "Что-то", "как-то": a particle, not "то".
+		if n := len(parts); n > 1 && strings.EqualFold(parts[n-1], "то") {
+			parts = parts[:n-1]
+		}
+
+		for i, part := range parts {
+			w := strings.ToLower(part)
+			if first && ackWords[w] {
+				continue
+			}
+			first = false
+
+			if i == 0 && clauseWords[w] {
+				cut(false)
+			}
+			// "IT" and "US" are names, "it" and "us" are not.
+			acronym := !shouted && len([]rune(part)) > 1 && strings.ToUpper(part) == part
+			current.words = append(current.words, askedWord{text: w, name: name && (!stopWords[w] || acronym), code: code})
+
+			// "Because of it", "after that": no clause of its own.
+			if n := len(current.words); n == 2 && len(out) > 0 && (w == "of" || demonstratives[w]) &&
+				slices.Contains([]string{"because", "after", "before", "since"}, current.words[0].text) {
+				current.words = append(out[len(out)-1].words, current.words...)
+				out = out[:len(out)-1]
+			}
+		}
+
+		last, _ := utf8.DecodeLastRuneInString(field)
+		opening = opening && len(parts) == 0 || strings.ContainsRune(".!?", last)
+
+		switch {
+		case last == ':' || core == "" && strings.ContainsRune("—–-", last):
+			cut(true)
+		case strings.ContainsRune(",;.!?", last):
+			cut(false)
+		}
+	}
+	cut(false)
+
+	return out
+}
+
+// inQuotes says whether the word stands in quotation marks of its own.
+func inQuotes(field string) bool {
+	runes := []rune(strings.TrimRight(field, ",;:.!?"))
+	return len(runes) > 2 && strings.ContainsRune("'\"“‘«", runes[0]) && strings.ContainsRune("'\"”’»", runes[len(runes)-1])
+}
+
+// namesSubject says whether a pronoun in the next clause may stand for
+// something in this one: a name, a thing introduced ("if a replica dies",
+// "what is consensus"), or enough of them. Not "what happens if", nor a
+// circumstance ("for large files"), nor what the asker does ("if I use X").
+func (c askedClause) namesSubject() bool {
+	w := c.words
+	if prepositions[w[0].text] && (len(w) < 2 || !questionWords[w[1].text]) || asides[w[0].text] ||
+		len(w) <= 3 && (w[0].text == "after" || w[0].text == "before") {
+		return false
+	}
+
+	defines := len(w) > 2 && !slices.ContainsFunc(w, func(a askedWord) bool { return a.text == "the" }) &&
+		(slices.Contains([]string{"what", "who"}, w[0].text) && slices.Contains([]string{"is", "are", "was", "were"}, w[1].text) ||
+			slices.Contains([]string{"что", "кто"}, w[0].text) && strings.HasPrefix(w[1].text, "так"))
+
+	for i, a := range w {
+		switch {
+		case persons[a.text]:
+			return false
+		case a.name, (a.text == "a" || a.text == "an") && i+1 < len(w):
+			return true
+		}
+	}
+
+	return defines && saysWhat(w[2:], 1) || saysWhat(w, 3)
+}
+
+// saysWhat says whether the words name what they are about: a name, or enough
+// words of substance. "How fast" is a measure of something, not a subject.
+func saysWhat(list []askedWord, enough int) bool {
+	n := 0
+
+	for i, w := range list {
+		if w.name {
+			return true
+		}
+
+		measure := stubs[w.text] || i > 0 && (list[i-1].text == "how" || list[i-1].text == "насколько")
+		if !measure && !stopWords[w.text] && !anaphoraWords[w.text] && !clauseWords[w.text] && utf8.RuneCountInString(w.text) >= 3 {
+			n++
+		}
+	}
+
+	return n >= enough
+}
+
+// refersBack says whether word i of a clause stands for something from an
+// earlier turn, the clause before having named no subject. In one clause a
+// pronoun and what it stands for hardly ever meet.
+func refersBack(clause []askedWord, i int, later bool, following string) bool {
+	w := clause[i].text
+	if !anaphoraWords[w] || clause[i].code || clause[i].name {
+		return false
+	}
+
+	var prev, next askedWord
+	if i > 0 {
+		prev = clause[i-1]
+	}
+	if i+1 < len(clause) {
+		next = clause[i+1]
+	}
+	before, after := clause[:i], clause[i+1:]
+
+	switch {
+	// "This year" is on the calendar, "that year" in the last answer.
+	case demonstratives[w] && timeWords[next.text]:
+		return w == "that" || w == "those" || w == "этот"
+	case w == "this" && (next.text == "keyword" || next.text == "pointer" || next.text == "binding"):
+		return false
+	case w == "both":
+		return !next.name || following != "and"
+	case w == "it":
+		return !expletive(after)
+	case w == "that":
+		plural := !clauseTakers[prev.text] && len(prev.text) > 4 && strings.HasSuffix(prev.text, "s") && !stopWords[prev.text]
+		return !(clauseTakers[prev.text] || plural) || !saysWhat(after, 2) || prepositions[next.text]
+	case (w == "those" || w == "these") && openers[next.text]:
+		return false
+	// "То же самое", but "то же, что и".
+	case distal[w] && next.text == "же":
+		return following != "что" && following != "как" && (len(after) < 2 || after[1].text != "что" && after[1].text != "как")
+	case distal[w]:
+		return !openers[next.text] && next.text != "" && (i > 0 || !later)
+	case comparatives[w]:
+		as := slices.ContainsFunc(after, func(a askedWord) bool { return a.text == "as" })
+		return !(w == "same" && as && following != "before" || w == "earlier" && next.text == "than")
+	case possessives[w]:
+		if slices.ContainsFunc(before, func(a askedWord) bool { return a.name }) {
+			return false
+		}
+		owners := slices.ContainsFunc(before, func(a askedWord) bool {
+			return len(a.text) > 3 && strings.HasSuffix(a.text, "s") && saysWhat([]askedWord{a}, 1)
+		})
+		return w != "their" || !owners || prepositions[prev.text]
+	default:
+		return true
+	}
+}
+
+// expletive says whether an "it" followed by these words stands for them:
+// "safe to take ibuprofen", but not "safe to use in production", which leaves
+// open what is used.
+func expletive(after []askedWord) bool {
+	for len(after) > 0 && degreeWords[after[0].text] {
+		after = after[1:]
+	}
+	if len(after) == 0 {
+		return false
+	}
+
+	w, rest := after[0].text, after[1:]
+	switch {
+	case weatherWords[w]:
+		return saysWhat(rest, 1)
+	case w == "called":
+		return slices.ContainsFunc(rest, func(a askedWord) bool { return a.name })
+	case w == "worth":
+		return len(rest) > 1 && strings.HasSuffix(rest[0].text, "ing") && !prepositions[rest[1].text] && saysWhat(rest[1:], 1)
+	case w == "that":
+		return saysWhat(rest, 2)
+	case !expletives[w] && !strings.HasSuffix(w, "er"):
+		return false
+	}
+
+	for i, a := range rest {
+		switch a.text {
+		case "that", "whether", "if", "when":
+			return saysWhat(rest[i+1:], 2)
+		case "to":
+			verb := i + 1
+			if verb < len(rest) && strings.HasSuffix(rest[verb].text, "ly") {
+				verb++
+			}
+			if verb+1 >= len(rest) {
+				return false
+			}
+			object := rest[verb+1:]
+			o := object[0].text
+			if prepositions[o] || notObjects[o] || strings.HasSuffix(o, "ly") || strings.HasSuffix(o, "ing") {
+				return false
+			}
+			return saysWhat(object, 1) && object[len(object)-1].text != "one"
+		}
+	}
+
+	return false
+}
+
+func wordSet(list string) map[string]bool {
+	set := map[string]bool{}
+	for _, w := range strings.Fields(list) {
+		set[w] = true
+	}
+
+	return set
 }
 
 // ContextualizeQuery rewrites a follow-up question into a standalone search

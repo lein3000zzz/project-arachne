@@ -3,6 +3,7 @@ package knowledge
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,6 +24,10 @@ func WithPageVerifier(v PageVerifier) Option {
 	return func(s *Service) { s.verifier = v }
 }
 
+func WithSketchSource(src SketchSource) Option {
+	return func(s *Service) { s.sketches = src }
+}
+
 func WithClock(fn func() time.Time) Option {
 	return func(s *Service) {
 		if fn != nil {
@@ -36,6 +41,7 @@ type Service struct {
 	facts    FactSource
 	turns    TurnSource
 	verifier PageVerifier
+	sketches SketchSource
 	now      func() time.Time
 }
 
@@ -53,6 +59,9 @@ func NewService(store KnowledgeStore, opts ...Option) *Service {
 	if pv, ok := store.(PageVerifier); ok {
 		s.verifier = pv
 	}
+	if sk, ok := store.(SketchSource); ok {
+		s.sketches = sk
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -61,7 +70,10 @@ func NewService(store KnowledgeStore, opts ...Option) *Service {
 	return s
 }
 
+// CreateConcept stores a concept someone outside the server wrote; see
+// SanitizeConceptInput for what they may not claim.
 func (s *Service) CreateConcept(ctx context.Context, ownerID string, in ConceptInput) (Concept, error) {
+	in = SanitizeConceptInput(in)
 	ownerID = strings.TrimSpace(ownerID)
 	title := strings.TrimSpace(in.Title)
 	if ownerID == "" {
@@ -72,7 +84,7 @@ func (s *Service) CreateConcept(ctx context.Context, ownerID string, in ConceptI
 	}
 
 	kind := strings.TrimSpace(in.Kind)
-	authorship := strings.TrimSpace(in.Authorship)
+	authorship := in.Authorship
 
 	if kind == "" {
 		if authorship == AuthorshipUserNote {
@@ -85,20 +97,8 @@ func (s *Service) CreateConcept(ctx context.Context, ownerID string, in ConceptI
 		return Concept{}, fmt.Errorf("%w: unknown kind %q", ErrInvalid, kind)
 	}
 
-	if authorship == "" {
-		if kind == KindUserNote {
-			authorship = AuthorshipUserNote
-		} else {
-			authorship = AuthorshipVerified
-		}
-	}
 	if !ValidAuthorship(authorship) {
 		return Concept{}, fmt.Errorf("%w: unknown authorship %q", ErrInvalid, authorship)
-	}
-
-	// User notes can never claim verified authorship, and verified entries cannot be kind user_note.
-	if kind == KindUserNote || authorship == AuthorshipUserNote {
-		authorship = AuthorshipUserNote
 	}
 
 	sourceURLs := normalizeStrings(in.SourceURLs)
@@ -107,9 +107,13 @@ func (s *Service) CreateConcept(ctx context.Context, ownerID string, in ConceptI
 	tags := normalizeTags(in.Tags)
 	openQuestions := normalizeStrings(in.OpenQuestions)
 
-	independentTexts := in.IndependentTexts
-	if independentTexts <= 0 {
-		independentTexts = len(sourceURLs)
+	// A note's sources are not checked, so they count for nothing.
+	independentTexts := 0
+	if authorship != AuthorshipUserNote {
+		var err error
+		if independentTexts, err = s.independentTexts(ctx, sourceURLs); err != nil {
+			return Concept{}, err
+		}
 	}
 
 	status := strings.TrimSpace(in.EpistemicStatus)
@@ -119,9 +123,8 @@ func (s *Service) CreateConcept(ctx context.Context, ownerID string, in ConceptI
 		if err := s.enforceGrounded(ctx, ownerID, kind, sourceURLs, factIDs); err != nil {
 			return Concept{}, err
 		}
-		if status == "" {
-			status = deriveEpistemicStatus(kind, in.Contested, independentTexts)
-		}
+		derived := deriveEpistemicStatus(kind, in.Contested, independentTexts)
+		status = claimedStatus(cmp.Or(status, derived), derived)
 		if !ValidStatus(status) || status == StatusPersonal {
 			return Concept{}, fmt.Errorf("%w: invalid epistemic_status %q for %s concept", ErrInvalid, status, authorship)
 		}
@@ -161,6 +164,8 @@ func (s *Service) CreateConcept(ctx context.Context, ownerID string, in ConceptI
 	return s.store.CreateConcept(ctx, c)
 }
 
+// UpdateConcept applies an outside edit. Editing what the server vouched for
+// costs a verified concept its authorship; its sources, driver and model stay.
 func (s *Service) UpdateConcept(ctx context.Context, ownerID, conceptID string, upd ConceptUpdate) (Concept, error) {
 	ownerID = strings.TrimSpace(ownerID)
 	conceptID = strings.TrimSpace(conceptID)
@@ -168,81 +173,174 @@ func (s *Service) UpdateConcept(ctx context.Context, ownerID, conceptID string, 
 		return Concept{}, fmt.Errorf("%w: owner_id and concept_id are required", ErrInvalid)
 	}
 
-	existing, err := s.store.GetConcept(ctx, ownerID, conceptID)
+	for attempt := 1; ; attempt++ {
+		saved, err := s.applyUpdate(ctx, ownerID, conceptID, upd)
+		if attempt == 3 || !errors.Is(err, ErrConflict) {
+			return saved, err
+		}
+	}
+}
+
+func (s *Service) applyUpdate(ctx context.Context, ownerID, conceptID string, upd ConceptUpdate) (Concept, error) {
+	before, err := s.store.GetConcept(ctx, ownerID, conceptID)
 	if err != nil {
 		return Concept{}, err
 	}
-
-	sourcesChanged := false
+	after := before
 
 	if upd.Title != nil {
 		title := strings.TrimSpace(*upd.Title)
 		if title == "" {
 			return Concept{}, fmt.Errorf("%w: title cannot be empty", ErrInvalid)
 		}
-		existing.Title = title
+		after.Title = title
 	}
 	if upd.Kind != nil {
 		kind := strings.TrimSpace(*upd.Kind)
 		if !ValidKind(kind) {
 			return Concept{}, fmt.Errorf("%w: unknown kind %q", ErrInvalid, kind)
 		}
-		if existing.Authorship != AuthorshipUserNote && kind == KindUserNote {
-			existing.Authorship = AuthorshipUserNote
+		if kind == KindUserNote {
+			after.Authorship = AuthorshipUserNote
 		}
-		existing.Kind = kind
+		after.Kind = kind
 	}
 	if upd.Summary != nil {
-		existing.Summary = strings.TrimSpace(*upd.Summary)
+		after.Summary = strings.TrimSpace(*upd.Summary)
 	}
 	if upd.BodyMarkdown != nil {
-		existing.BodyMarkdown = strings.TrimSpace(*upd.BodyMarkdown)
+		after.BodyMarkdown = strings.TrimSpace(*upd.BodyMarkdown)
 	}
 	if upd.OpenQuestions != nil {
-		existing.OpenQuestions = normalizeStrings(*upd.OpenQuestions)
+		after.OpenQuestions = normalizeStrings(*upd.OpenQuestions)
 	}
 	if upd.Tags != nil {
-		existing.Tags = normalizeTags(*upd.Tags)
+		after.Tags = normalizeTags(*upd.Tags)
 	}
 	if upd.SourceURLs != nil {
-		existing.SourceURLs = normalizeStrings(*upd.SourceURLs)
-		sourcesChanged = true
+		after.SourceURLs = normalizeStrings(*upd.SourceURLs)
 	}
 	if upd.FactIDs != nil {
-		existing.FactIDs = normalizeStrings(*upd.FactIDs)
-		sourcesChanged = true
+		after.FactIDs = normalizeStrings(*upd.FactIDs)
 	}
 	if upd.TopicIDs != nil {
-		existing.TopicIDs = normalizeStrings(*upd.TopicIDs)
+		after.TopicIDs = normalizeStrings(*upd.TopicIDs)
 	}
 	if upd.Contested != nil {
-		existing.Contested = *upd.Contested
+		after.Contested = *upd.Contested
 	}
-	if upd.IndependentTexts != nil {
-		existing.IndependentTexts = max(0, *upd.IndependentTexts)
-	} else if sourcesChanged {
-		existing.IndependentTexts = len(existing.SourceURLs)
+	if before.Contested && !after.Contested {
+		if after.Contested, err = s.contradicted(ctx, ownerID, after.FactIDs); err != nil {
+			return Concept{}, err
+		}
 	}
 
-	if existing.Authorship == AuthorshipUserNote {
-		existing.EpistemicStatus = StatusPersonal
-	} else {
-		if err := s.enforceGrounded(ctx, ownerID, existing.Kind, existing.SourceURLs, existing.FactIDs); err != nil {
+	evidenceChanged := before.Contested != after.Contested
+	if !sameStrings(before.SourceURLs, after.SourceURLs) {
+		evidenceChanged = true
+		distinct, err := s.independentTexts(ctx, after.SourceURLs)
+		if err != nil {
 			return Concept{}, err
+		}
+		// Bootstrap counts texts agreeing on one claim, fewer than the sources it
+		// lists. An edit moves that count by the sources it brings and takes.
+		added := len(without(after.SourceURLs, before.SourceURLs))
+		removed := len(without(before.SourceURLs, after.SourceURLs))
+		after.IndependentTexts = min(distinct, max(before.IndependentTexts+added-removed, 1))
+	}
+
+	if after.Authorship != AuthorshipUserNote {
+		derived := deriveEpistemicStatus(after.Kind, after.Contested, after.IndependentTexts)
+		if evidenceChanged {
+			after.EpistemicStatus = derived
 		}
 		if upd.EpistemicStatus != nil {
 			status := strings.TrimSpace(*upd.EpistemicStatus)
 			if !ValidStatus(status) || status == StatusPersonal {
 				return Concept{}, fmt.Errorf("%w: invalid epistemic_status %q", ErrInvalid, status)
 			}
-			existing.EpistemicStatus = status
-		} else if upd.Contested != nil || sourcesChanged {
-			existing.EpistemicStatus = deriveEpistemicStatus(existing.Kind, existing.Contested, existing.IndependentTexts)
+			if status != before.EpistemicStatus {
+				after.EpistemicStatus = claimedStatus(status, derived)
+			}
 		}
 	}
 
-	existing.UpdatedAt = s.now()
-	return s.store.UpdateConcept(ctx, existing)
+	after.Authorship = editedAuthorship(before, after, upd.ByAgent)
+	if after.DriverName == compiledMark && contentEdited(before, after) {
+		after.DriverName = ""
+	}
+	if after.Authorship == AuthorshipUserNote {
+		after.EpistemicStatus = StatusPersonal
+		after.IndependentTexts = 0
+	} else if err := s.enforceStillGrounded(ctx, ownerID, before, after); err != nil {
+		return Concept{}, err
+	}
+
+	after.UpdatedAt = s.now()
+	return s.store.UpdateConcept(ctx, after, before.UpdatedAt)
+}
+
+// contradicted says whether the ledger holds a live contradiction among facts.
+func (s *Service) contradicted(ctx context.Context, ownerID string, factIDs []string) (bool, error) {
+	if s.facts == nil || len(factIDs) < 2 {
+		return false, nil
+	}
+	live, err := s.store.FactsByIDs(ctx, ownerID, factIDs)
+	if err != nil {
+		return false, err
+	}
+	ids := make([]string, len(live))
+	for i, f := range live {
+		ids[i] = f.ID
+	}
+	found, err := s.facts.ListContradictions(ctx, ids)
+	return len(found) > 0, err
+}
+
+// enforceStillGrounded checks only the evidence an edit touched: a fact that
+// went stale since must not block renaming the concept it once supported.
+func (s *Service) enforceStillGrounded(ctx context.Context, ownerID string, before, after Concept) error {
+	total := len(after.SourceURLs) + len(after.FactIDs)
+	if total == 0 {
+		if after.Kind == KindQuestion {
+			return nil
+		}
+		return ErrUngrounded
+	}
+
+	addedURLs := without(after.SourceURLs, before.SourceURLs)
+	addedFacts := without(after.FactIDs, before.FactIDs)
+	if len(addedURLs)+len(addedFacts) > 0 {
+		return s.enforceGrounded(ctx, ownerID, after.Kind, addedURLs, addedFacts)
+	}
+
+	removed := len(before.SourceURLs)+len(before.FactIDs) > total
+	if !removed || s.verifier == nil {
+		return nil
+	}
+
+	// Removing evidence may not leave a concept resting on dead ends alone.
+	validURLs, validFacts, err := s.verifier.VerifySources(ctx, ownerID, after.SourceURLs, after.FactIDs)
+	if err != nil {
+		return err
+	}
+	if validURLs+validFacts == 0 {
+		return ErrUngrounded
+	}
+	return nil
+}
+
+// independentTexts counts the distinct texts behind urls. Failing to read the
+// sketches is an error: guessing would let mirrors pass for corroboration.
+func (s *Service) independentTexts(ctx context.Context, urls []string) (int, error) {
+	if len(urls) < 2 || s.sketches == nil {
+		return len(urls), nil
+	}
+	sketches, err := s.sketches.Sketches(ctx, urls)
+	if err != nil {
+		return 0, fmt.Errorf("reading page sketches: %w", err)
+	}
+	return CountIndependentTexts(urls, sketches), nil
 }
 
 func (s *Service) enforceGrounded(ctx context.Context, ownerID, kind string, sourceURLs, factIDs []string) error {
@@ -393,7 +491,10 @@ func (s *Service) DeleteConcept(ctx context.Context, ownerID, conceptID string) 
 	return s.store.DeleteConcept(ctx, ownerID, conceptID)
 }
 
+// CreateEdge links two concepts on an outside caller's word: agent_verified at
+// most, and only between concepts that rest on evidence themselves.
 func (s *Service) CreateEdge(ctx context.Context, ownerID string, in EdgeInput) (Edge, error) {
+	in = SanitizeEdgeInput(in)
 	ownerID = strings.TrimSpace(ownerID)
 	fromID := strings.TrimSpace(in.FromConceptID)
 	toID := strings.TrimSpace(in.ToConceptID)
@@ -409,10 +510,7 @@ func (s *Service) CreateEdge(ctx context.Context, ownerID string, in EdgeInput) 
 		return Edge{}, fmt.Errorf("%w: unknown relation %q", ErrInvalid, rel)
 	}
 
-	authorship := strings.TrimSpace(in.Authorship)
-	if authorship == "" {
-		authorship = AuthorshipUserNote
-	}
+	authorship := in.Authorship
 	if !ValidAuthorship(authorship) {
 		return Edge{}, fmt.Errorf("%w: unknown authorship %q", ErrInvalid, authorship)
 	}
@@ -424,11 +522,16 @@ func (s *Service) CreateEdge(ctx context.Context, ownerID string, in EdgeInput) 
 		conf = 1.0
 	}
 
-	if _, err := s.store.GetConcept(ctx, ownerID, fromID); err != nil {
+	from, err := s.store.GetConcept(ctx, ownerID, fromID)
+	if err != nil {
 		return Edge{}, err
 	}
-	if _, err := s.store.GetConcept(ctx, ownerID, toID); err != nil {
+	to, err := s.store.GetConcept(ctx, ownerID, toID)
+	if err != nil {
 		return Edge{}, err
+	}
+	if !restsOnEvidence(from) || !restsOnEvidence(to) {
+		authorship = AuthorshipUserNote
 	}
 
 	edge, _, err := s.store.UpsertEdge(ctx, Edge{

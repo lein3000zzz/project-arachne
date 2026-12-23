@@ -98,6 +98,26 @@ func (m *memStore) UpsertEntry(_ context.Context, ownerID string, entry TopicEnt
 	return entry, nil
 }
 
+func (m *memStore) RefreshEntry(ctx context.Context, ownerID string, entry TopicEntry, version int) (TopicEntry, error) {
+	m.mu.Lock()
+	current, ok := m.entries[entry.LabID]
+	m.mu.Unlock()
+	if !ok {
+		return TopicEntry{}, ErrNotFound
+	}
+	if current.Version != version || !isDeterministic(current) {
+		return current, nil
+	}
+	saved, err := m.UpsertEntry(ctx, ownerID, entry)
+	if err == nil && !contentDiffers(current, entry) {
+		saved.Version = version
+		m.mu.Lock()
+		m.entries[entry.LabID] = saved
+		m.mu.Unlock()
+	}
+	return saved, err
+}
+
 func (m *memStore) SetIntent(_ context.Context, ownerID, labID string, intent Intent) (Intent, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -963,5 +983,133 @@ func TestGetEntryAutoRefreshesStaleAndPlaceholderDeterministicEntries(t *testing
 	}
 	if preserved.Version != agentEntry.Version || preserved.UpdatedBy != "driver-alpha/reasoner-1" {
 		t.Fatalf("expected agent-authored entry to be preserved, got v%d updatedBy=%q", preserved.Version, preserved.UpdatedBy)
+	}
+}
+
+// racingStore has someone write an entry while the evidence is being read.
+type racingStore struct {
+	*memStore
+	during func()
+}
+
+func (r *racingStore) TopicSnapshot(ctx context.Context, ownerID, labID string) (TopicSnapshot, error) {
+	snap, err := r.memStore.TopicSnapshot(ctx, ownerID, labID)
+	if r.during != nil {
+		r.during()
+	}
+	return snap, err
+}
+
+func TestGetEntryNeverReplacesAnAgentsEntry(t *testing.T) {
+	ctx := context.Background()
+	mem := newMemStore()
+	mem.putSnapshot(TopicSnapshot{LabID: "lab", OwnerID: "o", Name: "Raft"})
+	store := &racingStore{memStore: mem}
+	svc := NewService(store)
+	if _, err := svc.RefreshEntry(ctx, "o", "lab", false); err != nil {
+		t.Fatal(err)
+	}
+
+	mem.putSnapshot(TopicSnapshot{
+		LabID: "lab", OwnerID: "o", Name: "Raft", LatestData: time.Now().Add(time.Hour),
+		Facts: []FactSnapshot{{ID: "f1", Claim: "Entries are ordered.", URL: "https://a.example/", Agree: 1}},
+	})
+	store.during = func() {
+		_, _ = mem.UpsertEntry(ctx, "o", TopicEntry{LabID: "lab", BodyMarkdown: "agent's", UpdatedBy: "driver/m"})
+		store.during = nil
+	}
+
+	got, err := svc.GetEntry(ctx, "o", "lab")
+	if err != nil || got.UpdatedBy != "driver/m" || got.Version != 2 {
+		t.Errorf("returned %+v, %v", got, err)
+	}
+	if kept := mem.entries["lab"]; kept.BodyMarkdown != "agent's" || kept.Version != 2 {
+		t.Errorf("the agent's entry became %+v", kept)
+	}
+}
+
+func TestGetEntryDropsEvidenceThatLeft(t *testing.T) {
+	ctx := context.Background()
+	store := newMemStore()
+	snap := TopicSnapshot{
+		LabID: "lab", OwnerID: "o", Name: "Raft",
+		Facts: []FactSnapshot{{ID: "f1", Claim: "Entries are ordered.", URL: "https://a.example/", Agree: 1}},
+	}
+	store.putSnapshot(snap)
+	svc := NewService(store)
+	if _, err := svc.RefreshEntry(ctx, "o", "lab", false); err != nil {
+		t.Fatal(err)
+	}
+
+	snap.Facts = nil
+	store.putSnapshot(snap)
+	for range 2 {
+		got, err := svc.GetEntry(ctx, "o", "lab")
+		if err != nil || got.Version != 2 || strings.Contains(got.BodyMarkdown, "ordered") {
+			t.Fatalf("v%d, %v:\n%s", got.Version, err, got.BodyMarkdown)
+		}
+	}
+}
+
+func TestClassifyActionInRussian(t *testing.T) {
+	for _, tc := range []struct{ instruction, want string }{
+		{"Найди контраргументы к главному выводу", ActionCounterEvidence},
+		{"Проверка ключевых утверждений", ActionCounterEvidence},
+		{"Попробуй опровергнуть этот тезис", ActionCounterEvidence},
+		{"Какие источники противоречат друг другу?", ActionCounterEvidence},
+		{"Сделай синтез по теме", ActionCurate},
+		{"Сводка по найденным источникам и исследованиям", ActionCurate},
+		{"Обнови статью энциклопедии", ActionCurate},
+		{"Исследовать тему глубже и дать сводку", ActionResearch},
+		{"Найти источники о квантовой коррекции", ActionResearch},
+		{"Фотосинтез у кактусов: найди свежие публикации", ActionResearch},
+		{"Покажи брифинг за неделю", ActionScanBriefings},
+		{"Непроверенные бесконфликтные данные", ActionCurate},
+
+		{"Найди аргументы против этого тезиса", ActionCounterEvidence},
+		{"Найди возражения против главного вывода", ActionCounterEvidence},
+		{"Найди контр-аргументы", ActionCounterEvidence},
+		{"Найди разногласия между источниками", ActionCounterEvidence},
+		{"Какие утверждения оспариваются?", ActionCounterEvidence},
+		{"Поставь под сомнение главный вывод", ActionCounterEvidence},
+		{"Проверим главный вывод", ActionCounterEvidence},
+		{"Проверяй утверждения", ActionCounterEvidence},
+		{"Критически оцени выводы", ActionCounterEvidence},
+		{"Найди исследования о критической температуре сверхпроводников", ActionResearch},
+		{"Research papers: критическая температура сверхпроводников", ActionResearch},
+		{"Найди литературу о проверке гипотез", ActionResearch},
+		{"Новые источники по теме", ActionResearch},
+		{"Найди источники и сделай summary", ActionResearch},
+		{"Исследовать тему и дать summary", ActionResearch},
+		{"Сделай сводку критически важных выводов", ActionCurate},
+		{"Подведи итоги найденных исследований", ActionCurate},
+		{"Подытожь собранные источники", ActionCurate},
+		{"Кратко изложи найденные публикации", ActionCurate},
+		{"Собери воедино выводы исследований", ActionCurate},
+		{"Сводка по research papers", ActionCurate},
+		{"Summary по источникам", ActionCurate},
+
+		{"Проверь, есть ли новые публикации", ActionResearch},
+		{"Проверь новые статьи на arXiv", ActionResearch},
+		{"Напиши статью по собранным источникам", ActionCurate},
+		{"Перескажи источники простыми словами", ActionCurate},
+		{"Убери устаревшие источники", ActionCurate},
+		{"Research Критика чистого разума", ActionResearch},
+		{"Research the Карабахский конфликт", ActionResearch},
+		{"Compile an entry on Критика чистого разума", ActionCurate},
+		{"Refresh the entry по новым источникам", ActionCurate},
+		{"Найди counter-evidence по теме", ActionCounterEvidence},
+		{"Find papers on conflict resolution", ActionCounterEvidence},
+		{"Summary of research papers", ActionResearch},
+		{"Refresh the entry", ActionCurate},
+		{"Scan for alerts", ActionScanBriefings},
+	} {
+		if got, err := classifyAction("", tc.instruction, Intent{Preset: IntentDefault}); err != nil || got != tc.want {
+			t.Errorf("%q → %q, %v; want %q", tc.instruction, got, err, tc.want)
+		}
+	}
+
+	if got, _ := classifyAction("", "Просто текст", Intent{Preset: IntentContrarian}); got != ActionCounterEvidence {
+		t.Errorf("the intent no longer decides without keywords: %q", got)
 	}
 }
