@@ -52,6 +52,9 @@ func TestBuildConnectKitClientsAndAliases(t *testing.T) {
 		if tc.wantWorker && kit.WorkerCommand == "" {
 			t.Errorf("%q: expected WorkerCommand", tc.input)
 		}
+		if tc.wantWorker && !strings.HasPrefix(kit.WorkerCommand, "arachne-worker connect --server https://research.example.org ") {
+			t.Errorf("%q: WorkerCommand = %q", tc.input, kit.WorkerCommand)
+		}
 		if !tc.wantWorker && kit.WorkerCommand != "" {
 			t.Errorf("%q: unexpected WorkerCommand: %q", tc.input, kit.WorkerCommand)
 		}

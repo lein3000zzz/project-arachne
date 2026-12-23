@@ -662,3 +662,32 @@ func TestAPageJoiningALabAfterItWasRelatedHasItsFactsComparedThere(t *testing.T)
 		t.Errorf("related, still due: %v", due)
 	}
 }
+
+func TestAPageAssignedToATopicIsDigestedOnceFetched(t *testing.T) {
+	pool := dbtest.NewPool(t)
+	ctx := context.Background()
+
+	if _, err := pool.Exec(ctx, `
+		WITH u AS (INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id),
+		l AS (INSERT INTO labs (owner_id, name) SELECT id, 'chiefs' FROM u RETURNING id)
+		INSERT INTO topic_pages (lab_id, page_url) SELECT l.id, url FROM l,
+			unnest(ARRAY['https://assigned.dev/', 'https://gone.dev/', 'https://unfetched.dev/', 'https://unreviewed.dev/', 'https://unknown.dev/']) url`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pool.Exec(ctx, `INSERT INTO pages (url, host, status) VALUES
+		('https://assigned.dev/', 'assigned.dev', 200), ('https://gone.dev/', 'gone.dev', 404), ('https://unfetched.dev/', 'unfetched.dev', NULL),
+		('https://unreviewed.dev/', 'unreviewed.dev', 200), ('https://shared.dev/', 'shared.dev', 200)`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pool.Exec(ctx, `INSERT INTO page_reviews (url, content_hash, decision, model, tool_calls, seconds)
+		SELECT 'https://' || h || '.dev/', 'r1', 'index', 'm', 0, 1 FROM unnest(ARRAY['assigned', 'gone', 'unfetched', 'unknown', 'shared']) h`); err != nil {
+		t.Fatal(err)
+	}
+
+	due, err := NewPostgresStore(pool).Due(ctx, 10)
+	if err != nil || len(due) != 1 || due[0].URL != "https://assigned.dev/" {
+		t.Errorf("due %+v, %v: the assigned page alone is fetched, reviewed and in a topic", due, err)
+	}
+}

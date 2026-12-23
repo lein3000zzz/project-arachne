@@ -114,6 +114,10 @@ func (repo *CrawlerRepo) crawlWorker(tcChan <-chan *config.Task, saverChan chan<
 // it. It is given up and the run goes on.
 const maxTaskAttempts = 3
 
+// How long a task given back waits to be tried again. The attempts above are
+// few: tried again at once, they would all go in one short outage.
+const taskRetryDelay = 5 * time.Minute
+
 // handleTask completes a task only once its work is fully done, including queueing
 // every link it found: completion counts it down and acks it, and an acked task is
 // never redelivered.
@@ -141,6 +145,8 @@ func (repo *CrawlerRepo) handleTask(task *config.Task, saverChan chan<- *data.Pa
 	switch {
 	case errors.Is(err, ErrChildrenNotSent):
 		repo.logger.Warnw("Links of a page were not queued; leaving the task for redelivery", "url", task.URL, "error", err)
+		task.Nak(taskRetryDelay)
+
 		return
 	case errors.Is(err, ErrNotAllowedByRobots):
 		note = startNote(task, RobotsNote)
@@ -262,6 +268,8 @@ func (repo *CrawlerRepo) completeTask(task *config.Task, note string) {
 	left, counted, err := repo.runStateManager.CompleteTask(ctx, task.Run.ID, task.ID, repo.settings.RunState.SlotLease.Std())
 	if err != nil {
 		repo.logger.Errorw("Failed to complete task, leaving it for redelivery", "url", task.URL, "runID", task.Run.ID, "error", err)
+		task.Nak(taskRetryDelay)
+
 		return
 	}
 
@@ -271,6 +279,13 @@ func (repo *CrawlerRepo) completeTask(task *config.Task, note string) {
 		return
 	}
 
+	// On record before the slot is free and the state gone: that record is all
+	// that keeps a redelivered copy of the run from being crawled again.
+	repo.recordFinished(task.Run, note)
+
+	ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
 	if err := repo.runStateManager.ReleaseRunSlot(ctx, task.Run.ID); err != nil {
 		repo.logger.Errorw("Failed to release run slot; it frees itself when the lease expires", "runID", task.Run.ID, "error", err)
 	}
@@ -279,13 +294,37 @@ func (repo *CrawlerRepo) completeTask(task *config.Task, note string) {
 		repo.logger.Warnw("Failed to clean up run state", "runID", task.Run.ID, "error", err)
 	}
 
-	if repo.runs != nil {
-		if err := repo.runs.Finished(ctx, task.Run, note); err != nil {
-			repo.logger.Warnw("Failed to record the end of the run", "runID", task.Run.ID, "error", err)
-		}
+	repo.logger.Infow("Run finished", "runID", task.Run.ID)
+}
+
+const (
+	recordAttempts = 3
+	recordTimeout  = 5 * time.Second
+)
+
+func (repo *CrawlerRepo) recordFinished(run *config.Run, note string) {
+	if repo.runs == nil {
+		return
 	}
 
-	repo.logger.Infow("Run finished", "runID", task.Run.ID)
+	for attempt := 1; ; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), recordTimeout)
+		err := repo.runs.Finished(ctx, run, note)
+
+		cancel()
+
+		if err == nil {
+			return
+		}
+
+		repo.logger.Warnw("Failed to record the end of the run", "runID", run.ID, "attempt", attempt, "error", err)
+
+		if attempt == recordAttempts {
+			return
+		}
+
+		time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+	}
 }
 
 func (repo *CrawlerRepo) processCrawlTask(task *config.Task) (*data.PageData, error) {

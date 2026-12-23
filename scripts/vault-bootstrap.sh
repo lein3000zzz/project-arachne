@@ -38,7 +38,7 @@ case "$PROFILE" in
     REDIS_URI=redis:6379
     POSTGRES_HOST=postgres:5432
     NATS_URL=nats://nats:4222
-    OTLP_ENDPOINT=jaeger:4318
+    JAEGER_ENDPOINT=jaeger:4318
     MILVUS_ADDR=milvus:19530
     OLLAMA_URL=http://ollama:11434/v1
     VLLM_URL=http://vllm:8000/v1
@@ -52,7 +52,7 @@ case "$PROFILE" in
     REDIS_URI=localhost:6379
     POSTGRES_HOST=localhost:5432
     NATS_URL=nats://localhost:4222
-    OTLP_ENDPOINT=localhost:4318
+    JAEGER_ENDPOINT=localhost:4318
     MILVUS_ADDR=localhost:19530
     OLLAMA_URL=http://localhost:11434/v1
     VLLM_URL=http://localhost:8001/v1
@@ -76,6 +76,15 @@ case "$EMBEDDER" in
     ;;
 esac
 EMBEDDING_BASE_URL="${EMBEDDING_BASE_URL_OVERRIDE:-$EMBEDDING_BASE_URL}"
+
+# Jaeger runs only when asked for (OBSERVABILITY=1 make up). An empty endpoint
+# turns tracing off; one nobody listens on fails every export instead.
+OTLP_ENDPOINT="${OTLP_ENDPOINT:-}"
+if [ -z "$OTLP_ENDPOINT" ]; then
+  case "${ENABLE_OBSERVABILITY:-${OBSERVABILITY:-}}" in
+    1 | true | yes) OTLP_ENDPOINT="$JAEGER_ENDPOINT" ;;
+  esac
+fi
 
 set_env() {
   python3 - "$ENV_FILE" "$1" "$2" <<'PY'
@@ -103,6 +112,10 @@ get_env() {
   sed -n "s/^$1=//p" "$ENV_FILE" | tail -1
 }
 
+random_token() {
+  openssl rand -hex 32 2>/dev/null || python3 -c 'import secrets; print(secrets.token_hex(32))'
+}
+
 vault_anon() {
   $COMPOSE exec -T -e VAULT_ADDR=http://127.0.0.1:8200 vault vault "$@"
 }
@@ -110,6 +123,20 @@ vault_anon() {
 vault_auth() {
   $COMPOSE exec -T -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$ROOT_TOKEN" vault vault "$@"
 }
+
+# The broker reads its token from the env file, its clients from Vault. A token
+# given wins, one already in the env file stays, otherwise one is made up here.
+nats_token_before="$(get_env NATS_TOKEN)"
+NATS_TOKEN="${NATS_TOKEN:-$nats_token_before}"
+NATS_TOKEN="${NATS_TOKEN:-$(random_token)}"
+# Compose reads the env file with rules of its own for quotes, $ and #: with any
+# of them the broker and Vault would hold different tokens.
+case "$NATS_TOKEN" in
+  *[!A-Za-z0-9._~+/=-]*)
+    echo "NATS_TOKEN may hold only letters, digits and . _ ~ + / = - (no quotes or spaces); check $ENV_FILE" >&2
+    exit 1
+    ;;
+esac
 
 echo "==> waiting for vault"
 status=""
@@ -174,22 +201,13 @@ vault_auth kv put kv/main/postgres \
 # Left behind by the Neo4j/Kafka eras; vault-config-manager would keep loading them.
 vault_auth kv metadata delete kv/main/neo4j >/dev/null 2>&1 || true
 vault_auth kv metadata delete kv/main/kafka >/dev/null 2>&1 || true
-if [ -n "$NATS_TOKEN" ]; then
-  vault_auth kv put kv/main/nats \
-    NATS_URL="$NATS_URL" \
-    NATS_TOKEN="$NATS_TOKEN" \
-    NATS_SUBJECT_TASKS="$NATS_SUBJECT_TASKS" \
-    NATS_SUBJECT_RUNS="$NATS_SUBJECT_RUNS" \
-    NATS_CONSUMER_TASKS="$NATS_CONSUMER_TASKS" \
-    NATS_CONSUMER_RUNS="$NATS_CONSUMER_RUNS" >/dev/null
-else
-  vault_auth kv put kv/main/nats \
-    NATS_URL="$NATS_URL" \
-    NATS_SUBJECT_TASKS="$NATS_SUBJECT_TASKS" \
-    NATS_SUBJECT_RUNS="$NATS_SUBJECT_RUNS" \
-    NATS_CONSUMER_TASKS="$NATS_CONSUMER_TASKS" \
-    NATS_CONSUMER_RUNS="$NATS_CONSUMER_RUNS" >/dev/null
-fi
+vault_auth kv put kv/main/nats \
+  NATS_URL="$NATS_URL" \
+  NATS_TOKEN="$NATS_TOKEN" \
+  NATS_SUBJECT_TASKS="$NATS_SUBJECT_TASKS" \
+  NATS_SUBJECT_RUNS="$NATS_SUBJECT_RUNS" \
+  NATS_CONSUMER_TASKS="$NATS_CONSUMER_TASKS" \
+  NATS_CONSUMER_RUNS="$NATS_CONSUMER_RUNS" >/dev/null
 vault_auth kv put kv/main/otel \
   OTLP_ENDPOINT="$OTLP_ENDPOINT" >/dev/null
 vault_auth kv put kv/main/milvus \
@@ -276,5 +294,17 @@ set_env CONFIG_PATH "$CONFIG_PATH"
 set_env EMBEDDER "$EMBEDDER"
 set_env CHAT "$CHAT"
 set_env RERANKER "$RERANKER"
+set_env NATS_TOKEN "$NATS_TOKEN"
+# Read from Vault, and only at start: kept here for a change to recreate the
+# services on the next `make up`.
+set_env OTLP_ENDPOINT "$OTLP_ENDPOINT"
+
+# NATS was started before it had a token. Last, once the env file is complete:
+# any change to it recreates the container, and no change leaves it running.
+$COMPOSE up -d --wait --no-deps nats
+
+if [ "$NATS_TOKEN" != "$nats_token_before" ] && [ -n "$($COMPOSE ps -q crawler search 2>/dev/null || true)" ]; then
+  echo "==> the NATS token changed: crawler and search are locked out until recreated (make up does it)"
+fi
 
 echo "==> vault ready"

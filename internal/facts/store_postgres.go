@@ -53,7 +53,8 @@ func TextHash(text string) string {
 // is tried again; a new review of it ends the wait at once.
 const skipHold = time.Hour
 
-// Due lists lab pages, kept on review, whose reviewed version is not the one
+// Due lists lab pages - brought in by a source, or assigned to the lab and
+// fetched - kept on review, whose reviewed version is not the one
 // digested or whose planned chunks are not all done; oldest review first. A
 // page skipped for this version waits out its hold, so pages that cannot be
 // digested never fill a sweep.
@@ -64,7 +65,9 @@ func (s *PostgresStore) Due(ctx context.Context, limit int) ([]Due, error) {
 		LEFT JOIN fact_pages f ON f.url = r.url
 		LEFT JOIN fact_skips k ON k.url = r.url AND k.review_hash = r.content_hash
 		WHERE r.decision = 'index'
-		  AND EXISTS (SELECT 1 FROM source_pages sp WHERE sp.page_id = p.id)
+		  AND (EXISTS (SELECT 1 FROM source_pages sp WHERE sp.page_id = p.id)
+		       OR (p.status BETWEEN 200 AND 299
+		           AND EXISTS (SELECT 1 FROM topic_pages tp WHERE tp.page_url = p.url)))
 		  AND (k.url IS NULL OR k.skipped_at < now() - $2 * interval '1 second')
 		  AND (f.url IS NULL OR f.review_hash <> r.content_hash
 		       OR NOT f.planned <@ coalesce((SELECT array_agg(c.ordinal) FROM fact_chunks c

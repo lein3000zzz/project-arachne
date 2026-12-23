@@ -605,6 +605,7 @@ func mergeThemesTx(ctx context.Context, tx mergeTx, ownerID string, targetID, so
 
 	// Drop obsolete cross-topic bridge briefings between target and source, plus any
 	// source briefings whose rewritten dedupe_key would collide on (owner_id, dedupe_key).
+	// Two source briefings may collide with each other: the lowest id stays.
 	if _, err := tx.Exec(ctx, `
 		DELETE FROM agent_briefings
 		WHERE owner_id = $1
@@ -619,17 +620,18 @@ func mergeThemesTx(ctx context.Context, tx mergeTx, ownerID string, targetID, so
 	if _, err := tx.Exec(ctx, `
 		DELETE FROM agent_briefings b
 		WHERE b.owner_id = $3
-		  AND b.lab_id = $2
+		  AND b.lab_id = $2::uuid
 		  AND b.dedupe_key <> ''
 		  AND EXISTS (
 			  SELECT 1 FROM agent_briefings existing
 			  WHERE existing.owner_id = $3
 			    AND existing.id <> b.id
 			    AND (
-					existing.dedupe_key = replace(b.dedupe_key, $2::text, $1::text)
-					OR (existing.lab_id = $2
+					(existing.lab_id IS DISTINCT FROM $2::uuid
+						AND existing.dedupe_key = replace(b.dedupe_key, ($2::uuid)::text, ($1::uuid)::text))
+					OR (existing.lab_id = $2::uuid
 						AND existing.id < b.id
-						AND replace(existing.dedupe_key, $2::text, $1::text) = replace(b.dedupe_key, $2::text, $1::text))
+						AND replace(existing.dedupe_key, ($2::uuid)::text, ($1::uuid)::text) = replace(b.dedupe_key, ($2::uuid)::text, ($1::uuid)::text))
 				)
 		  )`,
 		targetStr, sourceStr, ownerID); err != nil {
@@ -638,12 +640,12 @@ func mergeThemesTx(ctx context.Context, tx mergeTx, ownerID string, targetID, so
 
 	if _, err := tx.Exec(ctx, `
 		UPDATE agent_briefings
-		SET lab_id = $1,
+		SET lab_id = $1::uuid,
 		    title = CASE WHEN $4 <> '' AND $5 <> '' THEN replace(title, $4, $5) ELSE title END,
 		    body = CASE WHEN $4 <> '' AND $5 <> '' THEN replace(body, $4, $5) ELSE body END,
 		    action_prompt = CASE WHEN $4 <> '' AND $5 <> '' THEN replace(action_prompt, $4, $5) ELSE action_prompt END,
-		    dedupe_key = CASE WHEN dedupe_key <> '' THEN replace(dedupe_key, $2::text, $1::text) ELSE '' END
-		WHERE owner_id = $3 AND lab_id = $2`,
+		    dedupe_key = CASE WHEN dedupe_key <> '' THEN replace(dedupe_key, ($2::uuid)::text, ($1::uuid)::text) ELSE '' END
+		WHERE owner_id = $3 AND lab_id = $2::uuid`,
 		targetStr, sourceStr, ownerID, sourceName, targetName); err != nil {
 		return MergeResult{}, err
 	}

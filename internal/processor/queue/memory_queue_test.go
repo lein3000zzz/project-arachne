@@ -188,3 +188,34 @@ func TestMemoryQueueConcurrentProduceConsumeAndClose(t *testing.T) {
 		t.Fatalf("produced %d != consumed %d", produced.Load(), consumed.Load())
 	}
 }
+
+func TestMemoryQueueDeliversANakkedMessageAgain(t *testing.T) {
+	q := NewMemoryQueue(2)
+	if err := q.Produce(context.Background(), []byte("later")); err != nil {
+		t.Fatal(err)
+	}
+
+	const delay = 50 * time.Millisecond
+
+	given := time.Now()
+	(<-q.GetConsumerChan()).Nak(delay)
+
+	select {
+	case msg := <-q.GetConsumerChan():
+		if string(msg.Value) != "later" || time.Since(given) < delay {
+			t.Errorf("got %q after %s", msg.Value, time.Since(given))
+		}
+		msg.Nak(delay)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a message given back was lost")
+	}
+
+	if err := q.CloseQueue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	time.Sleep(2 * delay)
+	if msg, open := <-q.GetConsumerChan(); open {
+		t.Errorf("%q delivered by a closed queue", msg.Value)
+	}
+}

@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"web-crawler/internal/harness"
 	"web-crawler/internal/worker"
 )
 
@@ -102,5 +104,53 @@ func TestParseConnectFlagsValidation(t *testing.T) {
 	}
 	if _, err := buildAdapter(opts); err == nil {
 		t.Fatal("expected error when --endpoint is missing for openai adapter")
+	}
+}
+
+func TestConnectKitCommandsRun(t *testing.T) {
+	t.Setenv("ARACHNE_SERVER", "")
+	t.Setenv("ARACHNE_TOKEN", "")
+	t.Setenv("ARACHNE_WORKER_NAME", "")
+
+	// The worker gets as far as registering, and no further.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	kinds := map[string]string{"acp": worker.DriverKindACP, "cli": worker.DriverKindCLI}
+
+	for _, client := range []string{"acp", "cli", "grok", "generic"} {
+		kit, err := harness.BuildConnectKit(client, "https://research.example.org/")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		kind, runs := kinds[client]
+		if runs != (kit.WorkerCommand != "") {
+			t.Errorf("%s: worker command %q", client, kit.WorkerCommand)
+		}
+		if kit.WorkerCommand == "" {
+			continue
+		}
+
+		args := strings.Fields(kit.WorkerCommand)
+		if len(args) < 2 || args[0] != "arachne-worker" || args[1] != "connect" {
+			t.Fatalf("%s: %q does not start the worker", client, kit.WorkerCommand)
+		}
+
+		var stderr bytes.Buffer
+		opts, err := parseConnectFlags(args[2:], &stderr)
+		if err != nil {
+			t.Fatalf("%s: %q: %v\n%s", client, kit.WorkerCommand, err, stderr.String())
+		}
+		if opts.server != "https://research.example.org" || opts.token != "<ARACHNE_API_TOKEN>" || opts.name != "local-"+client || opts.cmd != "<AGENT_BINARY>" {
+			t.Errorf("%s: parsed %+v", client, opts)
+		}
+		if adapter, err := buildAdapter(opts); err != nil || adapter.DriverKind() != kind {
+			t.Errorf("%s: adapter %v, %v", client, adapter, err)
+		}
+
+		if err := runCLI(ctx, args[1:], &stderr, &stderr); !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: %q: %v\n%s", client, kit.WorkerCommand, err, stderr.String())
+		}
 	}
 }

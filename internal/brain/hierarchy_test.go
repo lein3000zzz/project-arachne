@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -830,4 +832,47 @@ func TestMergeThemesTxReparentsAllTablesBeforeDelete(t *testing.T) {
 			strings.Contains(ex.sql, "replace(body") &&
 			len(ex.args) >= 5 && ex.args[3] == "Source Topic" && ex.args[4] == "Target Topic"
 	})
+}
+
+var (
+	paramUse  = regexp.MustCompile(`\$\d+(?:::\w+)?`)
+	paramCast = regexp.MustCompile(`^(\$\d+)::(\w+)$`)
+)
+
+// Postgres gives a parameter one type per statement. A bare $1 compared with a
+// uuid column next to $1::text is refused at run time, which a fake transaction
+// cannot notice, so a parameter cast anywhere must be cast alike everywhere.
+func TestMergeThemesTxNeverMixesParameterTypes(t *testing.T) {
+	targetID, sourceID := testUUID(80), testUUID(81)
+	tx := &fakeMergeTx{labRows: [][]any{
+		{targetID.String(), "Target Topic", []string{}, []string{}},
+		{sourceID.String(), "Source Topic", []string{}, []string{}},
+	}}
+
+	if _, err := mergeThemesTx(context.Background(), tx, "owner-1", targetID, sourceID); err != nil {
+		t.Fatalf("mergeThemesTx: %v", err)
+	}
+
+	for _, ex := range tx.execs {
+		casts := map[string]map[string]bool{}
+		for _, use := range paramUse.FindAllString(ex.sql, -1) {
+			param, cast := use, ""
+			if m := paramCast.FindStringSubmatch(use); m != nil {
+				param, cast = m[1], m[2]
+			}
+			if casts[param] == nil {
+				casts[param] = map[string]bool{}
+			}
+			casts[param][cast] = true
+		}
+
+		for param, as := range casts {
+			if len(as) > 1 {
+				t.Errorf("%s is used as %v in one statement:\n%s", param, slices.Sorted(maps.Keys(as)), ex.sql)
+			}
+		}
+		if len(casts) != len(ex.args) {
+			t.Errorf("%d parameters used, %d given:\n%s", len(casts), len(ex.args), ex.sql)
+		}
+	}
 }

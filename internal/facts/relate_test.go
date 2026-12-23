@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -785,4 +786,201 @@ func TestRelateMaxTokensDefaultsAndOverrides(t *testing.T) {
 			t.Errorf("relation = %q, want %q", store.links[key("1", "2")], Same)
 		}
 	})
+}
+
+// labsRelate keeps several labs over one set of links.
+type labsRelate struct {
+	*memRelate
+	labs map[string][]Claim
+}
+
+func (m *labsRelate) signature(lab string) string {
+	return (&memRelate{claims: m.labs[lab]}).signature()
+}
+
+func (m *labsRelate) LabsToRelate(_ context.Context, _, state string) (map[string]string, error) {
+	out := map[string]string{}
+	for lab := range m.labs {
+		if sig := m.signature(lab); m.states[lab] != sig || m.how[lab] != state {
+			out[lab] = sig
+		}
+	}
+
+	return out, nil
+}
+
+func (m *labsRelate) LabClaims(_ context.Context, lab, _ string) ([]Claim, error) {
+	return m.labs[lab], nil
+}
+
+func newLabsRelate(labs map[string][]Claim) *labsRelate {
+	for _, claims := range labs {
+		for i := range claims {
+			claims[i].Vector = []float32{1, 0, 0}
+		}
+	}
+
+	return &labsRelate{memRelate: &memRelate{links: map[[2]string]string{}, states: map[string]string{}}, labs: labs}
+}
+
+// mumblingJudge cannot answer about one claim, as a model at temperature 0
+// does: the same way every time.
+type mumblingJudge struct {
+	about string
+	asked []string
+}
+
+func (j *mumblingJudge) Stream(_ context.Context, req llm.Request, _ func(string) error) (llm.Response, error) {
+	q := req.Messages[0].Content
+	j.asked = append(j.asked, q)
+
+	if j.about != "" && strings.Contains(q, j.about) {
+		return llm.Response{Text: "I would rather not say."}, nil
+	}
+
+	return llm.Response{Text: `{"relation":"same"}`}, nil
+}
+
+func (*mumblingJudge) Model() string { return "mumbler" }
+
+func (j *mumblingJudge) mumbled() int {
+	n := 0
+	for _, q := range j.asked {
+		if strings.Contains(q, j.about) {
+			n++
+		}
+	}
+
+	return n
+}
+
+func TestAnUnreadableReplyCostsItsPairAlone(t *testing.T) {
+	store := newLabsRelate(map[string][]Claim{
+		"lab-a": {{ID: "1", URL: "a", Text: "riddle"}, {ID: "2", URL: "b", Text: "plain b"}, {ID: "3", URL: "c", Text: "plain c"}},
+		"lab-b": {{ID: "4", URL: "d", Text: "plain d"}, {ID: "5", URL: "e", Text: "plain e"}},
+	})
+	model := &mumblingJudge{about: "riddle"}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{})
+	ctx := context.Background()
+
+	if err := r.Relate(ctx); !errors.Is(err, ErrReply) {
+		t.Errorf("err = %v: an unreadable reply is still reported", err)
+	}
+
+	want := map[[2]string]string{{"2", "3"}: Same, {"4", "5"}: Same}
+	if !maps.Equal(store.links, want) {
+		t.Fatalf("links = %v, want %v: the pairs and labs behind the bad one", store.links, want)
+	}
+	if store.states["lab-b"] == "" || store.states["lab-a"] != "" {
+		t.Errorf("states = %v: only the lab with nothing left to ask is done", store.states)
+	}
+	if model.mumbled() != 2 {
+		t.Errorf("asked %d times about the bad pairs in one sweep, want once each", model.mumbled())
+	}
+}
+
+func TestAPairIsGivenUpAfterAFewSweepsAndAskedAgainAfterARestart(t *testing.T) {
+	store := newLabsRelate(map[string][]Claim{"lab": {{ID: "1", URL: "a", Text: "riddle"}, {ID: "2", URL: "b", Text: "plain b"}}})
+	model := &mumblingJudge{about: "riddle"}
+	ctx := context.Background()
+
+	sweep := func(r *Relater, n int) (err error) {
+		for range n {
+			err = r.Relate(ctx)
+		}
+
+		return err
+	}
+
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{})
+
+	if err := sweep(r, maxPairFailures+4); err != nil {
+		t.Errorf("err = %v: a pair given up is not reported for ever", err)
+	}
+	if model.mumbled() != maxPairFailures {
+		t.Errorf("asked %d times, want %d", model.mumbled(), maxPairFailures)
+	}
+	if w := r.work["lab"]; w == nil || cap(w.queue) != 0 {
+		t.Errorf("work %+v: a lab waiting for nothing keeps no pairs in memory", w)
+	}
+	if len(store.links) != 0 || store.states["lab"] != "" {
+		t.Errorf("links %v, states %v: nothing is known about the pair, and the lab is not all related", store.links, store.states)
+	}
+
+	// The pair stays out when its lab grows, or its page joins the lab again.
+	store.labs["lab"][0].Added = time.Now()
+	store.labs["lab"] = append(store.labs["lab"], Claim{ID: "3", URL: "c", Text: "plain c", Vector: []float32{1, 0, 0}})
+	model.asked = nil
+
+	_ = sweep(r, maxPairFailures+4)
+
+	if store.links[key("2", "3")] != Same || slices.ContainsFunc(model.asked, func(q string) bool {
+		return strings.Contains(q, "riddle") && strings.Contains(q, "plain b")
+	}) {
+		t.Errorf("links %v, asked %q: the new fact is compared, the pair given up is not", store.links, model.asked)
+	}
+
+	model.about = ""
+	if err := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{}).Relate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.links) != 3 || store.states["lab"] != store.signature("lab") {
+		t.Errorf("links %v, states %v: a restart with a model that answers finishes the lab", store.links, store.states)
+	}
+}
+
+func TestUnreadableRepliesSpendTheBudget(t *testing.T) {
+	store := newLabsRelate(map[string][]Claim{"lab": {
+		{ID: "1", URL: "a", Text: "riddle"}, {ID: "2", URL: "b", Text: "plain b"}, {ID: "3", URL: "c", Text: "plain c"}, {ID: "4", URL: "d", Text: "plain d"},
+	}})
+	model := &mumblingJudge{about: "riddle"}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{PairsPerSweep: 2})
+
+	for range 12 {
+		model.asked = nil
+		_ = r.Relate(context.Background())
+
+		if len(model.asked) > 2*2 {
+			t.Fatalf("%d calls in a sweep of 2 pairs", len(model.asked))
+		}
+	}
+
+	if len(store.links) != 3 {
+		t.Errorf("links %v: every readable pair is asked about in the end", store.links)
+	}
+}
+
+// A merge brings in facts older than those already looked at, from pages added
+// to their lab before.
+func TestFactsMergedIntoALabBeingRelatedAreCompared(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	for name, about := range map[string]string{"pairs still to ask about": "", "a pair given up": "riddle"} {
+		t.Run(name, func(t *testing.T) {
+			store := newLabsRelate(map[string][]Claim{"lab": {
+				{ID: "7", URL: "a", Text: "riddle", Added: day}, {ID: "8", URL: "b", Text: "plain b", Added: day}, {ID: "9", URL: "c", Text: "plain c", Added: day},
+			}})
+			r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, &mumblingJudge{about: about}, noSketches{}, RelateConfig{PairsPerSweep: 1})
+			ctx := context.Background()
+
+			sweeps := 1
+			if about != "" {
+				sweeps = 3 * maxPairFailures
+			}
+			for range sweeps {
+				_ = r.Relate(ctx)
+			}
+
+			store.labs["lab"] = append(store.labs["lab"], Claim{ID: "2", URL: "merged", Text: "plain merged", Added: day.Add(-time.Hour), Vector: []float32{1, 0, 0}})
+			for range 20 {
+				_ = r.Relate(ctx)
+			}
+
+			for _, old := range []string{"8", "9"} {
+				if store.links[key("2", old)] != Same {
+					t.Errorf("links %v: the merged fact was not compared with %s", store.links, old)
+				}
+			}
+		})
+	}
 }

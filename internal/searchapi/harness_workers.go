@@ -113,7 +113,7 @@ func (h *harnessWorkersHandler) heartbeat(w http.ResponseWriter, r *http.Request
 	}
 
 	var req harness.WorkerHeartbeatRequest
-	if !decodeBodyLimit(w, r, &req, "body must be JSON: {status?, active_jobs?, metadata?}", maxWorkerHeartbeatBody) {
+	if !decodeBodyLimit(w, r, &req, "body must be JSON: {status?, active_jobs?, active_job_ids?, metadata?}", maxWorkerHeartbeatBody) {
 		return
 	}
 
@@ -372,7 +372,7 @@ func (h *harnessWorkersHandler) fail(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusForbidden, errorResponse{Error: err.Error()})
 	case errors.Is(err, harness.ErrDriverNotFound), errors.Is(err, harness.ErrJobNotFound):
 		writeJSON(w, http.StatusNotFound, errorResponse{Error: err.Error()})
-	case errors.Is(err, harness.ErrJobAlreadyClaimed):
+	case errors.Is(err, harness.ErrJobAlreadyClaimed), errors.Is(err, harness.ErrJobFinished), errors.Is(err, harness.ErrJobLeaseExpired):
 		writeJSON(w, http.StatusConflict, errorResponse{Error: err.Error()})
 	case errors.Is(err, harness.ErrWorkerOffline):
 		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: err.Error()})

@@ -28,11 +28,16 @@ const (
 	JobEventCompleted = "completed"
 	JobEventFailed    = "failed"
 
-	defaultJobLeaseDuration = 5 * time.Minute
+	// A few missed heartbeats, and well short of the time a chat turn is given:
+	// a longer lease would never run out before the turn itself.
+	defaultJobLeaseDuration = 2 * time.Minute
 	defaultJobListLimit     = 25
 	maxJobListLimit         = 100
 	workerSubBufferSize     = 64
 	jobSubBufferSize        = 512
+
+	// How often a waiting turn looks whether its worker's lease ran out.
+	maxLeaseCheckInterval = 15 * time.Second
 )
 
 var (
@@ -42,6 +47,9 @@ var (
 	ErrJobInvalid        = errors.New("invalid harness job request")
 	ErrJobFailed         = errors.New("worker job failed")
 	ErrJobCancelled      = errors.New("harness job was cancelled")
+	ErrJobFinished       = errors.New("harness job is already finished")
+	// ErrJobLeaseExpired is also the error kept on a job whose worker went silent.
+	ErrJobLeaseExpired = errors.New("worker lease expired")
 )
 
 type JobMessage struct {
@@ -94,6 +102,23 @@ type Job struct {
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
 }
 
+func (j Job) inProgress() bool {
+	return j.Status == JobStatusClaimed || j.Status == JobStatusRunning
+}
+
+func (j Job) leaseExpired() bool {
+	return j.Status == JobStatusFailed && j.Error == ErrJobLeaseExpired.Error()
+}
+
+// finishedError says why a job that is over takes no more results.
+func (j Job) finishedError() error {
+	if j.leaseExpired() {
+		return ErrJobLeaseExpired
+	}
+
+	return ErrJobFinished
+}
+
 type WorkerRegisterRequest struct {
 	Name           string         `json:"name"`
 	Kind           DriverKind     `json:"kind"`
@@ -104,9 +129,11 @@ type WorkerRegisterRequest struct {
 }
 
 type WorkerHeartbeatRequest struct {
-	Status     string         `json:"status"`
-	ActiveJobs int            `json:"active_jobs"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
+	Status     string `json:"status"`
+	ActiveJobs int    `json:"active_jobs"`
+	// The jobs being run. Workers of before it was sent give their number alone.
+	ActiveJobIDs []string       `json:"active_job_ids,omitempty"`
+	Metadata     map[string]any `json:"metadata,omitempty"`
 }
 
 type JobStore interface {
@@ -119,6 +146,15 @@ type JobStore interface {
 	ListQueuedJobsForDriver(ctx context.Context, driverID, driverOwnerID string, driverShared bool) ([]Job, error)
 	ClaimJob(ctx context.Context, jobID, driverOwnerID, workerID string, startedAt, leaseUntil time.Time) (Job, error)
 	UpdateJobProgress(ctx context.Context, jobID, stage string) error
+	// RenewJobLease extends the lease of a job in progress, and never shortens it.
+	RenewJobLease(ctx context.Context, jobID string, leaseUntil time.Time) error
+	// RenewDriverLeases does so for those of the jobs given that are the driver's,
+	// or for all of the driver's when none are.
+	RenewDriverLeases(ctx context.Context, driverID string, jobIDs []string, leaseUntil time.Time) error
+	// ExpireJobs fails every job in progress whose lease ended before now.
+	ExpireJobs(ctx context.Context, now time.Time, errMsg string) ([]Job, error)
+	// CompleteJob and FailJob end a job once: one that is over already stays as it
+	// is, and the error says why.
 	CompleteJob(ctx context.Context, jobID string, res JobResult, finishedAt time.Time) (Job, error)
 	FailJob(ctx context.Context, jobID, errMsg string, finishedAt time.Time) (Job, error)
 	CancelJob(ctx context.Context, jobID, errMsg string, finishedAt time.Time) error
@@ -371,7 +407,49 @@ func (s *JobService) Heartbeat(ctx context.Context, user auth.User, driverID str
 	}
 	merged["active_jobs"] = req.ActiveJobs
 
-	return s.store.UpdateDriverHeartbeat(ctx, driverID, status, s.now().UTC(), merged)
+	now := s.now().UTC()
+	if err := s.store.UpdateDriverHeartbeat(ctx, driverID, status, now, merged); err != nil {
+		return err
+	}
+
+	// A model may think for longer than a lease without a word. Only the jobs named
+	// are renewed: a worker started again after a crash has none of its earlier
+	// ones, and two processes under one name share a driver. From a number alone
+	// the lost job cannot be told from the live ones, so none is given up.
+	if req.ActiveJobs > 0 {
+		if err := s.store.RenewDriverLeases(ctx, driverID, req.ActiveJobIDs, now.Add(s.leaseDuration)); err != nil {
+			return err
+		}
+	}
+
+	return s.expireJobs(ctx)
+}
+
+// expireJobs fails the jobs whose worker went silent and tells whoever waits for
+// them. Workers' heartbeats, lists of jobs and waiting turns all come through
+// here, so no job outlives its lease for long.
+func (s *JobService) expireJobs(ctx context.Context) error {
+	expired, err := s.store.ExpireJobs(ctx, s.now().UTC(), ErrJobLeaseExpired.Error())
+	if err != nil {
+		return err
+	}
+
+	for _, job := range expired {
+		s.broker.PublishJobEvent(job.ID, JobEvent{Kind: JobEventFailed, Error: job.Error})
+	}
+
+	return nil
+}
+
+// renewLease keeps the job with a worker that is heard from. Deltas come many a
+// second, so a lease all but whole is left as it is.
+func (s *JobService) renewLease(ctx context.Context, job Job) error {
+	until := s.now().UTC().Add(s.leaseDuration)
+	if !job.inProgress() || (job.LeaseUntil != nil && until.Sub(*job.LeaseUntil) < s.leaseDuration/10) {
+		return nil
+	}
+
+	return s.store.RenewJobLease(ctx, job.ID, until)
 }
 
 func (s *JobService) StreamWorkerJobs(ctx context.Context, user auth.User, driverID string) (<-chan Job, func(), error) {
@@ -385,6 +463,10 @@ func (s *JobService) StreamWorkerJobs(ctx context.Context, user auth.User, drive
 		meta = map[string]any{}
 	}
 	if err := s.store.UpdateDriverHeartbeat(ctx, driverID, "online", s.now().UTC(), meta); err != nil {
+		return nil, nil, err
+	}
+
+	if err := s.expireJobs(ctx); err != nil {
 		return nil, nil, err
 	}
 
@@ -462,7 +544,16 @@ func (s *JobService) PushEvent(ctx context.Context, user auth.User, jobID string
 		return fmt.Errorf("%w: event kind must be stage or delta", ErrJobInvalid)
 	}
 
-	if _, err := s.requireOwnedJob(ctx, user, jobID); err != nil {
+	job, err := s.requireOwnedJob(ctx, user, jobID)
+	if err != nil {
+		return err
+	}
+
+	if job.leaseExpired() {
+		return ErrJobLeaseExpired
+	}
+
+	if err := s.renewLease(ctx, job); err != nil {
 		return err
 	}
 
@@ -527,6 +618,10 @@ func (s *JobService) ListJobs(ctx context.Context, userID string, limit int) ([]
 		limit = maxJobListLimit
 	}
 
+	if err := s.expireJobs(ctx); err != nil {
+		return nil, err
+	}
+
 	jobs, err := s.store.ListJobsByOwner(ctx, userID, limit)
 	if err != nil {
 		return nil, err
@@ -580,63 +675,166 @@ func (s *JobService) ExecuteChat(ctx context.Context, ownerID string, driver Dri
 
 	s.broker.PublishWorkerJob(driver.ID, created)
 
-	var streamed strings.Builder
+	leaseCheck := time.NewTicker(min(max(s.leaseDuration/10, time.Millisecond), maxLeaseCheckInterval))
+	defer leaseCheck.Stop()
+
+	turn := chatTurn{onDelta: onDelta}
 	for {
 		select {
 		case <-ctx.Done():
 			s.cancelJobDetached(created.ID, ctx.Err().Error())
 			return llm.Response{}, ctx.Err()
+		case <-leaseCheck.C:
+			end := s.endedElsewhere(ctx, created.ID)
+			if end == nil {
+				continue
+			}
+
+			// What was streamed before the end comes first.
+			for drained := false; !drained; {
+				select {
+				case ev, ok := <-eventCh:
+					if !ok {
+						return llm.Response{}, ErrJobCancelled
+					}
+					if resp, done, err := turn.handle(ev); done || err != nil {
+						return s.endTurn(created.ID, resp, done, err)
+					}
+				default:
+					drained = true
+				}
+			}
+
+			resp, done, err := turn.handle(*end)
+			return s.endTurn(created.ID, resp, done, err)
 		case ev, ok := <-eventCh:
 			if !ok {
 				return llm.Response{}, ErrJobCancelled
 			}
-			switch ev.Kind {
-			case JobEventStage:
-			case JobEventDelta:
-				if ev.Delta == "" {
-					continue
-				}
-				streamed.WriteString(ev.Delta)
-				if onDelta != nil {
-					if err := onDelta(ev.Delta); err != nil {
-						s.cancelJobDetached(created.ID, err.Error())
-						return llm.Response{}, err
-					}
-				}
-			case JobEventCompleted:
-				var (
-					text  string
-					usage llm.Usage
-				)
-				if ev.Result != nil {
-					text = ev.Result.Text
-					usage = llm.Usage{
-						InputTokens:  ev.Result.PromptTokens,
-						OutputTokens: ev.Result.CompletionTokens,
-					}
-				}
-				if text == "" {
-					text = streamed.String()
-				}
-				if streamed.Len() == 0 && text != "" && onDelta != nil {
-					if err := onDelta(text); err != nil {
-						return llm.Response{}, err
-					}
-				}
-				return llm.Response{
-					Text:       text,
-					StopReason: "stop",
-					Usage:      usage,
-				}, nil
-			case JobEventFailed:
-				msg := strings.TrimSpace(ev.Error)
-				if msg == "" {
-					msg = "worker job failed"
-				}
-				return llm.Response{}, fmt.Errorf("%w: %s", ErrJobFailed, msg)
+			if resp, done, err := turn.handle(ev); done || err != nil {
+				return s.endTurn(created.ID, resp, done, err)
 			}
 		}
 	}
+}
+
+// endTurn cancels a job still going when its turn could not go on.
+func (s *JobService) endTurn(jobID string, resp llm.Response, done bool, err error) (llm.Response, error) {
+	if !done {
+		s.cancelJobDetached(jobID, err.Error())
+	}
+
+	return resp, err
+}
+
+// chatTurn puts a turn's answer together from the events of its job.
+type chatTurn struct {
+	onDelta  func(string) error
+	streamed strings.Builder
+}
+
+// handle takes one event; done says the job is over.
+func (t *chatTurn) handle(ev JobEvent) (resp llm.Response, done bool, err error) {
+	switch ev.Kind {
+	case JobEventDelta:
+		if ev.Delta == "" {
+			return llm.Response{}, false, nil
+		}
+		t.streamed.WriteString(ev.Delta)
+		if t.onDelta != nil {
+			return llm.Response{}, false, t.onDelta(ev.Delta)
+		}
+	case JobEventCompleted:
+		var (
+			text  string
+			usage llm.Usage
+		)
+		if ev.Result != nil {
+			text = ev.Result.Text
+			usage = llm.Usage{
+				InputTokens:  ev.Result.PromptTokens,
+				OutputTokens: ev.Result.CompletionTokens,
+			}
+		}
+		if text == "" {
+			text = t.streamed.String()
+		}
+		if t.streamed.Len() == 0 && text != "" && t.onDelta != nil {
+			if err := t.onDelta(text); err != nil {
+				return llm.Response{}, true, err
+			}
+		}
+		return llm.Response{
+			Text:       text,
+			StopReason: "stop",
+			Usage:      usage,
+		}, true, nil
+	case JobEventFailed:
+		msg := strings.TrimSpace(ev.Error)
+		if msg == "" {
+			msg = "worker job failed"
+		}
+		return llm.Response{}, true, jobFailure(msg)
+	}
+
+	return llm.Response{}, false, nil
+}
+
+// endedElsewhere looks the job up and gives the event that ended it, if one
+// did: its worker went silent, or another process ended it and told only its own
+// listeners. Not being able to look is no reason to give a turn up.
+func (s *JobService) endedElsewhere(ctx context.Context, jobID string) *JobEvent {
+	if err := s.expireJobs(ctx); err != nil {
+		return nil
+	}
+
+	job, err := s.store.GetJob(ctx, jobID)
+	if err != nil {
+		return nil
+	}
+
+	switch job.Status {
+	case JobStatusCompleted:
+		return &JobEvent{Kind: JobEventCompleted, Result: job.Result}
+	case JobStatusFailed:
+		return &JobEvent{Kind: JobEventFailed, Error: job.Error}
+	case JobStatusCancelled:
+		return &JobEvent{Kind: JobEventFailed, Error: ErrJobCancelled.Error()}
+	case JobStatusQueued:
+		return s.failUnclaimed(ctx, job)
+	}
+
+	return nil
+}
+
+// failUnclaimed gives up on a job whose worker is gone: with no lease to run
+// out, nothing else would. A busy worker keeps sending heartbeats.
+func (s *JobService) failUnclaimed(ctx context.Context, job Job) *JobEvent {
+	driver, err := s.store.GetDriver(ctx, job.DriverID)
+	if err != nil {
+		return nil
+	}
+
+	now := s.now().UTC()
+	if driver.LastSeenAt != nil && now.Sub(*driver.LastSeenAt) <= WorkerOnlineWindow {
+		return nil
+	}
+
+	if _, err := s.store.FailJob(ctx, job.ID, ErrWorkerOffline.Error(), now); err != nil {
+		return nil
+	}
+
+	return &JobEvent{Kind: JobEventFailed, Error: ErrWorkerOffline.Error()}
+}
+
+func jobFailure(msg string) error {
+	for _, known := range []error{ErrJobLeaseExpired, ErrWorkerOffline, ErrJobCancelled} {
+		if msg == known.Error() {
+			return fmt.Errorf("%w: %w", ErrJobFailed, known)
+		}
+	}
+
+	return fmt.Errorf("%w: %s", ErrJobFailed, msg)
 }
 
 func (s *JobService) cancelJobDetached(jobID, reason string) {

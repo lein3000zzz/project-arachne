@@ -525,3 +525,72 @@ func TestRunnerGracefulShutdownWaitsForActiveJob(t *testing.T) {
 		t.Fatal("expected in-flight job to complete during graceful shutdown")
 	}
 }
+
+func TestHeartbeatsNameTheJobsClaimed(t *testing.T) {
+	beats := make(chan HeartbeatRequest, 256)
+	release := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/register"):
+			_ = json.NewEncoder(w).Encode(RegisterResponse{Driver: DriverInfo{ID: "drv"}})
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			var hb HeartbeatRequest
+			_ = json.NewDecoder(r.Body).Decode(&hb)
+			select {
+			case beats <- hb:
+			default:
+			}
+		case strings.HasSuffix(r.URL.Path, "/stream"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			// The second waits for the first: not claimed, not to be named.
+			fmt.Fprint(w, "event: job\ndata: {\"id\":\"taken\"}\n\n")
+			w.(http.Flusher).Flush()
+			time.Sleep(100 * time.Millisecond)
+			fmt.Fprint(w, "event: job\ndata: {\"id\":\"waiting\"}\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}
+	}))
+	defer srv.Close()
+
+	runner, err := NewRunner(RunnerConfig{
+		Name: "w", Client: NewClient(srv.URL, "t"), HeartbeatInterval: 20 * time.Millisecond, Logger: discardLogger(),
+		Adapter: &stubAdapter{name: "stub", driverKind: DriverKindExec, runFn: func(context.Context, Job, SandboxEnv, EventSink) (RunResult, error) {
+			<-release
+			return RunResult{}, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx) }()
+
+	named, deadline := 0, time.After(10*time.Second)
+	for named < 15 {
+		select {
+		case hb := <-beats:
+			if len(hb.ActiveJobIDs) != hb.ActiveJobs {
+				t.Fatalf("heartbeat %+v: number and names differ", hb)
+			}
+			if hb.ActiveJobs == 0 && named == 0 {
+				continue
+			}
+			if strings.Join(hb.ActiveJobIDs, ",") != "taken" {
+				t.Fatalf("active jobs %v, want the claimed one", hb.ActiveJobIDs)
+			}
+			named++
+		case <-deadline:
+			t.Fatal("the job was never named")
+		}
+	}
+
+	cancel()
+	close(release)
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}

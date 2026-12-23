@@ -10,6 +10,7 @@ import (
 	"web-crawler/internal/pages"
 	"web-crawler/internal/processor"
 	"web-crawler/internal/processor/queue"
+	"web-crawler/internal/runs"
 	"web-crawler/internal/urlnorm"
 	"web-crawler/internal/webcrawler"
 	"web-crawler/internal/webcrawler/runstates"
@@ -37,12 +38,31 @@ type CrawlerApp struct {
 	cfg               appconfig.Config
 }
 
-// RunRecorder keeps the record of runs that progress reports are read from;
-// recording never affects the crawl.
+// RunRecorder keeps the record of runs that progress reports are read from. A
+// failure to record never affects the crawl; what is on record tells a run
+// delivered again after it finished from one still to crawl.
 type RunRecorder interface {
 	Started(ctx context.Context, run *config.Run, startURL string) error
 	Finished(ctx context.Context, run *config.Run, note string) error
+	Get(ctx context.Context, id string) (runs.Run, error)
 }
+
+type runOutcome int
+
+const (
+	// The message is finished with.
+	runHandled runOutcome = iota
+	// Not now: the queue delivers it again later.
+	runPostponed
+	// Shutdown came first: left unacked, it is redelivered after the restart.
+	runInterrupted
+)
+
+const (
+	runSlotWait = 30 * time.Second
+	// Short, for the oldest postponed run to be the next one tried.
+	runRetryDelay = 5 * time.Second
+)
 
 func NewCrawlerApp(logger *zap.SugaredLogger, crawler webcrawler.Crawler, pagesRepo pages.PageRepo, processorQueue processor.Processor, runStateManager runstates.RunStateManager, runs RunRecorder, tp *tracesdk.TracerProvider, cfg appconfig.Config) *CrawlerApp {
 	return &CrawlerApp{
@@ -96,8 +116,12 @@ func (app *CrawlerApp) startRunListener(ctx context.Context) {
 			return
 		}
 
-		if app.processRun(ctx, tracer, run) {
+		switch app.processRun(ctx, tracer, run) {
+		case runHandled:
 			run.Ack()
+		case runPostponed:
+			run.Nak(runRetryDelay)
+		case runInterrupted:
 		}
 	}
 
@@ -105,14 +129,12 @@ func (app *CrawlerApp) startRunListener(ctx context.Context) {
 	app.logger.Info("Runs channel closed, exiting RunListener...")
 }
 
-// processRun reports whether the run message is finished with. It is not when
-// shutdown interrupts it: left unacked, the run is redelivered after the restart.
-func (app *CrawlerApp) processRun(ctx context.Context, tracer trace.Tracer, run *config.Run) bool {
+func (app *CrawlerApp) processRun(ctx context.Context, tracer trace.Tracer, run *config.Run) runOutcome {
 	if run.MaxDepth < 1 || run.MaxLinks < 1 {
 		app.logger.Warnw("Dropping run that can never crawl anything", "runID", run.ID, "maxDepth", run.MaxDepth, "maxLinks", run.MaxLinks)
 		app.recordDropped(run, "depth and link limit must be at least 1")
 
-		return true
+		return runHandled
 	}
 
 	startURL, ok := urlnorm.FromUserInput(run.StartURL)
@@ -120,7 +142,7 @@ func (app *CrawlerApp) processRun(ctx context.Context, tracer trace.Tracer, run 
 		app.logger.Warnw("Dropping run with an unusable start URL", "runID", run.ID, "startURL", run.StartURL)
 		app.recordDropped(run, "the start URL is not a web address")
 
-		return true
+		return runHandled
 	}
 
 	if run.Scope != "" {
@@ -129,25 +151,38 @@ func (app *CrawlerApp) processRun(ctx context.Context, tracer trace.Tracer, run 
 			app.logger.Warnw("Dropping run whose start URL is outside its scope", "runID", run.ID, "startURL", startURL, "scope", run.Scope)
 			app.recordDropped(run, "the start URL is outside the scope")
 
-			return true
+			return runHandled
 		}
 
 		// Canonical, so it compares with the canonical URLs links are made of.
 		run.Scope = scope
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	// Asked before the wait too: a finished run has no use for a slot.
+	if finished, err := app.alreadyFinished(ctx, run); err != nil {
+		return app.postpone(ctx, run, "Failed to look up the run", err)
+	} else if finished {
+		return runHandled
+	}
+
+	slotCtx, cancel := context.WithTimeout(ctx, runSlotWait)
 	defer cancel()
 
-	if err := app.waitForRunSlot(runCtx, tracer, run); err != nil {
-		if ctx.Err() != nil {
-			return false
-		}
+	if err := app.waitForRunSlot(slotCtx, tracer, run); err != nil {
+		return app.postpone(ctx, run, "No run slot yet", err)
+	}
 
-		app.logger.Warnw("No run slot yet, re-queueing", "runID", run.ID, "error", err)
-		app.processorQueue.QueueRun(run)
+	// Another copy of the message may have been crawled during the wait. Its state
+	// in Redis is gone by then, so nothing else would stop a second crawl.
+	finished, err := app.alreadyFinished(ctx, run)
+	if err != nil {
+		// The slot stays: it may be a copy's that is being crawled right now.
+		return app.postpone(ctx, run, "Failed to look up the run", err)
+	}
 
-		return true
+	if finished {
+		_ = app.releaseRunSlot(run)
+		return runHandled
 	}
 
 	firstTask := &config.Task{
@@ -159,13 +194,15 @@ func (app *CrawlerApp) processRun(ctx context.Context, tracer trace.Tracer, run 
 	if err := app.processorQueue.SendTask(firstTask); err != nil {
 		app.handleDispatchError(ctx, tracer, run, err)
 
-		if ctx.Err() != nil || errors.Is(err, queue.ErrQueueClosed) {
-			return false
+		switch {
+		case errors.Is(err, queue.ErrQueueClosed):
+			return runInterrupted
+		case errors.Is(err, processor.ErrInvalidURL), errors.Is(err, processor.ErrRunLimitExceeded):
+			app.recordDropped(run, "the start page could not be queued")
+			return runHandled
 		}
 
-		app.processorQueue.QueueRun(run)
-
-		return true
+		return app.postpone(ctx, run, "The first task was not queued", err)
 	}
 
 	if app.runs != nil {
@@ -174,7 +211,39 @@ func (app *CrawlerApp) processRun(ctx context.Context, tracer trace.Tracer, run 
 		}
 	}
 
-	return true
+	return runHandled
+}
+
+func (app *CrawlerApp) postpone(ctx context.Context, run *config.Run, why string, err error) runOutcome {
+	if ctx.Err() != nil {
+		return runInterrupted
+	}
+
+	app.logger.Warnw(why+"; the run is tried again later", "runID", run.ID, "error", err)
+
+	return runPostponed
+}
+
+func (app *CrawlerApp) alreadyFinished(ctx context.Context, run *config.Run) (bool, error) {
+	if app.runs == nil {
+		return false, nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	recorded, err := app.runs.Get(ctx, run.ID)
+	if errors.Is(err, runs.ErrNotFound) {
+		return false, nil
+	}
+
+	if err != nil || recorded.FinishedAt == nil {
+		return false, err
+	}
+
+	app.logger.Infow("Skipping a run that already finished", "runID", run.ID, "finishedAt", recorded.FinishedAt)
+
+	return true, nil
 }
 
 func (app *CrawlerApp) recordDropped(run *config.Run, note string) {
@@ -243,13 +312,21 @@ func (app *CrawlerApp) handleDispatchError(ctx context.Context, tracerProvider t
 	span.RecordError(err)
 	span.SetStatus(codes.Error, "First task send failed")
 
-	releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if releaseErr := app.runStateManager.ReleaseRunSlot(releaseCtx, run.ID); releaseErr != nil {
-		app.logger.Errorw("Failed to release run slot after dispatch error", "error", releaseErr)
+	if releaseErr := app.releaseRunSlot(run); releaseErr != nil {
 		span.RecordError(releaseErr)
 	}
+}
+
+func (app *CrawlerApp) releaseRunSlot(run *config.Run) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err := app.runStateManager.ReleaseRunSlot(ctx, run.ID)
+	if err != nil {
+		app.logger.Errorw("Failed to release a run slot; it frees itself when the lease expires", "runID", run.ID, "error", err)
+	}
+
+	return err
 }
 
 func (app *CrawlerApp) buildCrawlerConfig() *webcrawler.CrawlerConfig {
