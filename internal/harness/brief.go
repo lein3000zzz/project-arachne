@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"web-crawler/internal/answer"
 	"web-crawler/internal/brain"
 	"web-crawler/internal/facts"
 	"web-crawler/internal/retrieval"
@@ -24,9 +25,19 @@ var (
 )
 
 const (
-	defaultBriefLimit     = 10
-	maxBriefLimit         = 50
-	defaultWeakScoreFloor = 0.015
+	defaultBriefLimit = 10
+	maxBriefLimit     = 50
+
+	// Below these a reranked page is unrelated. Rerankers score in logits (say,
+	// relevant 1 to 3, unrelated under -3) or in probabilities.
+	weakLogit       = 0
+	weakProbability = 0.15
+
+	// Fused: a rank says nothing of relevance, as something is always first. What
+	// tells is both searches finding one page. The best page of a single list
+	// scores 1/61; this asks for both lists, around their first twenty.
+	rrfK           = 60
+	weakFusedScore = 2.0 / (rrfK + 20)
 )
 
 // BriefRequest scopes and limits an evidence brief over indexed knowledge.
@@ -140,10 +151,12 @@ func WithDates(d DateReader) BriefOption {
 	return func(s *BriefService) { s.dates = d }
 }
 
+// WithWeakScoreFloor replaces the calibrated floors, for a searcher whose scores
+// are on a scale of their own.
 func WithWeakScoreFloor(floor float64) BriefOption {
 	return func(s *BriefService) {
 		if floor >= 0 {
-			s.weakScoreFloor = floor
+			s.weakScoreFloor = &floor
 		}
 	}
 }
@@ -164,15 +177,14 @@ type BriefService struct {
 	facts          FactReader
 	conflicts      ConflictLookup
 	dates          DateReader
-	weakScoreFloor float64
+	weakScoreFloor *float64
 	now            func() time.Time
 }
 
 func NewBriefService(searcher Searcher, opts ...BriefOption) *BriefService {
 	svc := &BriefService{
-		searcher:       searcher,
-		weakScoreFloor: defaultWeakScoreFloor,
-		now:            time.Now,
+		searcher: searcher,
+		now:      time.Now,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -288,19 +300,13 @@ func (s *BriefService) BuildBrief(ctx context.Context, userID string, req BriefR
 	seenURL := make(map[string]struct{}, len(results))
 	brief.Snippets = make([]BriefSnippet, 0, len(results))
 
-	var topScore float64
-	for i, r := range results {
-		score := effectiveScore(r)
-		if i == 0 || score > topScore {
-			topScore = score
-		}
-
+	for _, r := range results {
 		brief.Snippets = append(brief.Snippets, BriefSnippet{
 			URL:    r.URL,
 			Title:  r.Title,
 			Domain: domainOf(r.Host, r.URL),
 			Text:   r.Snippet,
-			Score:  score,
+			Score:  effectiveScore(r),
 		})
 
 		if r.URL != "" {
@@ -415,13 +421,53 @@ func (s *BriefService) BuildBrief(ctx context.Context, userID string, req BriefR
 		brief.Facts, brief.Conflicts = mapBriefFactsAndConflicts(pageFacts, opposing)
 	}
 
-	if len(brief.Snippets) == 0 || topScore < s.weakScoreFloor {
+	if s.weakMatch(query, results) {
 		brief.WeakMatch = true
 		brief.NeedsWebLookup = true
 		brief.SuggestedTags = suggestQueryTags(query, req.IncludeTags)
 	}
 
 	return brief, nil
+}
+
+// weakMatch says whether nothing found looks relevant. Only the top results are
+// reranked and the two scales do not compare, so once any is, those decide.
+func (s *BriefService) weakMatch(query string, results []retrieval.Result) bool {
+	if s.weakScoreFloor != nil {
+		return !slices.ContainsFunc(results, func(r retrieval.Result) bool { return effectiveScore(r) >= *s.weakScoreFloor })
+	}
+
+	reranked, floor := false, weakProbability
+	for _, r := range results {
+		if r.Rerank != nil {
+			reranked = true
+			if r.Rerank.Score < 0 || r.Rerank.Score > 1 {
+				floor = weakLogit
+			}
+		}
+	}
+
+	return !slices.ContainsFunc(results, func(r retrieval.Result) bool {
+		if reranked {
+			return r.Rerank != nil && r.Rerank.Score >= floor
+		}
+		return fusedScore(r) >= weakFusedScore || foundAcrossScripts(query, r)
+	})
+}
+
+// fusedScore is worked out anew from the ranks of a page both searches found:
+// the retriever's own may use another k, or add the link graph.
+func fusedScore(r retrieval.Result) float64 {
+	if r.Dense == nil || r.BM25 == nil {
+		return r.Score
+	}
+	return 1/float64(rrfK+r.Dense.Rank) + 1/float64(rrfK+r.BM25.Rank)
+}
+
+// foundAcrossScripts spares the page nearest in meaning when it is in another
+// script than the query, where the word search has nothing to match.
+func foundAcrossScripts(query string, r retrieval.Result) bool {
+	return r.Dense != nil && r.Dense.Rank == 1 && answer.CrossScript(query, r.Title+" "+r.Snippet)
 }
 
 func effectiveScore(r retrieval.Result) float64 {

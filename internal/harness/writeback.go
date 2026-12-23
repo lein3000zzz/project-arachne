@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"web-crawler/internal/cite"
 	"web-crawler/internal/facts"
+	"web-crawler/internal/knowledge"
 )
 
 const (
@@ -125,6 +126,12 @@ type ClaimWriter interface {
 // PageChecker verifies which URLs exist in indexed pages accessible to userID.
 type PageChecker interface {
 	CheckPages(ctx context.Context, userID string, urls []string) (map[string]bool, error)
+}
+
+// IndependenceCounter counts the distinct texts behind a set of pages. A
+// PageChecker that implements it keeps mirrors from passing for corroboration.
+type IndependenceCounter interface {
+	IndependentTexts(ctx context.Context, urls []string) (int, error)
 }
 
 // VerifiedSynthesis is a synthesis that passed citation and ownership checks.
@@ -258,15 +265,19 @@ func (g *Gate) SubmitClaims(ctx context.Context, userID string, sub ClaimSubmiss
 			continue
 		}
 
-		if why := claimUnsupported(claimText, matchedQuote); why != "" {
+		why := claimUnsupported(claimText, matchedQuote)
+		if why == "" && (otherPolarity(claimText, matchedQuote) || otherPolarity(claimText, inContext(matchedChunk.Text, matchedQuote))) {
+			why = "claim and quote differ in polarity: one is negated, the other is not"
+		}
+		if why != "" {
 			dec.Reason = why
 			res.Rejected++
 			res.Decisions = append(res.Decisions, dec)
 			continue
 		}
 
-		agentName := firstNonEmpty(c.AgentName, sub.AgentName)
-		modelName := firstNonEmpty(c.Model, sub.Model)
+		agentName := knowledge.ExternalAgentName(firstNonEmpty(c.AgentName, sub.AgentName))
+		modelName := knowledge.ExternalAgentName(firstNonEmpty(c.Model, sub.Model))
 
 		factID, err := g.claims.WriteClaim(ctx, userID, VerifiedClaim{
 			URL:       pageURL,
@@ -312,14 +323,17 @@ func (g *Gate) SubmitSynthesis(ctx context.Context, userID string, sub Synthesis
 	kind := strings.ToLower(strings.TrimSpace(sub.Kind))
 	targetID := strings.TrimSpace(sub.TargetID)
 	question := strings.TrimSpace(sub.Question)
-	body := strings.TrimSpace(sub.Body)
+	// The list of sources is rebuilt from cited_urls: a caller's own would keep
+	// its numbers when the citations are renumbered, and its [n] are no claims.
+	body := stripSourceLists(strings.TrimSpace(sub.Body))
 
-	modelTag := formatModelTag(sub.AgentName, sub.Model)
-	driverName := strings.TrimSpace(sub.AgentName)
+	agentName := knowledge.ExternalAgentName(sub.AgentName)
+	stampModel := knowledge.ExternalAgentName(sub.Model)
+	modelTag := formatModelTag(agentName, stampModel)
+	driverName := agentName
 	if driverName == "" {
 		driverName = defaultExternalModel
 	}
-	stampModel := strings.TrimSpace(sub.Model)
 	if stampModel == "" {
 		stampModel = modelTag
 	}
@@ -449,7 +463,20 @@ func (g *Gate) SubmitSynthesis(ctx context.Context, userID string, sub Synthesis
 		}
 	}
 	if needsRewrite {
-		body = rewriteCitations(body, indexMap)
+		body = renumberLists(rewriteCitations(body, indexMap), positionalURLs, indexMap)
+	}
+
+	if counter, ok := g.pages.(IndependenceCounter); ok {
+		// A URL listed and never cited supports nothing.
+		var cited []string
+		for _, n := range inlineRefs {
+			cited = append(cited, positionalURLs[n-1])
+		}
+		distinct, err := counter.IndependentTexts(ctx, cited)
+		if err != nil {
+			return SynthesisGateResult{}, err
+		}
+		baseRes.Stamp.IndependentTexts = distinct
 	}
 
 	turnID, err := g.synthesis.WriteSynthesis(ctx, userID, VerifiedSynthesis{
