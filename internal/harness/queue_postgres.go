@@ -320,6 +320,60 @@ func (s *PostgresJobStore) UpdateJobProgress(ctx context.Context, jobID, stage s
 	return nil
 }
 
+func (s *PostgresJobStore) RenewJobLease(ctx context.Context, jobID string, leaseUntil time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE harness_jobs
+		SET lease_until = greatest(lease_until, $2)
+		WHERE id = $1 AND status IN ('claimed', 'running')`, jobID, leaseUntil)
+	if isInvalidUUID(err) {
+		return ErrJobNotFound
+	}
+	return err
+}
+
+func (s *PostgresJobStore) RenewDriverLeases(ctx context.Context, driverID string, jobs int, leaseUntil time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE harness_jobs
+		SET lease_until = greatest(lease_until, $3)
+		WHERE status IN ('claimed', 'running')
+		  AND id IN (
+			SELECT id FROM harness_jobs
+			WHERE driver_id = $1 AND status IN ('claimed', 'running')
+			ORDER BY started_at DESC, id DESC
+			LIMIT $2
+		  )`, driverID, jobs, leaseUntil)
+	if isInvalidUUID(err) {
+		return ErrDriverNotFound
+	}
+	return err
+}
+
+func (s *PostgresJobStore) ExpireJobs(ctx context.Context, now time.Time, errMsg string) ([]Job, error) {
+	rows, err := s.pool.Query(ctx, `
+		UPDATE harness_jobs
+		SET status = 'failed',
+			error = $2,
+			finished_at = $1
+		WHERE status IN ('claimed', 'running') AND lease_until < $1
+		RETURNING `+jobSelectColumns, now, errMsg)
+	if err != nil {
+		return nil, err
+	}
+
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Job, error) {
+		return scanJob(row)
+	})
+}
+
+// whyNotEnded explains an update that found no unfinished job.
+func (s *PostgresJobStore) whyNotEnded(ctx context.Context, jobID string) error {
+	job, err := s.GetJob(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	return job.finishedError()
+}
+
 func (s *PostgresJobStore) CompleteJob(ctx context.Context, jobID string, res JobResult, finishedAt time.Time) (Job, error) {
 	resJSON, err := json.Marshal(res)
 	if err != nil {
@@ -331,9 +385,12 @@ func (s *PostgresJobStore) CompleteJob(ctx context.Context, jobID string, res Jo
 		SET status = 'completed',
 			result = $2,
 			finished_at = $3
-		WHERE id = $1
+		WHERE id = $1 AND status IN ('queued', 'claimed', 'running')
 		RETURNING `+jobSelectColumns, jobID, resJSON, finishedAt))
-	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Job{}, s.whyNotEnded(ctx, jobID)
+	}
+	if isInvalidUUID(err) {
 		return Job{}, ErrJobNotFound
 	}
 	if err != nil {
@@ -348,9 +405,12 @@ func (s *PostgresJobStore) FailJob(ctx context.Context, jobID, errMsg string, fi
 		SET status = 'failed',
 			error = $2,
 			finished_at = $3
-		WHERE id = $1
+		WHERE id = $1 AND status IN ('queued', 'claimed', 'running')
 		RETURNING `+jobSelectColumns, jobID, errMsg, finishedAt))
-	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Job{}, s.whyNotEnded(ctx, jobID)
+	}
+	if isInvalidUUID(err) {
 		return Job{}, ErrJobNotFound
 	}
 	if err != nil {

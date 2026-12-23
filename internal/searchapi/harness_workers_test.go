@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -332,12 +333,56 @@ func (m *memHarnessStore) UpdateJobProgress(_ context.Context, jobID, stage stri
 	return nil
 }
 
+func (m *memHarnessStore) RenewJobLease(_ context.Context, jobID string, leaseUntil time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if job := m.jobs[jobID]; (job.Status == harness.JobStatusClaimed || job.Status == harness.JobStatusRunning) && leaseUntil.After(*job.LeaseUntil) {
+		job.LeaseUntil = &leaseUntil
+		m.jobs[jobID] = job
+	}
+	return nil
+}
+
+func (m *memHarnessStore) RenewDriverLeases(_ context.Context, driverID string, jobs int, leaseUntil time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var running []harness.Job
+	for _, job := range m.jobs {
+		if job.DriverID == driverID && (job.Status == harness.JobStatusClaimed || job.Status == harness.JobStatusRunning) {
+			running = append(running, job)
+		}
+	}
+	slices.SortFunc(running, func(a, b harness.Job) int { return b.StartedAt.Compare(*a.StartedAt) })
+	for _, job := range running[:min(jobs, len(running))] {
+		job.LeaseUntil = &leaseUntil
+		m.jobs[job.ID] = job
+	}
+	return nil
+}
+
+func (m *memHarnessStore) ExpireJobs(_ context.Context, now time.Time, errMsg string) ([]harness.Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []harness.Job
+	for id, job := range m.jobs {
+		if (job.Status == harness.JobStatusClaimed || job.Status == harness.JobStatusRunning) && job.LeaseUntil.Before(now) {
+			job.Status, job.Error, job.FinishedAt = harness.JobStatusFailed, errMsg, &now
+			m.jobs[id] = job
+			out = append(out, job)
+		}
+	}
+	return out, nil
+}
+
 func (m *memHarnessStore) CompleteJob(_ context.Context, jobID string, res harness.JobResult, finishedAt time.Time) (harness.Job, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	job, ok := m.jobs[jobID]
 	if !ok {
 		return harness.Job{}, harness.ErrJobNotFound
+	}
+	if job.FinishedAt != nil {
+		return harness.Job{}, finishedJobError(job)
 	}
 	ft := finishedAt
 	resCopy := res
@@ -354,6 +399,9 @@ func (m *memHarnessStore) FailJob(_ context.Context, jobID, errMsg string, finis
 	job, ok := m.jobs[jobID]
 	if !ok {
 		return harness.Job{}, harness.ErrJobNotFound
+	}
+	if job.FinishedAt != nil {
+		return harness.Job{}, finishedJobError(job)
 	}
 	ft := finishedAt
 	job.Status = harness.JobStatusFailed
@@ -395,6 +443,13 @@ func (m *memHarnessStore) ListJobsByOwner(_ context.Context, ownerID string, lim
 		}
 	}
 	return out, nil
+}
+
+func finishedJobError(job harness.Job) error {
+	if job.Error == harness.ErrJobLeaseExpired.Error() {
+		return harness.ErrJobLeaseExpired
+	}
+	return harness.ErrJobFinished
 }
 
 type mockWorkerAdapter struct {
@@ -771,4 +826,66 @@ func doAuthed(t *testing.T, baseURL, token, method, path, body string) int {
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return resp.StatusCode
+}
+
+func TestHarnessWorkerLeaseOverHTTP(t *testing.T) {
+	user := auth.User{ID: tid(10), Username: "alice"}
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	store := newMemHarnessStore()
+	svc := harness.NewJobService(store, harness.WithJobClock(func() time.Time { return now }), harness.WithJobLeaseDuration(time.Minute))
+	ts := httptest.NewServer(newTestHandler(Services{
+		Auth:           &workerMultiUserAuth{tokens: map[string]auth.User{"tok": user}},
+		HarnessWorkers: svc,
+	}, testConfig()))
+	defer ts.Close()
+
+	drv, err := svc.RegisterWorker(context.Background(), user, harness.WorkerRegisterRequest{Name: "W", Kind: harness.KindWorkerCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := store.CreateJob(context.Background(), harness.Job{OwnerID: user.ID, DriverID: drv.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	jobPath := "/api/harness/jobs/" + job.ID
+	post := func(path, body string, want int) {
+		t.Helper()
+		if got := doAuthed(t, ts.URL, "tok", http.MethodPost, path, body); got != want {
+			t.Errorf("POST %s: status %d, want %d", path, got, want)
+		}
+	}
+	lease := func() time.Duration {
+		t.Helper()
+		got, err := store.GetJob(context.Background(), job.ID)
+		if err != nil || got.LeaseUntil == nil {
+			t.Fatalf("job %+v, %v", got, err)
+		}
+		return got.LeaseUntil.Sub(now)
+	}
+
+	post(jobPath+"/claim", `{"worker_id":"w"}`, http.StatusOK)
+
+	now = now.Add(45 * time.Second)
+	post(jobPath+"/events", `{"kind":"delta","delta":"x"}`, http.StatusOK)
+	if lease() != time.Minute {
+		t.Errorf("lease ends in %s after an event, want a whole one", lease())
+	}
+
+	now = now.Add(45 * time.Second)
+	post("/api/harness/workers/"+drv.ID+"/heartbeat", `{"active_jobs":1}`, http.StatusOK)
+	if lease() != time.Minute {
+		t.Errorf("lease ends in %s after a heartbeat, want a whole one", lease())
+	}
+
+	now = now.Add(2 * time.Minute)
+	jobs := fetchJobs(t, ts.URL, "tok")
+	if len(jobs) != 1 || jobs[0].Status != harness.JobStatusFailed || jobs[0].Error != "worker lease expired" {
+		t.Fatalf("jobs = %+v, want the silent worker's job failed", jobs)
+	}
+
+	post(jobPath+"/events", `{"kind":"delta","delta":"late"}`, http.StatusConflict)
+	post(jobPath+"/complete", `{"text":"late"}`, http.StatusConflict)
+	post(jobPath+"/fail", `{"error":"late"}`, http.StatusConflict)
 }

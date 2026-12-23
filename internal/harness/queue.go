@@ -33,6 +33,9 @@ const (
 	maxJobListLimit         = 100
 	workerSubBufferSize     = 64
 	jobSubBufferSize        = 512
+
+	// How often a waiting turn looks whether its worker's lease ran out.
+	maxLeaseCheckInterval = 15 * time.Second
 )
 
 var (
@@ -42,6 +45,9 @@ var (
 	ErrJobInvalid        = errors.New("invalid harness job request")
 	ErrJobFailed         = errors.New("worker job failed")
 	ErrJobCancelled      = errors.New("harness job was cancelled")
+	ErrJobFinished       = errors.New("harness job is already finished")
+	// ErrJobLeaseExpired is also the error kept on a job whose worker went silent.
+	ErrJobLeaseExpired = errors.New("worker lease expired")
 )
 
 type JobMessage struct {
@@ -94,6 +100,23 @@ type Job struct {
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
 }
 
+func (j Job) inProgress() bool {
+	return j.Status == JobStatusClaimed || j.Status == JobStatusRunning
+}
+
+func (j Job) leaseExpired() bool {
+	return j.Status == JobStatusFailed && j.Error == ErrJobLeaseExpired.Error()
+}
+
+// finishedError says why a job that is over takes no more results.
+func (j Job) finishedError() error {
+	if j.leaseExpired() {
+		return ErrJobLeaseExpired
+	}
+
+	return ErrJobFinished
+}
+
 type WorkerRegisterRequest struct {
 	Name           string         `json:"name"`
 	Kind           DriverKind     `json:"kind"`
@@ -119,6 +142,15 @@ type JobStore interface {
 	ListQueuedJobsForDriver(ctx context.Context, driverID, driverOwnerID string, driverShared bool) ([]Job, error)
 	ClaimJob(ctx context.Context, jobID, driverOwnerID, workerID string, startedAt, leaseUntil time.Time) (Job, error)
 	UpdateJobProgress(ctx context.Context, jobID, stage string) error
+	// RenewJobLease extends the lease of a job in progress, and never shortens it.
+	RenewJobLease(ctx context.Context, jobID string, leaseUntil time.Time) error
+	// RenewDriverLeases does so for the driver's jobs in progress claimed last, as
+	// many as given.
+	RenewDriverLeases(ctx context.Context, driverID string, jobs int, leaseUntil time.Time) error
+	// ExpireJobs fails every job in progress whose lease ended before now.
+	ExpireJobs(ctx context.Context, now time.Time, errMsg string) ([]Job, error)
+	// CompleteJob and FailJob end a job once: one that is over already stays as it
+	// is, and the error says why.
 	CompleteJob(ctx context.Context, jobID string, res JobResult, finishedAt time.Time) (Job, error)
 	FailJob(ctx context.Context, jobID, errMsg string, finishedAt time.Time) (Job, error)
 	CancelJob(ctx context.Context, jobID, errMsg string, finishedAt time.Time) error
@@ -371,7 +403,48 @@ func (s *JobService) Heartbeat(ctx context.Context, user auth.User, driverID str
 	}
 	merged["active_jobs"] = req.ActiveJobs
 
-	return s.store.UpdateDriverHeartbeat(ctx, driverID, status, s.now().UTC(), merged)
+	now := s.now().UTC()
+	if err := s.store.UpdateDriverHeartbeat(ctx, driverID, status, now, merged); err != nil {
+		return err
+	}
+
+	// A model may think for longer than a lease without a word. Only as many jobs
+	// as the worker says it runs: a worker started again after a crash has none of
+	// its earlier ones, and those are left to expire.
+	if req.ActiveJobs > 0 {
+		if err := s.store.RenewDriverLeases(ctx, driverID, req.ActiveJobs, now.Add(s.leaseDuration)); err != nil {
+			return err
+		}
+	}
+
+	return s.expireJobs(ctx)
+}
+
+// expireJobs fails the jobs whose worker went silent and tells whoever waits for
+// them. Workers' heartbeats, lists of jobs and waiting turns all come through
+// here, so no job outlives its lease for long.
+func (s *JobService) expireJobs(ctx context.Context) error {
+	expired, err := s.store.ExpireJobs(ctx, s.now().UTC(), ErrJobLeaseExpired.Error())
+	if err != nil {
+		return err
+	}
+
+	for _, job := range expired {
+		s.broker.PublishJobEvent(job.ID, JobEvent{Kind: JobEventFailed, Error: job.Error})
+	}
+
+	return nil
+}
+
+// renewLease keeps the job with a worker that is heard from. Deltas come many a
+// second, so a lease all but whole is left as it is.
+func (s *JobService) renewLease(ctx context.Context, job Job) error {
+	until := s.now().UTC().Add(s.leaseDuration)
+	if !job.inProgress() || (job.LeaseUntil != nil && until.Sub(*job.LeaseUntil) < s.leaseDuration/10) {
+		return nil
+	}
+
+	return s.store.RenewJobLease(ctx, job.ID, until)
 }
 
 func (s *JobService) StreamWorkerJobs(ctx context.Context, user auth.User, driverID string) (<-chan Job, func(), error) {
@@ -385,6 +458,10 @@ func (s *JobService) StreamWorkerJobs(ctx context.Context, user auth.User, drive
 		meta = map[string]any{}
 	}
 	if err := s.store.UpdateDriverHeartbeat(ctx, driverID, "online", s.now().UTC(), meta); err != nil {
+		return nil, nil, err
+	}
+
+	if err := s.expireJobs(ctx); err != nil {
 		return nil, nil, err
 	}
 
@@ -462,7 +539,16 @@ func (s *JobService) PushEvent(ctx context.Context, user auth.User, jobID string
 		return fmt.Errorf("%w: event kind must be stage or delta", ErrJobInvalid)
 	}
 
-	if _, err := s.requireOwnedJob(ctx, user, jobID); err != nil {
+	job, err := s.requireOwnedJob(ctx, user, jobID)
+	if err != nil {
+		return err
+	}
+
+	if job.leaseExpired() {
+		return ErrJobLeaseExpired
+	}
+
+	if err := s.renewLease(ctx, job); err != nil {
 		return err
 	}
 
@@ -527,6 +613,10 @@ func (s *JobService) ListJobs(ctx context.Context, userID string, limit int) ([]
 		limit = maxJobListLimit
 	}
 
+	if err := s.expireJobs(ctx); err != nil {
+		return nil, err
+	}
+
 	jobs, err := s.store.ListJobsByOwner(ctx, userID, limit)
 	if err != nil {
 		return nil, err
@@ -580,12 +670,19 @@ func (s *JobService) ExecuteChat(ctx context.Context, ownerID string, driver Dri
 
 	s.broker.PublishWorkerJob(driver.ID, created)
 
+	leaseCheck := time.NewTicker(min(max(s.leaseDuration/10, time.Millisecond), maxLeaseCheckInterval))
+	defer leaseCheck.Stop()
+
 	var streamed strings.Builder
 	for {
 		select {
 		case <-ctx.Done():
 			s.cancelJobDetached(created.ID, ctx.Err().Error())
 			return llm.Response{}, ctx.Err()
+		case <-leaseCheck.C:
+			if err := s.checkLease(ctx, created.ID); err != nil {
+				return llm.Response{}, err
+			}
 		case ev, ok := <-eventCh:
 			if !ok {
 				return llm.Response{}, ErrJobCancelled
@@ -633,10 +730,41 @@ func (s *JobService) ExecuteChat(ctx context.Context, ownerID string, driver Dri
 				if msg == "" {
 					msg = "worker job failed"
 				}
-				return llm.Response{}, fmt.Errorf("%w: %s", ErrJobFailed, msg)
+				return llm.Response{}, jobFailure(msg)
 			}
 		}
 	}
+}
+
+// checkLease ends the wait for a job that failed or was cancelled, here or by
+// another process whose events do not reach this one. Not being able to look is
+// no reason to give a turn up.
+func (s *JobService) checkLease(ctx context.Context, jobID string) error {
+	if err := s.expireJobs(ctx); err != nil {
+		return nil
+	}
+
+	job, err := s.store.GetJob(ctx, jobID)
+	if err != nil {
+		return nil
+	}
+
+	switch job.Status {
+	case JobStatusFailed:
+		return jobFailure(job.Error)
+	case JobStatusCancelled:
+		return ErrJobCancelled
+	}
+
+	return nil
+}
+
+func jobFailure(msg string) error {
+	if msg == ErrJobLeaseExpired.Error() {
+		return fmt.Errorf("%w: %w", ErrJobFailed, ErrJobLeaseExpired)
+	}
+
+	return fmt.Errorf("%w: %s", ErrJobFailed, msg)
 }
 
 func (s *JobService) cancelJobDetached(jobID, reason string) {

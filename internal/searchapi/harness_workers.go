@@ -372,7 +372,7 @@ func (h *harnessWorkersHandler) fail(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusForbidden, errorResponse{Error: err.Error()})
 	case errors.Is(err, harness.ErrDriverNotFound), errors.Is(err, harness.ErrJobNotFound):
 		writeJSON(w, http.StatusNotFound, errorResponse{Error: err.Error()})
-	case errors.Is(err, harness.ErrJobAlreadyClaimed):
+	case errors.Is(err, harness.ErrJobAlreadyClaimed), errors.Is(err, harness.ErrJobFinished), errors.Is(err, harness.ErrJobLeaseExpired):
 		writeJSON(w, http.StatusConflict, errorResponse{Error: err.Error()})
 	case errors.Is(err, harness.ErrWorkerOffline):
 		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: err.Error()})

@@ -48,6 +48,11 @@ func canonicalClient(raw string) (string, error) {
 	}
 }
 
+// workerCommand is what cmd/arachne-worker parses; a test there holds it to that.
+func workerCommand(server, name, adapter string) string {
+	return fmt.Sprintf("arachne-worker connect --server %s --token <ARACHNE_API_TOKEN> --name %s --adapter %s --cmd <AGENT_BINARY>", server, name, adapter)
+}
+
 func BuildConnectKit(client, origin string) (ConnectKit, error) {
 	kind, err := canonicalClient(client)
 	if err != nil {
@@ -73,7 +78,7 @@ func BuildConnectKit(client, origin string) (ConnectKit, error) {
 
 	switch kind {
 	case "acp":
-		workerCmd := fmt.Sprintf("arachne-worker --server %s --token <ARACHNE_API_TOKEN> --mode acp --driver-name local-acp", base)
+		workerCmd := workerCommand(base, "local-acp", "acp")
 		return ConnectKit{
 			Client:          "acp",
 			Title:           "ACP Agent (MCP + Local Worker)",
@@ -87,12 +92,12 @@ func BuildConnectKit(client, origin string) (ConnectKit, error) {
 				"Create a personal API token in Settings -> API Tokens (prefix arachne_).",
 				"Add the MCP server configuration JSON to your ACP client and replace <ARACHNE_API_TOKEN>.",
 				"Download or reference the research contract at " + skillURL + " so the agent follows the harness workflow.",
-				"(Optional) Register a worker_acp driver and start the worker command to accept research turns directly from Web Chat.",
+				"(Optional) Run the worker command with your ACP agent in place of <AGENT_BINARY>: it registers itself as a worker_acp driver and accepts research turns directly from Web Chat.",
 			},
 		}, nil
 
 	case "cli":
-		workerCmd := fmt.Sprintf("arachne-worker --server %s --token <ARACHNE_API_TOKEN> --mode cli --driver-name local-cli", base)
+		workerCmd := workerCommand(base, "local-cli", "cli")
 		return ConnectKit{
 			Client:          "cli",
 			Title:           "CLI / Local Worker Agent",
@@ -106,7 +111,7 @@ func BuildConnectKit(client, origin string) (ConnectKit, error) {
 				"Create a personal API token in Settings -> API Tokens (prefix arachne_).",
 				"Configure your CLI client with the MCP server JSON pointing at " + mcpEndpoint + ".",
 				"Fetch the harness skill contract from " + skillURL + " into your agent's instructions directory.",
-				"(Optional) Register a worker_cli or worker_exec driver and run the worker command to handle queued jobs.",
+				"(Optional) Run the worker command with your CLI agent in place of <AGENT_BINARY>: it registers itself as a worker_cli driver and handles queued jobs.",
 			},
 		}, nil
 
