@@ -384,7 +384,7 @@ func TestNATSPublisherPublishesToNATSQueue(t *testing.T) {
 	}
 }
 
-const testAckWait = 300 * time.Millisecond
+const testAckWait = 500 * time.Millisecond
 
 func testConfig(url, name string) NATSConfig {
 	return NATSConfig{
@@ -776,5 +776,49 @@ func TestNATSQueueSurvivesARefusedReconnect(t *testing.T) {
 		msg.Ack()
 	case <-time.After(45 * time.Second):
 		t.Fatal("nothing is consumed after the broker came back")
+	}
+}
+
+// Message numbers start over with the stream, and an ack knows only the number.
+func TestNATSQueueAckOfALostStreamSparesTheNewOne(t *testing.T) {
+	t.Parallel()
+
+	url := startEmbeddedNATS(t, "")
+	cfg := testConfig(url, "newstream")
+	cfg.MaxInFlight = 3
+	q := startQueue(t, cfg)
+
+	produce(t, q, "old-ack", "old-nak")
+	oldAck, oldNak := receive(t, q), receive(t, q)
+
+	js := inspect(t, url)
+	if err := js.DeleteStream(context.Background(), cfg.Stream); err != nil {
+		t.Fatal(err)
+	}
+	waitForConsumer(t, js, cfg, func(i *jetstream.ConsumerInfo) bool { return i.NumWaiting == 1 })
+
+	produce(t, q, "new")
+	fresh := receive(t, q)
+	if string(fresh.Value) != "new" {
+		t.Fatalf("got %q, want new", fresh.Value)
+	}
+
+	// Past a heartbeat, which must not go out for the old messages either.
+	time.Sleep(testAckWait / 2)
+	oldAck.Ack()
+	oldNak.Nak(0)
+
+	fresh.Nak(50 * time.Millisecond)
+	if again := receive(t, q); string(again.Value) != "new" {
+		t.Fatalf("got %q, want new again", again.Value)
+	} else {
+		again.Ack()
+	}
+	waitForStreamMsgs(t, url, "", cfg.Stream, 0, 5*time.Second)
+
+	// The old messages gave their slots back.
+	produce(t, q, "a", "b", "c")
+	for range 3 {
+		defer receive(t, q).Ack()
 	}
 }

@@ -328,9 +328,16 @@ func TestChildrenOutsideTheScopeAreNotFollowed(t *testing.T) {
 type fakeRecorder struct {
 	log  *eventLog
 	note string
+	// Times it fails first.
+	failures int
 }
 
 func (f *fakeRecorder) Finished(_ context.Context, _ *config.Run, note string) error {
+	if f.failures > 0 {
+		f.failures--
+		return errors.New("postgres down")
+	}
+
 	f.log.add("run finished")
 	f.note = note
 
@@ -559,5 +566,30 @@ func TestJunkFilenameIsNotUsedAsTitle(t *testing.T) {
 	pd, err := h.repo.scrap(h.task)
 	if err != nil || pd.Title != "" {
 		t.Errorf("title %q, %v; want empty title so work/URL fallback applies", pd.Title, err)
+	}
+}
+
+// A copy of the run let in by the free slot is told apart only by the record.
+func TestARunIsOnRecordBeforeItsSlotIsFree(t *testing.T) {
+	want := []string{"complete", "ack", "run finished", "release", "cleanup"}
+
+	for name, failures := range map[string]int{"at once": 0, "after a failed write": 1} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness()
+			h.state.left = 0
+			h.repo.runs = &fakeRecorder{log: h.log, failures: failures}
+
+			if got := h.run(); !slices.Equal(got, want) {
+				t.Errorf("events = %v, want %v", got, want)
+			}
+		})
+	}
+
+	h := newHarness()
+	h.state.left = 0
+	h.repo.runs = &fakeRecorder{log: h.log, failures: recordAttempts}
+
+	if got := h.run(); !slices.Equal(got, []string{"complete", "ack", "release", "cleanup"}) {
+		t.Errorf("events = %v: a run that cannot be recorded still frees its slot", got)
 	}
 }

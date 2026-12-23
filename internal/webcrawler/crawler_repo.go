@@ -279,6 +279,13 @@ func (repo *CrawlerRepo) completeTask(task *config.Task, note string) {
 		return
 	}
 
+	// On record before the slot is free and the state gone: that record is all
+	// that keeps a redelivered copy of the run from being crawled again.
+	repo.recordFinished(task.Run, note)
+
+	ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
 	if err := repo.runStateManager.ReleaseRunSlot(ctx, task.Run.ID); err != nil {
 		repo.logger.Errorw("Failed to release run slot; it frees itself when the lease expires", "runID", task.Run.ID, "error", err)
 	}
@@ -287,13 +294,37 @@ func (repo *CrawlerRepo) completeTask(task *config.Task, note string) {
 		repo.logger.Warnw("Failed to clean up run state", "runID", task.Run.ID, "error", err)
 	}
 
-	if repo.runs != nil {
-		if err := repo.runs.Finished(ctx, task.Run, note); err != nil {
-			repo.logger.Warnw("Failed to record the end of the run", "runID", task.Run.ID, "error", err)
-		}
+	repo.logger.Infow("Run finished", "runID", task.Run.ID)
+}
+
+const (
+	recordAttempts = 3
+	recordTimeout  = 5 * time.Second
+)
+
+func (repo *CrawlerRepo) recordFinished(run *config.Run, note string) {
+	if repo.runs == nil {
+		return
 	}
 
-	repo.logger.Infow("Run finished", "runID", task.Run.ID)
+	for attempt := 1; ; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), recordTimeout)
+		err := repo.runs.Finished(ctx, run, note)
+
+		cancel()
+
+		if err == nil {
+			return
+		}
+
+		repo.logger.Warnw("Failed to record the end of the run", "runID", run.ID, "attempt", attempt, "error", err)
+
+		if attempt == recordAttempts {
+			return
+		}
+
+		time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+	}
 }
 
 func (repo *CrawlerRepo) processCrawlTask(task *config.Task) (*data.PageData, error) {

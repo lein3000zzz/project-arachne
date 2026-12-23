@@ -62,7 +62,8 @@ type heldKey struct {
 }
 
 type heldMessage struct {
-	// The latest delivery of the message: only that one can be acked.
+	// The latest delivery of the message: only that one can be acked. Nil once its
+	// stream is gone.
 	msg jetstream.Msg
 }
 
@@ -72,6 +73,7 @@ type NATSQueue struct {
 	conn         *nats.Conn
 	js           jetstream.JetStream
 	consumer     jetstream.Consumer
+	streamMade   time.Time
 	consumerChan chan Message
 
 	slots  chan struct{}
@@ -106,7 +108,7 @@ func NewNATSQueue(logger *zap.SugaredLogger, config *NATSConfig) (*NATSQueue, er
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.RequestTimeout)
 	defer cancel()
 
-	consumer, err := ensureConsumer(ctx, js, cfg)
+	consumer, streamMade, err := ensureConsumer(ctx, js, cfg)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -120,6 +122,7 @@ func NewNATSQueue(logger *zap.SugaredLogger, config *NATSConfig) (*NATSQueue, er
 		conn:         conn,
 		js:           js,
 		consumer:     consumer,
+		streamMade:   streamMade,
 		consumerChan: make(chan Message),
 		slots:        make(chan struct{}, cfg.MaxInFlight),
 		held:         make(map[heldKey]*heldMessage),
@@ -228,14 +231,35 @@ func (q *NATSQueue) restoreConsumer() error {
 	ctx, cancel := context.WithTimeout(q.stop, restoreTimeout)
 	defer cancel()
 
-	consumer, err := ensureConsumer(ctx, q.js, q.cfg)
+	consumer, streamMade, err := ensureConsumer(ctx, q.js, q.cfg)
 	if err != nil {
 		return err
 	}
 
 	q.consumer = consumer
 
+	if !streamMade.Equal(q.streamMade) {
+		q.streamMade = streamMade
+		q.abandonHeld()
+	}
+
 	return nil
+}
+
+// abandonHeld cuts held messages off from a stream created anew. An ack names a
+// message by its number, and those start over: it would remove another message.
+func (q *NATSQueue) abandonHeld() {
+	q.heldMu.Lock()
+	defer q.heldMu.Unlock()
+
+	if len(q.held) > 0 {
+		q.logger.Warnw("The NATS stream was created anew; what is in hand is finished without it",
+			"stream", q.cfg.Stream, "messages", len(q.held))
+	}
+
+	for _, h := range q.held {
+		h.msg = nil
+	}
 }
 
 // deliver hands the message on, keeping its slot until it is acked or nakked.
@@ -273,7 +297,12 @@ func (q *NATSQueue) deliver(msg jetstream.Msg) {
 		}
 
 		delete(q.held, key)
-		err := how(h.msg)
+
+		var err error
+		if h.msg != nil {
+			err = how(h.msg)
+		}
+
 		q.heldMu.Unlock()
 		<-q.slots
 
@@ -312,6 +341,10 @@ func (q *NATSQueue) heartbeat() {
 
 		q.heldMu.Lock()
 		for _, h := range q.held {
+			if h.msg == nil {
+				continue
+			}
+
 			if err := h.msg.InProgress(); err != nil {
 				q.logger.Warnw("Failed to extend a NATS message", "stream", q.cfg.Stream, "error", err)
 			}
@@ -511,13 +544,13 @@ func ensureStream(ctx context.Context, js jetstream.JetStream, cfg NATSConfig) (
 	return stream, nil
 }
 
-func ensureConsumer(ctx context.Context, js jetstream.JetStream, cfg NATSConfig) (jetstream.Consumer, error) {
+func ensureConsumer(ctx context.Context, js jetstream.JetStream, cfg NATSConfig) (consumer jetstream.Consumer, streamMade time.Time, err error) {
 	stream, err := ensureStream(ctx, js, cfg)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 
-	consumer, err := stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
+	consumer, err = stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable:       cfg.Consumer,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       cfg.AckWait,
@@ -525,10 +558,10 @@ func ensureConsumer(ctx context.Context, js jetstream.JetStream, cfg NATSConfig)
 		FilterSubject: cfg.Subject,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("creating NATS consumer %q on stream %q: %w", cfg.Consumer, cfg.Stream, err)
+		return nil, time.Time{}, fmt.Errorf("creating NATS consumer %q on stream %q: %w", cfg.Consumer, cfg.Stream, err)
 	}
 
-	return consumer, nil
+	return consumer, stream.CachedInfo().Created, nil
 }
 
 func withFallbackTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
