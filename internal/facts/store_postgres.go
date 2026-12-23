@@ -188,7 +188,8 @@ func (s *PostgresStore) Undigested(ctx context.Context, url, indexHash string, o
 
 // SaveChunk records a digested chunk and its facts; a fact whose quote the
 // page has a live fact for already - carried over from an earlier version -
-// is not added twice. Saving the same chunk again changes nothing.
+// is not added twice. A claim an agent submitted on the quote does not count:
+// its submitter alone sees it. Saving the same chunk again changes nothing.
 func (s *PostgresStore) SaveChunk(ctx context.Context, url, indexHash string, d Digested) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `
@@ -203,7 +204,7 @@ func (s *PostgresStore) SaveChunk(ctx context.Context, url, indexHash string, d 
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO facts (url, index_hash, ordinal, claim, about, quote, model)
 				SELECT $1, $2, $3, $4, $5, $6, $7
-				WHERE NOT EXISTS (SELECT 1 FROM facts WHERE url = $1 AND quote = $6 AND stale_at IS NULL)`,
+				WHERE NOT EXISTS (SELECT 1 FROM facts WHERE url = $1 AND quote = $6 AND stale_at IS NULL AND submitted_by IS NULL)`,
 				url, indexHash, d.Ordinal, f.Claim, f.About, f.Quote, d.Model); err != nil {
 				return err
 			}

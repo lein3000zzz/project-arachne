@@ -82,6 +82,16 @@ func (s *Service) readFacts(ctx context.Context, res *Result, among []string, qu
 	asked := terms(query)
 	res.Read = &Read{}
 
+	beside := func(passage string, quotes []string) []string {
+		// Told by the question, not its terms: a Russian one may have no other
+		// words left than Latin names.
+		if CrossScript(query, passage) {
+			return selectedAcross(passage, quotes, asked)
+		}
+
+		return selected(passage, quotes, asked)
+	}
+
 	for i, src := range res.Sources {
 		var parts []string
 
@@ -112,7 +122,7 @@ func (s *Service) readFacts(ctx context.Context, res *Result, among []string, qu
 
 			var picked []string
 			if selecting {
-				picked = selected(passage, quotes, asked)
+				picked = beside(passage, quotes)
 			}
 
 			parts = append(parts, strings.Join(inOrder(passage, append(quotes, picked...)), "\n"))
@@ -135,13 +145,28 @@ func (s *Service) readFacts(ctx context.Context, res *Result, among []string, qu
 const (
 	selectedPerPassage = 2
 	minSelectedHits    = 2
+	// Of a passage in another script than the question: most of what a chunk
+	// holds beside its facts.
+	selectedAcrossScripts = 6
 )
 
 // selected is the passage's sentences, other than its facts', that hold the
 // most terms of the question - at least two, or all of a shorter question's.
 func selected(passage string, quotes, asked []string) []string {
-	need := min(minSelectedHits, len(asked))
-	if need == 0 {
+	return bestSentences(passage, quotes, asked, min(minSelectedHits, len(asked)), selectedPerPassage)
+}
+
+// selectedAcross is the same for a question in another script. Words cannot
+// match there, and a name or a number that does says little of where the answer
+// is: it puts its sentence first, and leaves none out.
+func selectedAcross(passage string, quotes, asked []string) []string {
+	return bestSentences(passage, quotes, asked, 0, selectedAcrossScripts)
+}
+
+// bestSentences is the passage's sentences beside the quotes holding at least need of
+// the terms, those with more first, and at most so many.
+func bestSentences(passage string, quotes, asked []string, need, most int) []string {
+	if len(asked) == 0 {
 		return nil
 	}
 
@@ -165,7 +190,7 @@ func selected(passage string, quotes, asked []string) []string {
 	slices.SortStableFunc(found, func(a, b scored) int { return b.hits - a.hits })
 
 	var out []string
-	for _, f := range found[:min(len(found), selectedPerPassage)] {
+	for _, f := range found[:min(len(found), most)] {
 		out = append(out, f.sentence)
 	}
 
