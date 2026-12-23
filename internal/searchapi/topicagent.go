@@ -150,6 +150,7 @@ func (h *topicAgentHandler) listBriefings(w http.ResponseWriter, r *http.Request
 	q := r.URL.Query()
 	filter := topicagent.BriefingFilter{
 		Status: strings.ToLower(strings.TrimSpace(q.Get("status"))),
+		Kind:   strings.ToLower(strings.TrimSpace(q.Get("kind"))),
 	}
 	if filter.Status != "" && !topicagent.ValidBriefingStatus(filter.Status) {
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "status must be unread, read, or dismissed"})

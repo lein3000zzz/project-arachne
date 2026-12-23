@@ -4,10 +4,13 @@ package topicagent
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 	"web-crawler/internal/database/dbtest"
+	"web-crawler/internal/labs"
+	"web-crawler/internal/weblookup"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -121,5 +124,67 @@ func TestRefreshEntryYieldsToWhoeverWroteFirst(t *testing.T) {
 		if got := refresh("late", version); got.Version != 3 || got.UpdatedBy != "driver/m" {
 			t.Errorf("an agent's entry was replaced from v%d: %+v", version, got)
 		}
+	}
+}
+
+func TestABriefingsActionComesBackAsSaved(t *testing.T) {
+	pool := dbtest.NewPool(t)
+	ctx := context.Background()
+	owner := id(t, pool, `INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id::text`)
+	lab := id(t, pool, `INSERT INTO labs (owner_id, name) VALUES ($1, 'Raft') RETURNING id::text`, owner)
+	store := NewPostgresStore(pool)
+
+	action := &BriefingAction{Kind: BriefingActionAddSources, Claim: "Raft is slow.",
+		Sources:  []labs.SourceRequest{{URL: "https://a.example/", Scope: labs.ScopePage}},
+		Findings: []weblookup.CounterFinding{{URL: "https://a.example/", Title: "A", Stance: weblookup.StanceChallenges, Reason: "it is not"}}}
+	saved, err := store.SaveBriefings(ctx, []Briefing{
+		{OwnerID: owner, LabID: lab, Kind: BriefingCounterEvidence, Title: "T", Body: "B", Action: action},
+		{OwnerID: owner, LabID: lab, Kind: BriefingFragileClaim, Title: "none", Body: "B"},
+	})
+	if err != nil || len(saved) != 2 {
+		t.Fatalf("saved %+v, %v", saved, err)
+	}
+
+	listed, err := store.ListBriefings(ctx, owner, BriefingFilter{Limit: 10})
+	if err != nil || len(listed) != 2 {
+		t.Fatalf("listed %+v, %v", listed, err)
+	}
+	read, err := store.SetBriefingStatus(ctx, owner, saved[0].ID, BriefingRead)
+	if err != nil || read.Status != BriefingRead {
+		t.Fatalf("read %+v, %v", read, err)
+	}
+
+	for _, b := range append(listed, read, saved[0], saved[1]) {
+		if want := map[string]*BriefingAction{BriefingCounterEvidence: action}[b.Kind]; !reflect.DeepEqual(b.Action, want) || b.LabID != lab {
+			t.Errorf("%s: action %+v, want %+v", b.Kind, b.Action, want)
+		}
+	}
+}
+
+func TestFindingsSurviveWhatADatabaseWouldRefuse(t *testing.T) {
+	pool := dbtest.NewPool(t)
+	owner := id(t, pool, `INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id::text`)
+	lab := id(t, pool, `INSERT INTO labs (owner_id, name) VALUES ($1, 'Raft') RETURNING id::text`, owner)
+	exec(t, pool, `INSERT INTO sources (lab_id, kind, url, max_depth, max_links) VALUES ($1, 'research', 'https://queued.example/', 1, 1)`, lab)
+
+	svc := NewService(NewPostgresStore(pool), WithCounter(&fakeCounter{findings: []weblookup.CounterFinding{
+		{URL: "https://queued.example/", Title: "Queued", Stance: weblookup.StanceChallenges},
+		{URL: "https://a.example/", Title: "A\x00B", Snippet: "bad\x00byte", Reason: "\x00so", Stance: weblookup.StanceChallenges},
+	}}))
+	if _, err := svc.Dispatch(context.Background(), owner, lab, DispatchRequest{Action: ActionCounterEvidence, Instruction: "Raft is slow"}); err != nil {
+		t.Fatal(err)
+	}
+	svc.Wait()
+
+	missions, err := svc.ListMissions(context.Background(), owner, lab, 1)
+	if err != nil || len(missions) != 1 || missions[0].Status != MissionDone {
+		t.Fatalf("missions %+v, %v", missions, err)
+	}
+	kept, err := svc.ListBriefings(context.Background(), owner, BriefingFilter{Kind: BriefingCounterEvidence})
+	if err != nil || len(kept) != 1 || kept[0].Action.Findings[1].Title != "AB" {
+		t.Fatalf("kept %+v, %v", kept, err)
+	}
+	if want := []labs.SourceRequest{{URL: "https://a.example/", Scope: labs.ScopePage}}; !reflect.DeepEqual(kept[0].Action.Sources, want) {
+		t.Errorf("offers %+v, want %+v", kept[0].Action.Sources, want)
 	}
 }
