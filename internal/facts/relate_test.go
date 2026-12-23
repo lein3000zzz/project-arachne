@@ -900,6 +900,9 @@ func TestAPairIsGivenUpAfterAFewSweepsAndAskedAgainAfterARestart(t *testing.T) {
 	if model.mumbled() != maxPairFailures {
 		t.Errorf("asked %d times, want %d", model.mumbled(), maxPairFailures)
 	}
+	if w := r.work["lab"]; w == nil || cap(w.queue) != 0 {
+		t.Errorf("work %+v: a lab waiting for nothing keeps no pairs in memory", w)
+	}
 	if len(store.links) != 0 || store.states["lab"] != "" {
 		t.Errorf("links %v, states %v: nothing is known about the pair, and the lab is not all related", store.links, store.states)
 	}
@@ -944,5 +947,40 @@ func TestUnreadableRepliesSpendTheBudget(t *testing.T) {
 
 	if len(store.links) != 3 {
 		t.Errorf("links %v: every readable pair is asked about in the end", store.links)
+	}
+}
+
+// A merge brings in facts older than those already looked at, from pages added
+// to their lab before.
+func TestFactsMergedIntoALabBeingRelatedAreCompared(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	for name, about := range map[string]string{"pairs still to ask about": "", "a pair given up": "riddle"} {
+		t.Run(name, func(t *testing.T) {
+			store := newLabsRelate(map[string][]Claim{"lab": {
+				{ID: "7", URL: "a", Text: "riddle", Added: day}, {ID: "8", URL: "b", Text: "plain b", Added: day}, {ID: "9", URL: "c", Text: "plain c", Added: day},
+			}})
+			r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, &mumblingJudge{about: about}, noSketches{}, RelateConfig{PairsPerSweep: 1})
+			ctx := context.Background()
+
+			sweeps := 1
+			if about != "" {
+				sweeps = 3 * maxPairFailures
+			}
+			for range sweeps {
+				_ = r.Relate(ctx)
+			}
+
+			store.labs["lab"] = append(store.labs["lab"], Claim{ID: "2", URL: "merged", Text: "plain merged", Added: day.Add(-time.Hour), Vector: []float32{1, 0, 0}})
+			for range 20 {
+				_ = r.Relate(ctx)
+			}
+
+			for _, old := range []string{"8", "9"} {
+				if store.links[key("2", old)] != Same {
+					t.Errorf("links %v: the merged fact was not compared with %s", store.links, old)
+				}
+			}
+		})
 	}
 }

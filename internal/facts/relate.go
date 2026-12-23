@@ -145,8 +145,18 @@ type labWork struct {
 	upto  string
 	added time.Time
 	queue []pair
+	// Facts looked at since this work began, by id. A merge brings in facts the
+	// marks above would take for old ones.
+	seen map[string]bool
 	// Unreadable replies, by pair.
 	failures map[[2]string]int
+}
+
+func (w *labWork) see(ids []string) {
+	w.seen = make(map[string]bool, len(ids))
+	for _, id := range ids {
+		w.seen[id] = true
+	}
 }
 
 // givenUp says whether a pair was left alone, so the lab is not all related.
@@ -300,7 +310,15 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 		later  []pair
 	)
 
-	defer func() { w.queue = append(w.queue, later...) }()
+	defer func() {
+		if len(w.queue) == 0 {
+			// Not appended to: a drained queue still holds every pair it had.
+			w.queue = later
+			return
+		}
+
+		w.queue = append(w.queue, later...)
+	}()
 
 	for len(w.queue) > 0 {
 		if asked == budget {
@@ -366,7 +384,9 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 
 	upto, added := w.upto, w.added
 	// A page digested for another lab first brings its facts in with old ids.
-	fresh := func(c Claim) bool { return c.ID > upto || c.Added.After(added) }
+	fresh := func(c Claim) bool {
+		return c.ID > upto || c.Added.After(added) || (w.seen != nil && !w.seen[c.ID])
+	}
 
 	var (
 		ids, urls []string
@@ -390,6 +410,7 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 	}
 
 	if !anyFresh {
+		w.see(ids)
 		return nil
 	}
 
@@ -452,6 +473,7 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 		return cmp.Compare(x.b.ID, y.b.ID)
 	})
 	w.upto, w.added = newest, latest
+	w.see(ids)
 
 	return nil
 }
