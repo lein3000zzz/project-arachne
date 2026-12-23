@@ -57,6 +57,9 @@ type Facts struct {
 	NumberShortlist float64 `yaml:"number_shortlist"`
 	// Pairs compared per sweep; digesting goes on between.
 	PairsPerSweep int `yaml:"pairs_per_sweep"`
+	// Pairs compared per sweep across an owner's topics, on top of those within
+	// labs; 0 compares facts within labs alone.
+	CrossPairsPerSweep int `yaml:"cross_pairs_per_sweep"`
 	// Max output tokens per relation-judging call; reasoning models need
 	// headroom before emitting the JSON verdict.
 	RelateMaxTokens int `yaml:"relate_max_tokens"`
@@ -489,14 +492,15 @@ func Default() Config {
 		MCP: MCP{Enabled: true},
 		UI:  UI{ListSize: 15},
 		Facts: Facts{
-			Enabled:         true,
-			MaxChunks:       12,
-			Every:           Duration(30 * time.Second),
-			Shortlist:       0.62,
-			NumberShortlist: 0.5,
-			PairsPerSweep:   40,
-			RelateMaxTokens: 256,
-			Answers:         true,
+			Enabled:            true,
+			MaxChunks:          12,
+			Every:              Duration(30 * time.Second),
+			Shortlist:          0.62,
+			NumberShortlist:    0.5,
+			PairsPerSweep:      40,
+			CrossPairsPerSweep: 12,
+			RelateMaxTokens:    256,
+			Answers:            true,
 		},
 		Endpoints: Endpoints{
 			Enabled:     true,
@@ -741,6 +745,10 @@ func (c *Config) Validate() error {
 
 	if c.Embedding.Model == "" {
 		return fmt.Errorf("%w: embedding.model must not be empty", ErrInvalidConfig)
+	}
+
+	if c.Facts.CrossPairsPerSweep < 0 {
+		return fmt.Errorf("%w: facts.cross_pairs_per_sweep must be >= 0, got %d", ErrInvalidConfig, c.Facts.CrossPairsPerSweep)
 	}
 
 	if c.Embedding.Dimensions < 0 {

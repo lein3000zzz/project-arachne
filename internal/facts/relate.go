@@ -38,7 +38,7 @@ func embedKey(e embedding.Embedder) string { return e.Model() + "/" + embedFlavo
 
 // The way pairs are picked, kept with how far a lab was related: a lab related
 // another way has its pairs found again, and only those never asked about are.
-const pickedBy = "numbers+negation"
+const pickedBy = "assigned+numbers+negation"
 
 func (r *Relater) stateKey() string { return embedKey(r.embedder) + "+" + pickedBy }
 
@@ -86,6 +86,22 @@ type RelateStore interface {
 	SetLabState(ctx context.Context, labID, signature, upto string, added time.Time, state string) error
 }
 
+// TopicStore finds the topics whose facts are compared with one another's.
+type TopicStore interface {
+	// TopicPairs is every two topics of one owner, the nearest first.
+	TopicPairs(ctx context.Context, model string) ([]TopicPair, error)
+}
+
+// TopicPair is two topics of one owner.
+type TopicPair struct {
+	A, B string
+	// How their facts stand: another when either's changed.
+	Signature string
+	// 0 when one holds the other, 1 for siblings and topics marked related, 2
+	// for the rest.
+	Distance int
+}
+
 // Sketches gives pages' MinHash sketches, to tell copies of one text apart.
 type Sketches interface {
 	Sketches(ctx context.Context, urls []string) (map[string]copies.Sketch, error)
@@ -116,7 +132,9 @@ type RelateConfig struct {
 	NumberShortlist float64
 	// Pairs asked about per sweep: digesting new pages goes on between.
 	PairsPerSweep int
-	EmbedBatch    int
+	// Pairs asked about across topics per sweep, on top of those within labs.
+	CrossPairsPerSweep int
+	EmbedBatch         int
 	// Max output tokens per relation-judging call (defaults to 256 if <= 0).
 	MaxTokens int
 }
@@ -134,6 +152,19 @@ type Relater struct {
 	// Pairs still to ask about, by lab, kept between sweeps: finding them is
 	// the costly part, asking goes a budget at a time.
 	work map[string]*labWork
+
+	topics TopicStore
+	// The same by pair of topics. Never stored: after a restart they are looked
+	// through again, and only pairs of facts never compared are asked about.
+	across map[[2]string]*labWork
+	// Looks taken across topics so far, and by lab the look each of its facts was
+	// first seen in: what tells the facts new to two topics.
+	looks     int
+	firstSeen map[string]map[string]int
+
+	// Labs the last sweep left with pairs to ask about, and those with pairs
+	// settled since they were last taken.
+	open, news map[string]bool
 }
 
 type labWork struct {
@@ -150,6 +181,12 @@ type labWork struct {
 	seen map[string]bool
 	// Unreadable replies, by pair.
 	failures map[[2]string]int
+	// Pairs were settled since the labs were last told of, and the signature a lab
+	// left open by pairs given up was told of for.
+	settled bool
+	told    string
+	// The look two topics were last looked through in.
+	looked int
 }
 
 func (w *labWork) see(ids []string) {
@@ -174,12 +211,22 @@ func NewRelater(logger *zap.SugaredLogger, store RelateStore, embedder embedding
 	cfg.Shortlist = cmp.Or(cfg.Shortlist, 0.62)
 	cfg.NumberShortlist = cmp.Or(cfg.NumberShortlist, 0.5)
 	cfg.PairsPerSweep = cmp.Or(cfg.PairsPerSweep, 40)
+	cfg.CrossPairsPerSweep = cmp.Or(cfg.CrossPairsPerSweep, 12)
 	cfg.EmbedBatch = cmp.Or(cfg.EmbedBatch, 32)
 	if cfg.MaxTokens <= 0 {
 		cfg.MaxTokens = defaultRelateTokens
 	}
 
-	return &Relater{logger: logger, store: store, embedder: embedder, model: model, sketches: sketches, cfg: cfg, work: map[string]*labWork{}}
+	return &Relater{logger: logger, store: store, embedder: embedder, model: model, sketches: sketches, cfg: cfg,
+		work: map[string]*labWork{}, across: map[[2]string]*labWork{}, firstSeen: map[string]map[string]int{},
+		open: map[string]bool{}, news: map[string]bool{}}
+}
+
+// AcrossTopics has facts compared across an owner's topics too, under a budget
+// of their own.
+func (r *Relater) AcrossTopics(topics TopicStore) *Relater {
+	r.topics = topics
+	return r
 }
 
 // Embed gives every live fact an embedding by the current embedder.
@@ -214,10 +261,20 @@ func (r *Relater) Embed(ctx context.Context) error {
 	}
 }
 
-// Relate asks about the pairs worth asking about, lab by lab, as far as the
-// sweep's budget goes; a lab is done once none is left. A reply that cannot be
-// read costs its pair alone: the rest is asked about before it is reported.
+// Relate asks about the pairs worth asking about, lab by lab and then across
+// topics, as far as the sweep's budgets go; a lab is done once none is left. A
+// reply that cannot be read costs its pair alone: the rest is asked about
+// before it is reported.
 func (r *Relater) Relate(ctx context.Context) error {
+	err := r.relateLabs(ctx)
+	if r.topics == nil || (err != nil && !errors.Is(err, ErrReply)) {
+		return err
+	}
+
+	return cmp.Or(r.relateTopics(ctx), err)
+}
+
+func (r *Relater) relateLabs(ctx context.Context) error {
 	labs, err := r.store.LabsToRelate(ctx, embedKey(r.embedder), r.stateKey())
 	if err != nil {
 		return err
@@ -228,6 +285,11 @@ func (r *Relater) Relate(ctx context.Context) error {
 		return !ok
 	})
 
+	r.open = make(map[string]bool, len(labs))
+	for lab := range labs {
+		r.open[lab] = true
+	}
+
 	budget := r.cfg.PairsPerSweep
 
 	var unread error
@@ -235,6 +297,16 @@ func (r *Relater) Relate(ctx context.Context) error {
 	for _, lab := range slices.Sorted(maps.Keys(labs)) {
 		signature := labs[lab]
 		done, asked, err := r.relateLab(ctx, lab, signature, budget)
+
+		// Told of whatever the pairs came to: which were found before a restart is
+		// not known after it.
+		if w := r.work[lab]; done && (w.settled || w.told != signature) {
+			r.news[lab], w.settled, w.told = true, false, signature
+		}
+
+		if done {
+			delete(r.open, lab)
+		}
 
 		if errors.Is(err, ErrReply) {
 			unread = cmp.Or(unread, err)
@@ -261,6 +333,183 @@ func (r *Relater) Relate(ctx context.Context) error {
 	}
 
 	return unread
+}
+
+// A sweep looks through this many pairs of topics at most for what to ask
+// about, and starts on no other once it compared this many pairs of facts,
+// about a second's work.
+const (
+	topicPairsPerSweep  = 4
+	comparisonsPerSweep = 1_500_000
+)
+
+// relateTopics asks about pairs of facts neither of whose topics holds both,
+// the nearest topics first.
+func (r *Relater) relateTopics(ctx context.Context) error {
+	pairs, err := r.topics.TopicPairs(ctx, embedKey(r.embedder))
+	if err != nil {
+		return err
+	}
+
+	listed, labs := make(map[[2]string]bool, len(pairs)), map[string]bool{}
+	for _, p := range pairs {
+		k := key(p.A, p.B)
+		listed[k], labs[p.A], labs[p.B] = true, true, true
+
+		if r.across[k] == nil {
+			r.across[k] = &labWork{model: embedKey(r.embedder), failures: map[[2]string]int{}}
+		}
+	}
+
+	maps.DeleteFunc(r.across, func(k [2]string, _ *labWork) bool { return !listed[k] })
+	maps.DeleteFunc(r.firstSeen, func(lab string, _ map[string]int) bool { return !labs[lab] })
+
+	// Among topics as near, first those with pairs waiting, so that few queues are
+	// kept at once; then those not looked through for longest: one being digested
+	// changes every sweep, and would keep the rest waiting.
+	turn := func(p TopicPair) int {
+		if w := r.across[key(p.A, p.B)]; len(w.queue) == 0 {
+			return w.looked
+		}
+
+		return -1
+	}
+	slices.SortStableFunc(pairs, func(x, y TopicPair) int {
+		return cmp.Or(cmp.Compare(x.Distance, y.Distance), cmp.Compare(turn(x), turn(y)))
+	})
+
+	// One look a sweep is kept for the two topics that waited longest, however
+	// far apart: near ones being digested would take them all.
+	due := func(p TopicPair) bool {
+		w := r.across[key(p.A, p.B)]
+		return len(w.queue) == 0 && w.signature != p.Signature
+	}
+
+	var owed *labWork
+	for _, p := range pairs {
+		if w := r.across[key(p.A, p.B)]; due(p) && (owed == nil || w.looked < owed.looked) {
+			owed = w
+		}
+	}
+
+	judgeCtx := llm.WithUsageScope(llm.WithBackground(ctx), llm.ScopeRelate, "")
+	budget, looks, comparisons := r.cfg.CrossPairsPerSweep, topicPairsPerSweep-1, comparisonsPerSweep
+
+	var unread error
+
+	for _, p := range pairs {
+		if budget <= 0 {
+			break
+		}
+
+		w := r.across[key(p.A, p.B)]
+
+		if due(p) {
+			if w != owed && (looks == 0 || comparisons <= 0) {
+				continue
+			}
+
+			compared, err := r.findAcross(ctx, p, w)
+			if err != nil {
+				return err
+			}
+
+			if w != owed {
+				looks--
+			}
+
+			comparisons -= compared
+			w.signature = p.Signature
+		}
+
+		_, asked, err := r.settle(judgeCtx, p.A+" and "+p.B, w, budget)
+		budget -= asked
+
+		if errors.Is(err, ErrReply) {
+			unread = cmp.Or(unread, err)
+		} else if err != nil {
+			return err
+		}
+
+		if len(w.queue) == 0 && w.settled {
+			r.news[p.A], r.news[p.B], w.settled = true, true, false
+		}
+	}
+
+	return unread
+}
+
+// findAcross queues the pairs worth asking about between the facts one topic
+// has and the other has not, and says how many it compared. A page in both is
+// compared with either's there.
+func (r *Relater) findAcross(ctx context.Context, p TopicPair, w *labWork) (compared int, err error) {
+	as, err := r.store.LabClaims(ctx, p.A, w.model)
+	if err != nil {
+		return 0, err
+	}
+
+	bs, err := r.store.LabClaims(ctx, p.B, w.model)
+	if err != nil {
+		return 0, err
+	}
+
+	r.looks++
+	r.see(p.A, as)
+	r.see(p.B, bs)
+
+	in := make(map[string]string, len(as)+len(bs))
+	for _, c := range as {
+		in[c.ID] = p.A
+	}
+
+	for _, c := range bs {
+		if in[c.ID] == p.A {
+			in[c.ID] = ""
+		} else {
+			in[c.ID] = p.B
+		}
+	}
+
+	claims := slices.DeleteFunc(slices.Concat(as, bs), func(c Claim) bool { return in[c.ID] == "" })
+
+	fresh := func(c Claim) bool { return r.firstSeen[in[c.ID]][c.ID] > w.looked }
+
+	for _, c := range claims {
+		if fresh(c) {
+			compared += len(claims)
+		}
+	}
+
+	if err := r.queuePairs(ctx, claims, w, fresh, func(a, b Claim) bool { return in[a.ID] != in[b.ID] }); err != nil {
+		return 0, err
+	}
+
+	w.looked = r.looks
+
+	return compared, nil
+}
+
+// see notes the facts of a lab it did not have at the look before this one. One
+// that left and came back is new again: others may have come in between.
+func (r *Relater) see(lab string, claims []Claim) {
+	seen := make(map[string]int, len(claims))
+	for _, c := range claims {
+		seen[c.ID] = cmp.Or(r.firstSeen[lab][c.ID], r.looks)
+	}
+
+	r.firstSeen[lab] = seen
+}
+
+// busy says whether the last sweep left the lab with pairs to ask about.
+func (r *Relater) busy(lab string) bool { return r.open[lab] }
+
+// takeNews is the labs related since it was last called, and the topics between
+// which all is asked about.
+func (r *Relater) takeNews() []string {
+	out := slices.Sorted(maps.Keys(r.news))
+	clear(r.news)
+
+	return out
 }
 
 type pair struct {
@@ -296,14 +545,27 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 	}
 
 	if w.signature != signature {
-		if err := r.findPairs(ctx, lab, w); err != nil {
+		claims, err := r.store.LabClaims(ctx, lab, w.model)
+		if err != nil {
+			return false, 0, err
+		}
+
+		if err := r.findPairs(ctx, claims, w); err != nil {
 			return false, 0, err
 		}
 
 		w.signature = signature
 	}
 
-	judgeCtx := llm.WithUsageScope(llm.WithBackground(ctx), llm.ScopeRelate, lab)
+	return r.settle(llm.WithUsageScope(llm.WithBackground(ctx), llm.ScopeRelate, lab), lab, w, budget)
+}
+
+// settle asks about the pairs queued, as far as the budget goes; where names
+// whose they are.
+func (r *Relater) settle(ctx context.Context, where string, w *labWork, budget int) (done bool, asked int, err error) {
+	if err := r.dropCompared(ctx, w); err != nil {
+		return false, 0, err
+	}
 
 	var (
 		unread error
@@ -332,12 +594,12 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 				return false, asked, err
 			}
 
-			w.queue = w.queue[1:]
+			w.queue, w.settled = w.queue[1:], true
 
 			continue
 		}
 
-		relation, err := r.judge(judgeCtx, p.a, p.b)
+		relation, err := r.judge(ctx, p.a, p.b)
 		if errors.Is(err, ErrReply) {
 			w.queue = w.queue[1:]
 			asked++
@@ -350,7 +612,7 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 				unread = cmp.Or(unread, err)
 			} else {
 				r.logger.Warnw("Giving up on a pair of facts: the model's replies about it cannot be read",
-					"lab", lab, "a", k[0], "b", k[1], "attempts", w.failures[k], "error", err)
+					"lab", where, "a", k[0], "b", k[1], "attempts", w.failures[k], "error", err)
 			}
 
 			continue
@@ -360,28 +622,44 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 			return false, asked, err
 		}
 
-		w.queue = w.queue[1:]
 		asked++
 
+		// Still in the queue when it cannot be saved: it would be lost for good.
 		if err := r.store.SaveLink(ctx, p.a.ID, p.b.ID, relation, p.similarity, llm.ModelOf(ctx, r.model)); err != nil {
 			return false, asked, err
 		}
 
+		w.queue, w.settled = w.queue[1:], true
 		delete(w.failures, key(p.a.ID, p.b.ID))
 	}
 
 	return len(later) == 0, asked, unread
 }
 
-// findPairs adds to the lab's queue the pairs between its facts new to it
-// and all its facts: of different pages, not copies of one text, not
-// compared yet, and close enough to be worth asking about. Closest first.
-func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
-	claims, err := r.store.LabClaims(ctx, lab, w.model)
+// dropCompared takes out of the queue the pairs asked about since it was built:
+// a page of several labs has the same pair wait in several queues.
+func (r *Relater) dropCompared(ctx context.Context, w *labWork) error {
+	if len(w.queue) == 0 {
+		return nil
+	}
+
+	waiting := map[string]bool{}
+	for _, p := range w.queue {
+		waiting[p.a.ID], waiting[p.b.ID] = true, true
+	}
+
+	compared, err := r.store.Compared(ctx, slices.Collect(maps.Keys(waiting)))
 	if err != nil {
 		return err
 	}
 
+	w.queue = slices.DeleteFunc(w.queue, func(p pair) bool { return compared[key(p.a.ID, p.b.ID)] })
+
+	return nil
+}
+
+// findPairs queues the pairs of a lab's claims that are new to it.
+func (r *Relater) findPairs(ctx context.Context, claims []Claim, w *labWork) error {
 	upto, added := w.upto, w.added
 	// A page digested for another lab first brings its facts in with old ids.
 	fresh := func(c Claim) bool {
@@ -389,29 +667,47 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 	}
 
 	var (
-		ids, urls []string
-		anyFresh  bool
-		newest    = upto
-		latest    = added
+		ids    []string
+		newest = upto
+		latest = added
 	)
 
 	for _, c := range claims {
 		ids = append(ids, c.ID)
-		anyFresh = anyFresh || fresh(c)
 		newest = max(newest, c.ID)
 
 		if c.Added.After(latest) {
 			latest = c.Added
 		}
+	}
+
+	if err := r.queuePairs(ctx, claims, w, fresh, nil); err != nil {
+		return err
+	}
+
+	w.upto, w.added = newest, latest
+	w.see(ids)
+
+	return nil
+}
+
+// queuePairs adds to the queue the pairs between the fresh claims and all the
+// claims: of different pages, not copies of one text, not compared yet, and
+// close enough to be worth asking about; of those, the ones eligible, when that
+// is given. Closest first.
+func (r *Relater) queuePairs(ctx context.Context, claims []Claim, w *labWork, fresh func(Claim) bool, eligible func(a, b Claim) bool) error {
+	if !slices.ContainsFunc(claims, fresh) {
+		return nil
+	}
+
+	var ids, urls []string
+
+	for _, c := range claims {
+		ids = append(ids, c.ID)
 
 		if !slices.Contains(urls, c.URL) {
 			urls = append(urls, c.URL)
 		}
-	}
-
-	if !anyFresh {
-		w.see(ids)
-		return nil
 	}
 
 	compared, err := r.store.Compared(ctx, ids)
@@ -434,9 +730,13 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 			continue
 		}
 
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		for _, b := range claims {
 			// A pair of new facts is looked at once, from its newer side.
-			if a.URL == b.URL || (fresh(b) && b.ID >= a.ID) {
+			if a.URL == b.URL || (fresh(b) && b.ID >= a.ID) || (eligible != nil && !eligible(a, b)) {
 				continue
 			}
 
@@ -457,7 +757,11 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 			}
 
 			queued[k] = true
-			w.queue = append(w.queue, pair{a, b, s, s >= quotedSame && oneSentence(a, b)})
+
+			// The vectors have done their work, and a queue may wait for hours.
+			p := pair{a, b, s, s >= quotedSame && oneSentence(a, b)}
+			p.a.Vector, p.b.Vector = nil, nil
+			w.queue = append(w.queue, p)
 		}
 	}
 
@@ -472,8 +776,6 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 
 		return cmp.Compare(x.b.ID, y.b.ID)
 	})
-	w.upto, w.added = newest, latest
-	w.see(ids)
 
 	return nil
 }

@@ -9,15 +9,19 @@ import (
 )
 
 // labFactIDs is each lab's live facts embedded by the model given, by id, with
-// when their page was first added to the lab among the sources holding it now:
-// cheap to count, never reading an embedding.
+// when their page was first added to the lab among the ways it is held now:
+// cheap to count, never reading an embedding. A claim an agent submitted is a
+// fact of its submitter's labs alone.
 const labFactIDs = `
-	SELECT s.lab_id, f.id, min(sp.added_at) AS added_at FROM facts f
-	JOIN pages p ON p.url = f.url
-	JOIN source_pages sp ON sp.page_id = p.id
-	JOIN sources s ON s.id = sp.source_id
+	SELECT h.lab_id, f.id, min(h.added_at) AS added_at FROM facts f
+	JOIN (` + heldPages + `) h ON h.url = f.url
+	JOIN labs l ON l.id = h.lab_id
 	WHERE f.stale_at IS NULL AND f.embed_model = $1 AND f.embedding IS NOT NULL
-	GROUP BY s.lab_id, f.id`
+	  AND (f.submitted_by IS NULL OR f.submitted_by = l.owner_id)
+	GROUP BY h.lab_id, f.id`
+
+// labSignatures is how each lab's facts stand: it changes when they do.
+const labSignatures = `SELECT lab_id, count(*) || ':' || max(id::text) AS signature FROM (` + labFactIDs + `) lf GROUP BY lab_id`
 
 func (s *PostgresStore) Unembedded(ctx context.Context, model string, limit int) ([]Claim, error) {
 	rows, err := s.pool.Query(ctx, `
@@ -46,8 +50,7 @@ func (s *PostgresStore) SaveEmbeddings(ctx context.Context, model string, claims
 
 func (s *PostgresStore) LabsToRelate(ctx context.Context, model, state string) (map[string]string, error) {
 	rows, err := s.pool.Query(ctx, `
-		WITH lf AS (`+labFactIDs+`),
-		now AS (SELECT lab_id, count(*) || ':' || max(id::text) AS signature FROM lf GROUP BY lab_id)
+		WITH now AS (`+labSignatures+`)
 		SELECT now.lab_id, now.signature FROM now
 		LEFT JOIN fact_lab_state st ON st.lab_id = now.lab_id
 		WHERE st.signature IS DISTINCT FROM now.signature OR st.embed_model IS DISTINCT FROM $2`, model, state)
@@ -68,6 +71,46 @@ func (s *PostgresStore) LabsToRelate(ctx context.Context, model, state string) (
 	}
 
 	return out, rows.Err()
+}
+
+// TopicPairs is every two topics of one owner that have facts, the nearest
+// first: one holding the other, at any depth, then those under one parent or
+// marked related, then the rest.
+func (s *PostgresStore) TopicPairs(ctx context.Context, model string) ([]TopicPair, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH RECURSIVE now AS (`+labSignatures+`),
+		holds AS (
+			SELECT owner_id, parent_id, child_id FROM theme_relations WHERE relation = 'contains'
+			UNION
+			SELECT h.owner_id, h.parent_id, t.child_id FROM holds h
+			JOIN theme_relations t ON t.parent_id = h.child_id AND t.owner_id = h.owner_id AND t.relation = 'contains'
+		),
+		near AS (
+			SELECT owner_id, parent_id AS x, child_id AS y, 0 AS distance FROM holds
+			UNION ALL
+			SELECT owner_id, parent_id, child_id, 1 FROM theme_relations WHERE relation = 'related'
+			UNION ALL
+			SELECT a.owner_id, a.child_id, b.child_id, 1 FROM theme_relations a
+			JOIN theme_relations b ON b.parent_id = a.parent_id AND b.owner_id = a.owner_id AND b.relation = 'contains'
+			WHERE a.relation = 'contains'
+		),
+		nearest AS (SELECT owner_id, least(x, y) AS a, greatest(x, y) AS b, min(distance) AS distance FROM near GROUP BY 1, 2, 3)
+		SELECT a.lab_id::text, b.lab_id::text, a.signature || '|' || b.signature, coalesce(n.distance, 2) FROM now a
+		JOIN labs la ON la.id = a.lab_id
+		JOIN labs lb ON lb.owner_id = la.owner_id AND lb.id > la.id
+		JOIN now b ON b.lab_id = lb.id
+		LEFT JOIN nearest n ON n.owner_id = la.owner_id AND n.a = la.id AND n.b = lb.id
+		ORDER BY 4, 1, 2`, model)
+	if err != nil {
+		return nil, err
+	}
+
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (TopicPair, error) {
+		var p TopicPair
+		err := row.Scan(&p.A, &p.B, &p.Signature, &p.Distance)
+
+		return p, err
+	})
 }
 
 func (s *PostgresStore) LabClaims(ctx context.Context, labID, model string) ([]Claim, error) {
