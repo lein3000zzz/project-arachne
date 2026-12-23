@@ -113,7 +113,7 @@ func (h *harnessWorkersHandler) heartbeat(w http.ResponseWriter, r *http.Request
 	}
 
 	var req harness.WorkerHeartbeatRequest
-	if !decodeBodyLimit(w, r, &req, "body must be JSON: {status?, active_jobs?, metadata?}", maxWorkerHeartbeatBody) {
+	if !decodeBodyLimit(w, r, &req, "body must be JSON: {status?, active_jobs?, active_job_ids?, metadata?}", maxWorkerHeartbeatBody) {
 		return
 	}
 

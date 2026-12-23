@@ -72,9 +72,11 @@ type RegisterResponse struct {
 }
 
 type HeartbeatRequest struct {
-	Status     string         `json:"status"`
-	ActiveJobs int            `json:"active_jobs"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
+	Status     string `json:"status"`
+	ActiveJobs int    `json:"active_jobs"`
+	// Claimed and not yet reported on: the server keeps these leased to the worker.
+	ActiveJobIDs []string       `json:"active_job_ids,omitempty"`
+	Metadata     map[string]any `json:"metadata,omitempty"`
 }
 
 type ClaimRequest struct {

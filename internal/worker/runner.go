@@ -6,11 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -42,7 +43,8 @@ type RunnerConfig struct {
 type Runner struct {
 	cfg RunnerConfig
 
-	activeJobs atomic.Int64
+	activeMu sync.Mutex
+	active   map[string]struct{}
 
 	inFlightMu sync.Mutex
 	inFlight   map[string]struct{}
@@ -85,6 +87,7 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 
 	return &Runner{
 		cfg:      cfg,
+		active:   make(map[string]struct{}),
 		inFlight: make(map[string]struct{}),
 	}, nil
 }
@@ -215,7 +218,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	select {
 	case <-done:
 	case <-time.After(r.cfg.ShutdownTimeout):
-		r.cfg.Logger.Warn("shutdown timeout reached, cancelling active jobs", "active_jobs", r.activeJobs.Load())
+		r.cfg.Logger.Warn("shutdown timeout reached, cancelling active jobs", "active_jobs", len(r.activeJobs()))
 		cancelJobs()
 		<-done
 	}
@@ -227,10 +230,12 @@ func (r *Runner) heartbeatLoop(ctx context.Context, workerID string, meta map[st
 	send := func() {
 		hbCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
+		active := r.activeJobs()
 		err := r.cfg.Client.Heartbeat(hbCtx, workerID, HeartbeatRequest{
-			Status:     "online",
-			ActiveJobs: int(r.activeJobs.Load()),
-			Metadata:   meta,
+			Status:       "online",
+			ActiveJobs:   len(active),
+			ActiveJobIDs: active,
+			Metadata:     meta,
 		})
 		if err != nil && ctx.Err() == nil {
 			r.cfg.Logger.Warn("heartbeat failed", "worker_id", workerID, "err", err)
@@ -265,8 +270,8 @@ func (r *Runner) handleJob(ctx context.Context, workerID string, job Job) {
 		return
 	}
 
-	r.activeJobs.Add(1)
-	defer r.activeJobs.Add(-1)
+	r.setActive(job.ID, true)
+	defer r.setActive(job.ID, false)
 
 	r.cfg.Logger.Info("job claimed", "job_id", job.ID, "kind", job.Kind)
 
@@ -316,6 +321,22 @@ func (r *Runner) reportFailure(jobID, errMsg string) {
 	if err := r.cfg.Client.FailJob(reportCtx, jobID, errMsg); err != nil {
 		r.cfg.Logger.Warn("report job failure failed", "job_id", jobID, "err", err)
 	}
+}
+
+func (r *Runner) setActive(jobID string, active bool) {
+	r.activeMu.Lock()
+	defer r.activeMu.Unlock()
+	if active {
+		r.active[jobID] = struct{}{}
+	} else {
+		delete(r.active, jobID)
+	}
+}
+
+func (r *Runner) activeJobs() []string {
+	r.activeMu.Lock()
+	defer r.activeMu.Unlock()
+	return slices.Sorted(maps.Keys(r.active))
 }
 
 func (r *Runner) markInFlight(jobID string) bool {

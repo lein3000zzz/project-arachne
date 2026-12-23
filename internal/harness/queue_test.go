@@ -310,19 +310,15 @@ func (m *memJobStore) RenewJobLease(_ context.Context, jobID string, leaseUntil 
 	return nil
 }
 
-func (m *memJobStore) RenewDriverLeases(_ context.Context, driverID string, jobs int, leaseUntil time.Time) error {
+func (m *memJobStore) RenewDriverLeases(_ context.Context, driverID string, jobIDs []string, leaseUntil time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var running []Job
-	for _, job := range m.jobs {
-		if job.DriverID == driverID && (job.Status == JobStatusClaimed || job.Status == JobStatusRunning) {
-			running = append(running, job)
+	for id, job := range m.jobs {
+		running := job.Status == JobStatusClaimed || job.Status == JobStatusRunning
+		if running && job.DriverID == driverID && (len(jobIDs) == 0 || slices.Contains(jobIDs, id)) {
+			job.LeaseUntil = &leaseUntil
+			m.jobs[id] = job
 		}
-	}
-	slices.SortFunc(running, func(a, b Job) int { return b.StartedAt.Compare(*a.StartedAt) })
-	for _, job := range running[:min(jobs, len(running))] {
-		job.LeaseUntil = &leaseUntil
-		m.jobs[job.ID] = job
 	}
 	return nil
 }
@@ -916,10 +912,10 @@ func (h *leaseHarness) wantLease(what, id string, left time.Duration) {
 	}
 }
 
-func (h *leaseHarness) heartbeat(active int) {
+func (h *leaseHarness) heartbeat(active ...string) {
 	h.t.Helper()
 
-	if err := h.svc.Heartbeat(context.Background(), h.user, h.drv.ID, WorkerHeartbeatRequest{ActiveJobs: active}); err != nil {
+	if err := h.svc.Heartbeat(context.Background(), h.user, h.drv.ID, WorkerHeartbeatRequest{ActiveJobs: len(active), ActiveJobIDs: active}); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -951,17 +947,17 @@ func TestHeartbeatsRenewOnlyTheJobsTheWorkerRuns(t *testing.T) {
 	// The worker crashed with this one, came back and took another.
 	lost := h.claimed()
 	h.now = h.now.Add(20 * time.Second)
-	h.heartbeat(0)
+	h.heartbeat()
 	h.wantLease("no active jobs", lost, 40*time.Second)
 
 	current := h.claimed()
 	h.now = h.now.Add(30 * time.Second)
-	h.heartbeat(1)
+	h.heartbeat(current)
 	h.wantLease("the running job", current, time.Minute)
 	h.wantLease("the lost job", lost, 10*time.Second)
 
 	h.now = h.now.Add(30 * time.Second)
-	h.heartbeat(1)
+	h.heartbeat(current)
 
 	if job := h.job(lost); job.Status != JobStatusFailed || job.Error != "worker lease expired" || job.FinishedAt == nil {
 		t.Errorf("lost job = %+v, want it failed by its lease", job)
@@ -1063,7 +1059,7 @@ func TestATurnSeesAFailureRecordedByAnotherProcess(t *testing.T) {
 }
 
 func TestASilentWorkerWithHeartbeatsOutlastsItsLease(t *testing.T) {
-	const lease = 200 * time.Millisecond
+	const lease = 500 * time.Millisecond
 
 	resp, err := chatWith(t, lease, func(svc *JobService, _ *memJobStore, user auth.User, drv Driver, job Job) {
 		for range 15 {
@@ -1079,5 +1075,94 @@ func TestASilentWorkerWithHeartbeatsOutlastsItsLease(t *testing.T) {
 
 	if err != nil || resp.Text != "thought it over" {
 		t.Errorf("resp = %+v, %v", resp, err)
+	}
+}
+
+// Two processes under one name share a driver, as the connect kit's fixed names
+// make likely, and a result may fail to arrive: the job claimed last is not
+// always the one being run.
+func TestAHeartbeatForAnOlderJobRenewsThatOne(t *testing.T) {
+	h := newLeaseHarness(t)
+
+	older, newer := h.claimed(), h.claimed()
+	h.now = h.now.Add(50 * time.Second)
+	h.heartbeat(older)
+	h.wantLease("the job named", older, time.Minute)
+	h.wantLease("the job not named", newer, 10*time.Second)
+}
+
+func TestAWorkerSendingOnlyANumberKeepsAllItsJobs(t *testing.T) {
+	h := newLeaseHarness(t)
+
+	older, newer := h.claimed(), h.claimed()
+	h.now = h.now.Add(50 * time.Second)
+	if err := h.svc.Heartbeat(context.Background(), h.user, h.drv.ID, WorkerHeartbeatRequest{ActiveJobs: 1}); err != nil {
+		t.Fatal(err)
+	}
+	h.wantLease("the older job", older, time.Minute)
+	h.wantLease("the newer job", newer, time.Minute)
+}
+
+func TestATurnTakesAnAnswerRecordedByAnotherProcess(t *testing.T) {
+	resp, err := chatWith(t, 500*time.Millisecond, func(svc *JobService, store *memJobStore, user auth.User, _ Driver, job Job) {
+		if err := svc.PushEvent(context.Background(), user, job.ID, JobEvent{Kind: JobEventDelta, Delta: "from "}); err != nil {
+			t.Errorf("push: %v", err)
+		}
+		// Its events go to its own listeners alone.
+		if _, err := NewJobService(store).CompleteJob(context.Background(), user, job.ID, JobResult{Text: "from afar", CompletionTokens: 2}); err != nil {
+			t.Errorf("complete: %v", err)
+		}
+	})
+
+	if err != nil || resp.Text != "from afar" || resp.Usage.OutputTokens != 2 {
+		t.Errorf("resp = %+v, %v", resp, err)
+	}
+}
+
+func TestATurnSeesItsJobCancelledByAnotherProcess(t *testing.T) {
+	_, err := chatWith(t, 500*time.Millisecond, func(_ *JobService, store *memJobStore, _ auth.User, _ Driver, job Job) {
+		_ = store.CancelJob(context.Background(), job.ID, "stopped", time.Now())
+	})
+
+	if !errors.Is(err, ErrJobCancelled) {
+		t.Errorf("err = %v, want ErrJobCancelled", err)
+	}
+}
+
+func TestATurnNoLivingWorkerTakesIsGivenUp(t *testing.T) {
+	store := newMemJobStore()
+	var ahead atomic.Int64
+	svc := NewJobService(store, WithJobLeaseDuration(100*time.Millisecond), WithJobClock(func() time.Time {
+		return time.Now().Add(time.Duration(ahead.Load()))
+	}))
+	user := auth.User{ID: "00000000-0000-7000-8000-000000000001"}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	drv, err := svc.RegisterWorker(ctx, user, WorkerRegisterRequest{Name: "W", Kind: KindWorkerExec})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ended := make(chan error, 1)
+	go func() {
+		_, err := svc.ExecuteChat(ctx, user.ID, drv, llm.Request{}, nil)
+		ended <- err
+	}()
+
+	// Heard from lately, it may just be busy.
+	select {
+	case err := <-ended:
+		t.Fatalf("given up on a worker still online: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	ahead.Store(int64(WorkerOnlineWindow + time.Second))
+	if err := <-ended; !errors.Is(err, ErrJobFailed) || !errors.Is(err, ErrWorkerOffline) {
+		t.Errorf("err = %v, want the worker reported offline", err)
+	}
+
+	if jobs, _ := svc.ListJobs(ctx, user.ID, 1); len(jobs) != 1 || jobs[0].Status != JobStatusFailed {
+		t.Errorf("jobs = %+v: a worker coming back must not run it", jobs)
 	}
 }

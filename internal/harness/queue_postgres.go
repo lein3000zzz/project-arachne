@@ -331,17 +331,13 @@ func (s *PostgresJobStore) RenewJobLease(ctx context.Context, jobID string, leas
 	return err
 }
 
-func (s *PostgresJobStore) RenewDriverLeases(ctx context.Context, driverID string, jobs int, leaseUntil time.Time) error {
+func (s *PostgresJobStore) RenewDriverLeases(ctx context.Context, driverID string, jobIDs []string, leaseUntil time.Time) error {
 	_, err := s.pool.Exec(ctx, `
 		UPDATE harness_jobs
 		SET lease_until = greatest(lease_until, $3)
-		WHERE status IN ('claimed', 'running')
-		  AND id IN (
-			SELECT id FROM harness_jobs
-			WHERE driver_id = $1 AND status IN ('claimed', 'running')
-			ORDER BY started_at DESC, id DESC
-			LIMIT $2
-		  )`, driverID, jobs, leaseUntil)
+		WHERE driver_id = $1
+		  AND status IN ('claimed', 'running')
+		  AND (coalesce(cardinality($2::text[]), 0) = 0 OR id::text = ANY($2::text[]))`, driverID, jobIDs, leaseUntil)
 	if isInvalidUUID(err) {
 		return ErrDriverNotFound
 	}

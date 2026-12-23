@@ -343,19 +343,15 @@ func (m *memHarnessStore) RenewJobLease(_ context.Context, jobID string, leaseUn
 	return nil
 }
 
-func (m *memHarnessStore) RenewDriverLeases(_ context.Context, driverID string, jobs int, leaseUntil time.Time) error {
+func (m *memHarnessStore) RenewDriverLeases(_ context.Context, driverID string, jobIDs []string, leaseUntil time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var running []harness.Job
-	for _, job := range m.jobs {
-		if job.DriverID == driverID && (job.Status == harness.JobStatusClaimed || job.Status == harness.JobStatusRunning) {
-			running = append(running, job)
+	for id, job := range m.jobs {
+		running := job.Status == harness.JobStatusClaimed || job.Status == harness.JobStatusRunning
+		if running && job.DriverID == driverID && (len(jobIDs) == 0 || slices.Contains(jobIDs, id)) {
+			job.LeaseUntil = &leaseUntil
+			m.jobs[id] = job
 		}
-	}
-	slices.SortFunc(running, func(a, b harness.Job) int { return b.StartedAt.Compare(*a.StartedAt) })
-	for _, job := range running[:min(jobs, len(running))] {
-		job.LeaseUntil = &leaseUntil
-		m.jobs[job.ID] = job
 	}
 	return nil
 }
@@ -874,7 +870,7 @@ func TestHarnessWorkerLeaseOverHTTP(t *testing.T) {
 	}
 
 	now = now.Add(45 * time.Second)
-	post("/api/harness/workers/"+drv.ID+"/heartbeat", `{"active_jobs":1}`, http.StatusOK)
+	post("/api/harness/workers/"+drv.ID+"/heartbeat", `{"active_jobs":1,"active_job_ids":["`+job.ID+`"]}`, http.StatusOK)
 	if lease() != time.Minute {
 		t.Errorf("lease ends in %s after a heartbeat, want a whole one", lease())
 	}
@@ -888,4 +884,66 @@ func TestHarnessWorkerLeaseOverHTTP(t *testing.T) {
 	post(jobPath+"/events", `{"kind":"delta","delta":"late"}`, http.StatusConflict)
 	post(jobPath+"/complete", `{"text":"late"}`, http.StatusConflict)
 	post(jobPath+"/fail", `{"error":"late"}`, http.StatusConflict)
+}
+
+type slowAdapter struct {
+	mockWorkerAdapter
+	took time.Duration
+}
+
+func (a *slowAdapter) Run(context.Context, worker.Job, worker.SandboxEnv, worker.EventSink) (worker.RunResult, error) {
+	time.Sleep(a.took)
+	return worker.RunResult{Text: "done"}, nil
+}
+
+// Both processes say nothing for several leases, and only one of them has the
+// job claimed last.
+func TestTwoWorkersUnderOneNameKeepTheirJobs(t *testing.T) {
+	const lease = 800 * time.Millisecond
+
+	user := auth.User{ID: tid(10), Username: "alice"}
+	store := newMemHarnessStore()
+	svc := harness.NewJobService(store, harness.WithJobLeaseDuration(lease))
+	ts := httptest.NewServer(newTestHandler(Services{
+		Auth:           &workerMultiUserAuth{tokens: map[string]auth.User{"tok": user}},
+		HarnessWorkers: svc,
+	}, testConfig()))
+	defer ts.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		workers.Wait()
+	}()
+
+	for range 2 {
+		runner, err := worker.NewRunner(worker.RunnerConfig{
+			Name: "local-acp", Adapter: &slowAdapter{took: 3 * lease}, Client: worker.NewClient(ts.URL, "tok"),
+			HeartbeatInterval: lease / 8, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		workers.Go(func() { _ = runner.Run(ctx) })
+	}
+
+	drv, err := svc.RegisterWorker(ctx, user, harness.WorkerRegisterRequest{Name: "local-acp", Kind: harness.KindWorkerACP})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	turnCtx, cancelTurns := context.WithTimeout(ctx, 20*time.Second)
+	defer cancelTurns()
+
+	var turns sync.WaitGroup
+	for i := range 2 {
+		turns.Go(func() {
+			time.Sleep(time.Duration(i) * lease / 4)
+			if resp, err := svc.ExecuteChat(turnCtx, user.ID, drv, llm.Request{}, nil); err != nil || resp.Text != "done" {
+				t.Errorf("turn %d: %+v, %v", i, resp, err)
+			}
+		})
+	}
+	turns.Wait()
 }

@@ -47,11 +47,20 @@ func TestPostgresJobLeases(t *testing.T) {
 
 	older, newer := claim(now, time.Minute), claim(now.Add(time.Second), time.Minute)
 
-	if err := store.RenewDriverLeases(ctx, drv.ID, 1, now.Add(5*time.Minute)); err != nil {
+	if err := store.RenewDriverLeases(ctx, drv.ID, []string{older, "not-a-uuid"}, now.Add(90*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	wantLease("the job claimed last", newer, now.Add(5*time.Minute))
-	wantLease("the one before", older, now.Add(time.Minute))
+	wantLease("the job named", older, now.Add(90*time.Second))
+	wantLease("the job not named", newer, now.Add(61*time.Second))
+
+	if err := store.RenewDriverLeases(ctx, drv.ID, []string{newer}, now.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RenewDriverLeases(ctx, drv.ID, nil, now.Add(100*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	wantLease("all of the driver's", older, now.Add(100*time.Second))
+	wantLease("one leased for longer", newer, now.Add(5*time.Minute))
 
 	if err := store.RenewJobLease(ctx, older, now.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
