@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 const defaultMemoryQueueBuffer = 64
@@ -46,13 +47,21 @@ func (q *MemoryQueue) Produce(ctx context.Context, payload []byte) error {
 	}
 
 	select {
-	case q.ch <- NewMessage(buf, noopAck):
+	case q.ch <- NewMessage(buf, noopAck).WithNak(func(delay time.Duration) { q.requeue(buf, delay) }):
 		return nil
 	case <-q.done:
 		return ErrQueueClosed
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// requeue puts a message given back in line again; closing the queue drops it
+// with everything else that was in memory.
+func (q *MemoryQueue) requeue(payload []byte, delay time.Duration) {
+	time.AfterFunc(delay, func() {
+		_ = q.Produce(context.Background(), payload)
+	})
 }
 
 func (q *MemoryQueue) GetConsumerChan() <-chan Message {

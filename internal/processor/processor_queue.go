@@ -89,21 +89,6 @@ func (p *QueueProcessor) SendTask(task *config.Task) error {
 	return nil
 }
 
-func (p *QueueProcessor) QueueRun(run *config.Run) {
-	payload, err := json.Marshal(run)
-	if err != nil {
-		p.logger.Warnw("Failed to marshal run to json", "runID", run.ID, "error", err)
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), queue.SingleRequestTimeout)
-	defer cancel()
-
-	if err := p.runQueue.Produce(ctx, payload); err != nil {
-		p.logger.Errorw("Failed to re-queue run", "runID", run.ID, "error", err)
-	}
-}
-
 // StartTaskConsumer hands tasks to the crawl workers with the message's ack
 // attached. A message that is not a valid task is acked at once so it is not
 // redelivered indefinitely.
@@ -125,6 +110,7 @@ func (p *QueueProcessor) StartTaskConsumer() {
 		}
 
 		task.SetAck(msg.Ack)
+		task.SetNak(msg.Nak)
 		p.tasksConsumer <- task
 	}
 }
@@ -149,6 +135,7 @@ func (p *QueueProcessor) StartRunConsumer() {
 		}
 
 		run.SetAck(msg.Ack)
+		run.SetNak(msg.Nak)
 		p.runsConsumer <- run
 	}
 }

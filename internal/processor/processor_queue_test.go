@@ -179,6 +179,9 @@ func TestRunConsumerAttachesAcks(t *testing.T) {
 	acked := 0
 	payload, _ := json.Marshal(&config.Run{ID: "r", StartURL: "https://example.com/"})
 	consumer <- queue.NewMessage(payload, func() { acked++ })
+
+	var nakked time.Duration
+	consumer <- queue.NewMessage(payload, func() { t.Error("acked a run that was given back") }).WithNak(func(d time.Duration) { nakked = d })
 	close(consumer)
 
 	go p.StartRunConsumer()
@@ -195,5 +198,13 @@ func TestRunConsumerAttachesAcks(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("run not delivered")
+	}
+
+	run := <-p.GetRunsChan()
+	run.Nak(time.Minute)
+	run.Ack()
+
+	if nakked != time.Minute {
+		t.Errorf("nakked for %s, want the delay handed to the queue", nakked)
 	}
 }

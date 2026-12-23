@@ -2,6 +2,7 @@ package config
 
 import (
 	"strings"
+	"time"
 	"web-crawler/internal/utils"
 )
 
@@ -25,6 +26,7 @@ type Run struct {
 	ReadDocuments bool `json:"read_documents,omitempty"`
 
 	ack func()
+	nak func(time.Duration)
 }
 
 func (r *Run) InScope(url string) bool {
@@ -38,8 +40,20 @@ func (r *Run) SetAck(ack func()) {
 // Ack: see Task.Ack.
 func (r *Run) Ack() {
 	if ack := r.ack; ack != nil {
-		r.ack = nil
+		r.ack, r.nak = nil, nil
 		ack()
+	}
+}
+
+func (r *Run) SetNak(nak func(delay time.Duration)) {
+	r.nak = nak
+}
+
+// Nak: see Task.Nak.
+func (r *Run) Nak(delay time.Duration) {
+	if nak := r.nak; nak != nil {
+		r.ack, r.nak = nil, nil
+		nak(delay)
 	}
 }
 

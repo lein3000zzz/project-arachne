@@ -6,7 +6,6 @@ import (
 )
 
 type Processor interface {
-	QueueRun(run *config.Run)
 	SendTask(task *config.Task) error
 	StartTaskConsumer()
 	GetTasksChan() <-chan *config.Task

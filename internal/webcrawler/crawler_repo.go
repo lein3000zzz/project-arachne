@@ -114,6 +114,10 @@ func (repo *CrawlerRepo) crawlWorker(tcChan <-chan *config.Task, saverChan chan<
 // it. It is given up and the run goes on.
 const maxTaskAttempts = 3
 
+// How long a task given back waits to be tried again. The attempts above are
+// few: tried again at once, they would all go in one short outage.
+const taskRetryDelay = 5 * time.Minute
+
 // handleTask completes a task only once its work is fully done, including queueing
 // every link it found: completion counts it down and acks it, and an acked task is
 // never redelivered.
@@ -141,6 +145,8 @@ func (repo *CrawlerRepo) handleTask(task *config.Task, saverChan chan<- *data.Pa
 	switch {
 	case errors.Is(err, ErrChildrenNotSent):
 		repo.logger.Warnw("Links of a page were not queued; leaving the task for redelivery", "url", task.URL, "error", err)
+		task.Nak(taskRetryDelay)
+
 		return
 	case errors.Is(err, ErrNotAllowedByRobots):
 		note = startNote(task, RobotsNote)
@@ -262,6 +268,8 @@ func (repo *CrawlerRepo) completeTask(task *config.Task, note string) {
 	left, counted, err := repo.runStateManager.CompleteTask(ctx, task.Run.ID, task.ID, repo.settings.RunState.SlotLease.Std())
 	if err != nil {
 		repo.logger.Errorw("Failed to complete task, leaving it for redelivery", "url", task.URL, "runID", task.Run.ID, "error", err)
+		task.Nak(taskRetryDelay)
+
 		return
 	}
 

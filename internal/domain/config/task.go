@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"time"
 )
 
 type Task struct {
@@ -13,6 +14,7 @@ type Task struct {
 	Run *Run `json:"run"`
 
 	ack func()
+	nak func(time.Duration)
 }
 
 type ExtraTaskFlags struct {
@@ -40,12 +42,24 @@ func (t *Task) SetAck(ack func()) {
 	t.ack = ack
 }
 
-// Ack tells the queue the task is finished and its offset may be committed.
-// Until then a crash redelivers it. Harmless on a task that did not come from a
-// queue, and on a second call.
+// Ack tells the queue the task is finished. Until then a crash redelivers it.
+// Harmless on a task that did not come from a queue, and on a second call.
 func (t *Task) Ack() {
 	if ack := t.ack; ack != nil {
-		t.ack = nil
+		t.ack, t.nak = nil, nil
 		ack()
+	}
+}
+
+func (t *Task) SetNak(nak func(delay time.Duration)) {
+	t.nak = nak
+}
+
+// Nak gives the task back to the queue, to be delivered again once delay has
+// passed. As harmless as Ack where there is nothing to give back.
+func (t *Task) Nak(delay time.Duration) {
+	if nak := t.nak; nak != nil {
+		t.ack, t.nak = nil, nil
+		nak(delay)
 	}
 }

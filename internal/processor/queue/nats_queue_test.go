@@ -3,7 +3,11 @@ package queue
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,7 +99,7 @@ func TestNATSQueueProduceConsumeAckRemovesFromWorkQueue(t *testing.T) {
 		Stream:         "TEST_TASKS",
 		Subject:        "test.tasks",
 		Consumer:       "test-tasks-consumer",
-		ChannelBuffer:  8,
+		MaxInFlight:    8,
 		RequestTimeout: 5 * time.Second,
 		AckWait:        5 * time.Second,
 		MaxDeliver:     3,
@@ -131,54 +135,30 @@ func TestNATSQueueProduceConsumeAckRemovesFromWorkQueue(t *testing.T) {
 	waitForStreamMsgs(t, url, "test-secret-token", "TEST_TASKS", 0, 5*time.Second)
 }
 
-func TestNATSQueueRedeliversUnackedAfterAckWait(t *testing.T) {
+func TestNATSQueueRedeliversWhatAStoppedConsumerHeld(t *testing.T) {
+	t.Parallel()
+
 	url := startEmbeddedNATS(t, "")
+	cfg := testConfig(url, "redeliver")
 
-	q, err := NewNATSQueue(zap.NewNop().Sugar(), &NATSConfig{
-		URL:            url,
-		Stream:         "TEST_REDELIVER",
-		Subject:        "test.redeliver",
-		Consumer:       "test-redeliver-consumer",
-		ChannelBuffer:  8,
-		RequestTimeout: 5 * time.Second,
-		AckWait:        250 * time.Millisecond,
-		MaxDeliver:     3,
-	})
-	if err != nil {
-		t.Fatalf("NewNATSQueue: %v", err)
+	first := startQueue(t, cfg)
+	produce(t, first, "retry-me")
+
+	// Taken, never settled: its consumer goes down with it.
+	if got := receive(t, first); string(got.Value) != "retry-me" {
+		t.Fatalf("first delivery payload = %q, want retry-me", got.Value)
 	}
-	defer func() {
-		_ = q.CloseQueue(context.Background())
-	}()
-
-	go q.StartQueueConsumer()
-
-	if err := q.Produce(context.Background(), []byte("retry-me")); err != nil {
-		t.Fatalf("Produce: %v", err)
+	if err := first.CloseQueue(context.Background()); err != nil {
+		t.Fatalf("CloseQueue: %v", err)
 	}
 
-	// First delivery: leave unacked.
-	select {
-	case msg := <-q.GetConsumerChan():
-		if string(msg.Value) != "retry-me" {
-			t.Fatalf("first delivery payload = %q, want retry-me", string(msg.Value))
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for first delivery")
+	again := receive(t, startQueue(t, cfg))
+	if string(again.Value) != "retry-me" {
+		t.Fatalf("second delivery payload = %q, want retry-me", again.Value)
 	}
+	again.Ack()
 
-	// Second delivery: arrives after AckWait and gets acked.
-	select {
-	case msg := <-q.GetConsumerChan():
-		if string(msg.Value) != "retry-me" {
-			t.Fatalf("second delivery payload = %q, want retry-me", string(msg.Value))
-		}
-		msg.Ack()
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for redelivery")
-	}
-
-	waitForStreamMsgs(t, url, "", "TEST_REDELIVER", 0, 5*time.Second)
+	waitForStreamMsgs(t, url, "", cfg.Stream, 0, 5*time.Second)
 }
 
 func TestNATSQueueMaxDeliverBoundsRetries(t *testing.T) {
@@ -189,7 +169,7 @@ func TestNATSQueueMaxDeliverBoundsRetries(t *testing.T) {
 		Stream:         "TEST_MAX_DELIVER",
 		Subject:        "test.maxdeliver",
 		Consumer:       "test-maxdeliver-consumer",
-		ChannelBuffer:  8,
+		MaxInFlight:    8,
 		RequestTimeout: 5 * time.Second,
 		AckWait:        200 * time.Millisecond,
 		MaxDeliver:     2,
@@ -215,6 +195,7 @@ func TestNATSQueueMaxDeliverBoundsRetries(t *testing.T) {
 				t.Fatalf("delivery %d payload = %q, want poison", deliveries+1, string(msg.Value))
 			}
 			deliveries++
+			msg.Nak(0)
 		case <-time.After(5 * time.Second):
 			t.Fatalf("timed out waiting for delivery %d", deliveries+1)
 		}
@@ -239,7 +220,7 @@ func TestNATSQueueCloseCleanlyStopsConsumerWithoutLeaks(t *testing.T) {
 		Stream:         "TEST_CLOSE",
 		Subject:        "test.close",
 		Consumer:       "test-close-consumer",
-		ChannelBuffer:  4,
+		MaxInFlight:    4,
 		RequestTimeout: 5 * time.Second,
 		AckWait:        5 * time.Second,
 		MaxDeliver:     3,
@@ -308,7 +289,7 @@ func TestNATSQueueCloseCleanlyStopsConsumerWithoutLeaks(t *testing.T) {
 			Stream:         "TEST_CLOSE",
 			Subject:        "test.close",
 			Consumer:       "test-close-consumer",
-			ChannelBuffer:  4,
+			MaxInFlight:    4,
 			RequestTimeout: 5 * time.Second,
 			AckWait:        5 * time.Second,
 			MaxDeliver:     3,
@@ -362,7 +343,7 @@ func TestNATSPublisherPublishesToNATSQueue(t *testing.T) {
 		Stream:         DefaultRunsStream,
 		Subject:        DefaultRunsSubject,
 		Consumer:       DefaultRunsConsumer,
-		ChannelBuffer:  8,
+		MaxInFlight:    8,
 		RequestTimeout: 5 * time.Second,
 		AckWait:        5 * time.Second,
 		MaxDeliver:     3,
@@ -400,5 +381,400 @@ func TestNATSPublisherPublishesToNATSQueue(t *testing.T) {
 	}
 	if err := pub.Publish(context.Background(), []byte("late")); !errors.Is(err, ErrQueueClosed) {
 		t.Fatalf("Publish after close = %v, want ErrQueueClosed", err)
+	}
+}
+
+const testAckWait = 300 * time.Millisecond
+
+func testConfig(url, name string) NATSConfig {
+	return NATSConfig{
+		URL:            url,
+		Stream:         "TEST_" + strings.ToUpper(name),
+		Subject:        "test." + name,
+		Consumer:       "test-" + name,
+		RequestTimeout: 5 * time.Second,
+		AckWait:        testAckWait,
+	}
+}
+
+func startQueue(t *testing.T, cfg NATSConfig) *NATSQueue {
+	t.Helper()
+
+	q, err := NewNATSQueue(zap.NewNop().Sugar(), &cfg)
+	if err != nil {
+		t.Fatalf("NewNATSQueue: %v", err)
+	}
+	t.Cleanup(func() { _ = q.CloseQueue(context.Background()) })
+
+	go q.StartQueueConsumer()
+
+	return q
+}
+
+func produce(t *testing.T, q *NATSQueue, payloads ...string) {
+	t.Helper()
+
+	for _, p := range payloads {
+		if err := q.Produce(context.Background(), []byte(p)); err != nil {
+			t.Fatalf("Produce %q: %v", p, err)
+		}
+	}
+}
+
+func receive(t *testing.T, q *NATSQueue) Message {
+	t.Helper()
+
+	select {
+	case msg, ok := <-q.GetConsumerChan():
+		if !ok {
+			t.Fatal("consumer channel closed unexpectedly")
+		}
+		return msg
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for a message")
+		return Message{}
+	}
+}
+
+func receiveNothing(t *testing.T, q *NATSQueue, wait time.Duration) {
+	t.Helper()
+
+	select {
+	case msg, ok := <-q.GetConsumerChan():
+		t.Fatalf("unexpected delivery %q (open=%v)", msg.Value, ok)
+	case <-time.After(wait):
+	}
+}
+
+func inspect(t *testing.T, url string) jetstream.JetStream {
+	t.Helper()
+
+	conn, err := nats.Connect(url)
+	if err != nil {
+		t.Fatalf("connect inspector: %v", err)
+	}
+	t.Cleanup(conn.Close)
+
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("jetstream inspector: %v", err)
+	}
+
+	return js
+}
+
+func consumerInfo(t *testing.T, js jetstream.JetStream, cfg NATSConfig) (*jetstream.ConsumerInfo, error) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	consumer, err := js.Consumer(ctx, cfg.Stream, cfg.Consumer)
+	if err != nil {
+		return nil, err
+	}
+
+	return consumer.Info(ctx)
+}
+
+func waitForConsumer(t *testing.T, js jetstream.JetStream, cfg NATSConfig, ready func(*jetstream.ConsumerInfo) bool) {
+	t.Helper()
+
+	var last *jetstream.ConsumerInfo
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		info, err := consumerInfo(t, js, cfg)
+		if err == nil && ready(info) {
+			return
+		}
+		last = info
+	}
+
+	t.Fatalf("consumer %q never got ready: %+v", cfg.Consumer, last)
+}
+
+func TestNATSQueueHoldsAMessageFarPastAckWait(t *testing.T) {
+	t.Parallel()
+
+	url := startEmbeddedNATS(t, "")
+	cfg := testConfig(url, "heartbeat")
+	cfg.MaxInFlight = 4
+	q := startQueue(t, cfg)
+
+	produce(t, q, "slow")
+	msg := receive(t, q)
+
+	receiveNothing(t, q, 5*testAckWait)
+
+	info, err := consumerInfo(t, inspect(t, url), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.NumRedelivered != 0 || info.NumAckPending != 1 {
+		t.Errorf("redelivered %d, ack pending %d: a held message must stay with its holder", info.NumRedelivered, info.NumAckPending)
+	}
+
+	msg.Ack()
+	waitForStreamMsgs(t, url, "", cfg.Stream, 0, 5*time.Second)
+}
+
+// The backlog that used to multiply: runs handled one at a time, together taking
+// far longer than AckWait, behind a consumer with room to buffer them all.
+func TestNATSQueueHandlesABacklogOnceEach(t *testing.T) {
+	t.Parallel()
+
+	url := startEmbeddedNATS(t, "")
+	cfg := testConfig(url, "backlog")
+	q := startQueue(t, cfg)
+	js := inspect(t, url)
+
+	const backlog = 12
+	want := make([]string, backlog)
+	for i := range want {
+		want[i] = fmt.Sprintf("run-%02d", i)
+	}
+	produce(t, q, want...)
+
+	buffered := make(chan Message, 100)
+	go func() {
+		defer close(buffered)
+		for msg := range q.GetConsumerChan() {
+			buffered <- msg
+		}
+	}()
+
+	var got []string
+	for len(got) < backlog {
+		select {
+		case msg := <-buffered:
+			got = append(got, string(msg.Value))
+
+			info, err := consumerInfo(t, js, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.NumAckPending != 1 {
+				t.Fatalf("%d messages pulled while one is handled, want 1", info.NumAckPending)
+			}
+
+			time.Sleep(testAckWait / 2)
+			msg.Ack()
+		case <-time.After(10 * time.Second):
+			t.Fatalf("stuck after %v", got)
+		}
+	}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("handled %v, want each run once and in order", got)
+	}
+
+	waitForStreamMsgs(t, url, "", cfg.Stream, 0, 5*time.Second)
+
+	select {
+	case msg := <-buffered:
+		t.Errorf("%q was delivered again", msg.Value)
+	case <-time.After(2 * testAckWait):
+	}
+}
+
+func TestNATSQueueNakDelaysTheMessageAndLetsOthersPass(t *testing.T) {
+	t.Parallel()
+
+	url := startEmbeddedNATS(t, "")
+	cfg := testConfig(url, "nak")
+	q := startQueue(t, cfg)
+	produce(t, q, "busy", "next")
+
+	const delay = 700 * time.Millisecond
+
+	msg := receive(t, q)
+	if string(msg.Value) != "busy" {
+		t.Fatalf("first = %q, want busy", msg.Value)
+	}
+	given := time.Now()
+	msg.Nak(delay)
+	// Settled once: neither may take a second slot or reach the next delivery.
+	msg.Nak(0)
+	msg.Ack()
+
+	next := receive(t, q)
+	if string(next.Value) != "next" {
+		t.Fatalf("second = %q, want the message behind the postponed one", next.Value)
+	}
+	next.Ack()
+
+	again := receive(t, q)
+	if string(again.Value) != "busy" || time.Since(given) < delay {
+		t.Errorf("got %q after %s, want busy after %s", again.Value, time.Since(given), delay)
+	}
+	again.Ack()
+
+	waitForStreamMsgs(t, url, "", cfg.Stream, 0, 5*time.Second)
+}
+
+func TestNATSQueueRetriesPastTheOldDeliveryLimit(t *testing.T) {
+	t.Parallel()
+
+	url := startEmbeddedNATS(t, "")
+	cfg := testConfig(url, "unlimited")
+	ctx := context.Background()
+
+	// A durable left by an earlier version, with its limit of 5.
+	js := inspect(t, url)
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: cfg.Stream, Subjects: []string{cfg.Subject}, Retention: jetstream.WorkQueuePolicy}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateConsumer(ctx, cfg.Stream, jetstream.ConsumerConfig{
+		Durable: cfg.Consumer, AckPolicy: jetstream.AckExplicitPolicy, AckWait: 5 * time.Minute, MaxDeliver: 5, FilterSubject: cfg.Subject,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	q := startQueue(t, cfg)
+	produce(t, q, "patient")
+
+	for range 8 {
+		receive(t, q).Nak(0)
+	}
+	receive(t, q).Ack()
+
+	info, err := consumerInfo(t, js, cfg)
+	if err != nil || info.Config.MaxDeliver != -1 || info.Config.AckWait != testAckWait {
+		t.Errorf("consumer config = %+v, %v: the existing durable must be updated", info, err)
+	}
+}
+
+func TestNATSQueueRecreatesADeletedConsumerOrStream(t *testing.T) {
+	t.Parallel()
+
+	for name, remove := range map[string]func(context.Context, jetstream.JetStream, NATSConfig) error{
+		"consumer": func(ctx context.Context, js jetstream.JetStream, cfg NATSConfig) error {
+			return js.DeleteConsumer(ctx, cfg.Stream, cfg.Consumer)
+		},
+		"stream": func(ctx context.Context, js jetstream.JetStream, cfg NATSConfig) error {
+			return js.DeleteStream(ctx, cfg.Stream)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			url := startEmbeddedNATS(t, "")
+			cfg := testConfig(url, "recreate")
+			q := startQueue(t, cfg)
+
+			produce(t, q, "before")
+			receive(t, q).Ack()
+			waitForStreamMsgs(t, url, "", cfg.Stream, 0, 5*time.Second)
+
+			js := inspect(t, url)
+			waitForConsumer(t, js, cfg, func(i *jetstream.ConsumerInfo) bool { return i.NumWaiting == 1 })
+			if err := remove(context.Background(), js, cfg); err != nil {
+				t.Fatal(err)
+			}
+			waitForConsumer(t, js, cfg, func(i *jetstream.ConsumerInfo) bool { return i.NumWaiting == 1 })
+
+			produce(t, q, "after")
+			if msg := receive(t, q); string(msg.Value) != "after" {
+				t.Fatalf("got %q, want after", msg.Value)
+			} else {
+				msg.Ack()
+			}
+			waitForStreamMsgs(t, url, "", cfg.Stream, 0, 5*time.Second)
+		})
+	}
+}
+
+// A recreated consumer delivers everything unacked again, what is being worked
+// on included.
+func TestNATSQueueDoesNotRepeatWorkInHandAfterRecovery(t *testing.T) {
+	t.Parallel()
+
+	url := startEmbeddedNATS(t, "")
+	cfg := testConfig(url, "inhand")
+	cfg.MaxInFlight = 3
+	q := startQueue(t, cfg)
+
+	produce(t, q, "in-hand")
+	inHand := receive(t, q)
+
+	js := inspect(t, url)
+	if err := js.DeleteConsumer(context.Background(), cfg.Stream, cfg.Consumer); err != nil {
+		t.Fatal(err)
+	}
+	waitForConsumer(t, js, cfg, func(i *jetstream.ConsumerInfo) bool { return i.NumAckPending == 1 })
+
+	receiveNothing(t, q, 3*testAckWait)
+
+	// The ack must reach the consumer as it is now, not the deleted one.
+	inHand.Ack()
+	waitForStreamMsgs(t, url, "", cfg.Stream, 0, 5*time.Second)
+
+	// No slot was lost to the duplicate.
+	produce(t, q, "a", "b", "c")
+	for range 3 {
+		defer receive(t, q).Ack()
+	}
+}
+
+func TestNATSQueueSurvivesARefusedReconnect(t *testing.T) {
+	t.Parallel()
+
+	opts := &server.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(), Authorization: "right", NoLog: true, NoSigs: true}
+	start := func() *server.Server {
+		srv, err := server.NewServer(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go srv.Start()
+		if !srv.ReadyForConnections(10 * time.Second) {
+			t.Fatal("embedded NATS server did not become ready")
+		}
+		return srv
+	}
+	stop := func(srv *server.Server) {
+		srv.Shutdown()
+		srv.WaitForShutdown()
+	}
+
+	srv := start()
+	opts.Port = srv.Addr().(*net.TCPAddr).Port
+
+	cfg := testConfig(srv.ClientURL(), "auth")
+	cfg.Token = "right"
+	cfg.RequestTimeout = 20 * time.Second
+	q := startQueue(t, cfg)
+	produce(t, q, "before")
+	receive(t, q).Ack()
+	waitForStreamMsgs(t, cfg.URL, cfg.Token, cfg.Stream, 0, 5*time.Second)
+
+	stop(srv)
+	opts.Authorization = "wrong for a while"
+	srv = start()
+	// Two refusals, a reconnect wait apart, used to close the client for good.
+	time.Sleep(5 * time.Second)
+	if q.conn.IsClosed() {
+		t.Fatal("the client gave up on the connection")
+	}
+	stop(srv)
+
+	opts.Authorization = "right"
+	srv = start()
+	defer stop(srv)
+
+	deadline := time.Now().Add(20 * time.Second)
+	for !q.conn.IsConnected() {
+		if time.Now().After(deadline) {
+			t.Fatal("never reconnected")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	produce(t, q, "after")
+
+	select {
+	case msg := <-q.GetConsumerChan():
+		if string(msg.Value) != "after" {
+			t.Errorf("got %q, want after", msg.Value)
+		}
+		msg.Ack()
+	case <-time.After(45 * time.Second):
+		t.Fatal("nothing is consumed after the broker came back")
 	}
 }

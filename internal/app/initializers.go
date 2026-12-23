@@ -218,7 +218,7 @@ func initTasksQueue(logger *zap.SugaredLogger, sm manager.SecretManager, cfg app
 		Stream:         queue.DefaultTasksStream,
 		Subject:        optionalSecretOrDefault(sm, "NATS_SUBJECT_TASKS", queue.DefaultTasksSubject),
 		Consumer:       optionalSecretOrDefault(sm, "NATS_CONSUMER_TASKS", queue.DefaultTasksConsumer),
-		ChannelBuffer:  cfg.Queue.ChannelBuffer,
+		MaxInFlight:    max(cfg.Queue.ChannelBuffer, cfg.Crawler.TaskWorkers),
 		RequestTimeout: cfg.Queue.RequestTimeout.Std(),
 	}
 
@@ -237,12 +237,13 @@ func initRunsQueue(logger *zap.SugaredLogger, sm manager.SecretManager, cfg appc
 	}
 
 	natsCfg := queue.NATSConfig{
-		URL:            natsURL,
-		Token:          optionalSecret(sm, "NATS_TOKEN"),
-		Stream:         queue.DefaultRunsStream,
-		Subject:        optionalSecretOrDefault(sm, "NATS_SUBJECT_RUNS", queue.DefaultRunsSubject),
-		Consumer:       optionalSecretOrDefault(sm, "NATS_CONSUMER_RUNS", queue.DefaultRunsConsumer),
-		ChannelBuffer:  cfg.Queue.ChannelBuffer,
+		URL:      natsURL,
+		Token:    optionalSecret(sm, "NATS_TOKEN"),
+		Stream:   queue.DefaultRunsStream,
+		Subject:  optionalSecretOrDefault(sm, "NATS_SUBJECT_RUNS", queue.DefaultRunsSubject),
+		Consumer: optionalSecretOrDefault(sm, "NATS_CONSUMER_RUNS", queue.DefaultRunsConsumer),
+		// The run listener takes one at a time, and each may wait long for a slot.
+		MaxInFlight:    1,
 		RequestTimeout: cfg.Queue.RequestTimeout.Std(),
 	}
 

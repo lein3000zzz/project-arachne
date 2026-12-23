@@ -134,6 +134,7 @@ func newHarness(links ...string) *taskHarness {
 
 	task := &config.Task{URL: "https://example.com/", Run: &config.Run{ID: "run", MaxDepth: 3, MaxLinks: 100}}
 	task.SetAck(func() { log.add("ack") })
+	task.SetNak(func(time.Duration) { log.add("nak") })
 
 	return &taskHarness{repo: repo, state: state, log: log, task: task}
 }
@@ -235,6 +236,10 @@ func TestUnsentChildrenLeaveTheTaskForRedelivery(t *testing.T) {
 	if slices.Contains(got, "complete") || slices.Contains(got, "ack") {
 		t.Errorf("events = %v: with a child lost, completing or acking would lose its whole subtree", got)
 	}
+
+	if !slices.Contains(got, "nak") {
+		t.Errorf("events = %v: a task neither acked nor given back is held for good", got)
+	}
 }
 
 func TestRefusedChildrenDoNotBlockCompletion(t *testing.T) {
@@ -282,6 +287,10 @@ func TestFailedCompletionIsNotAcked(t *testing.T) {
 	got := h.run()
 	if slices.Contains(got, "ack") || slices.Contains(got, "release") {
 		t.Errorf("events = %v: an uncounted task must stay unacked for redelivery", got)
+	}
+
+	if !slices.Contains(got, "nak") {
+		t.Errorf("events = %v: a task neither acked nor given back is held for good", got)
 	}
 }
 
