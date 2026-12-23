@@ -93,7 +93,7 @@ func (s *Service) ask(ctx context.Context, ownerID string, threadID uuid.UUID, r
 	effInc := brain.NormalizeTags(append(slices.Clone(thread.IncludeTags), inlineInc...))
 	effExc := brain.NormalizeTags(append(slices.Clone(thread.ExcludeTags), inlineExc...))
 
-	scope, err := s.resolveScope(ctx, ownerID, effInc, effExc, thread.MatchMode)
+	scope, err := s.resolveScope(ctx, ownerID, thread, effInc, effExc)
 	if err != nil {
 		return Turn{}, err
 	}
@@ -223,6 +223,7 @@ func (s *Service) ask(ctx context.Context, ownerID string, threadID uuid.UUID, r
 			LabURLs: scopedURLs(scope),
 			LabOnly: scope.Scoped,
 			Mode:    retrieval.ModeHybrid,
+			Note:    s.leadsNote(ctx, ownerID, resolvedQuery, thread.liveTopics(), effInc, effExc, scope),
 		}
 		dec, err := s.answer.Decompose(ctx, ansReq)
 		if errors.Is(err, answer.ErrNoSources) {
@@ -262,6 +263,7 @@ func (s *Service) ask(ctx context.Context, ownerID string, threadID uuid.UUID, r
 			LabURLs: scopedURLs(scope),
 			LabOnly: scope.Scoped,
 			Mode:    retrieval.ModeHybrid,
+			Note:    s.leadsNote(ctx, ownerID, resolvedQuery, thread.liveTopics(), effInc, effExc, scope),
 		}
 
 		var (

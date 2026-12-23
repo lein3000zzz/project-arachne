@@ -198,12 +198,22 @@
     { id: "enables", label: "enables" },
     { id: "depends_on", label: "depends on" },
     { id: "evolves_from", label: "evolves from" },
+    { id: "supports", label: "supports" },
     { id: "answers", label: "answers" },
     { id: "contrasts_with", label: "contrasts with" },
     { id: "refutes", label: "refutes" },
   ];
 
+  const QUESTION_SOURCES = {
+    concept_question: "Concept Question",
+    lab_gap: "Lab Gap",
+    abstained_turn: "Abstained Turn",
+  };
+
   let userTags = []; // [{ tag, topic_count, page_count }]
+  let questionLedger = null; // null while unavailable: the overview's own list stands in
+  let ledgerLoaded = false;
+  let showClosedQuestions = false;
   let overviewData = null;
   let overviewLoaded = false;
 
@@ -279,6 +289,54 @@
     if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
     if (n >= 1000) return (n / 1000).toFixed(1) + "k";
     return String(n);
+  }
+
+  // Home reads scope as topic IDs and tags, and question_id to link the answer
+  // back here. A question asked in a thread keeps the tags of that thread.
+  function investigateHref(question, topicIDs, questionID, origins) {
+    const params = new URLSearchParams({ q: question });
+    const asked = (origins || []).filter((o) =>
+      (o.include_tags || []).length + (o.exclude_tags || []).length + (o.scope_topic_ids || []).length > 0);
+    // Asked in a thread alone, it is asked again in the very scope it had there.
+    const only = asked.length === 1 && origins.length === 1 ? asked[0] : null;
+    const scope = [...new Set([
+      ...(only ? only.scope_topic_ids || [] : topicIDs || []).filter(Boolean).slice(0, 20),
+      ...asked.flatMap((o) => (o.include_tags || []).map((t) => "#" + t)),
+      ...asked.flatMap((o) => (o.exclude_tags || []).map((t) => "-#" + t)),
+    ])];
+    if (scope.length) params.set("scope", scope.join(","));
+    if (only && only.match_mode === "all") params.set("match", "all");
+    if (questionID) params.set("question_id", questionID);
+    return "/?" + params;
+  }
+
+  function bridgeQuestion(b) {
+    const a = b.concept_a || {};
+    const c = b.concept_b || {};
+    const via = b.via_kind === "concept" && b.via_concept ? b.via_concept.title : "";
+    if (/[а-яё]/i.test(a.title || "") && /[а-яё]/i.test(c.title || "")) {
+      return `Как связаны «${a.title}» и «${c.title}»` + (via ? ` через «${via}»?` : "?");
+    }
+    return `How are “${a.title}” and “${c.title}” connected` + (via ? ` through “${via}”?` : "?");
+  }
+
+  function ledgerQuestions() {
+    if (questionLedger) return questionLedger;
+    const own = overviewData && Array.isArray(overviewData.open_questions) ? overviewData.open_questions : [];
+    return own.map((oq) => ({
+      id: "",
+      question: oq.question,
+      source: "concept_question",
+      status: "open",
+      topics: oq.theme_name ? [{ id: "", name: oq.theme_name }] : [],
+      origins: [{ source: "concept_question", concept_id: oq.concept_id, concept_title: oq.concept_title }],
+      answers: [],
+    }));
+  }
+
+  function ledgerEntryFor(conceptID, question) {
+    return (questionLedger || []).find((lq) =>
+      (lq.origins || []).some((o) => o.concept_id === conceptID && o.question === question)) || null;
   }
 
   function isUserNoteObj(c) {
@@ -663,10 +721,18 @@
     renderTagPills();
   }
 
+  async function loadLedger(force) {
+    if (ledgerLoaded && !force) return;
+    const res = await api("/api/knowledge/questions/ledger?include_resolved=true").catch(() => null);
+    questionLedger = res && Array.isArray(res.questions) ? res.questions : null;
+    ledgerLoaded = Boolean(questionLedger);
+  }
+
   async function loadOverview(force) {
     if (overviewLoaded && !force) return;
     $("atlasEmpty").hidden = false;
     $("atlasEmptyMsg").textContent = "Loading atlas overview…";
+    const ledger = loadLedger(force);
     try {
       overviewData = await api("/api/atlas/overview");
       overviewLoaded = true;
@@ -684,6 +750,7 @@
       overviewStatusErr = true;
       overviewStatusMsg = err.message || "Overview unavailable.";
     }
+    await ledger;
     $("atlasEmpty").hidden = true;
   }
 
@@ -757,6 +824,7 @@
 
   async function refreshKnowledgeViews() {
     overviewLoaded = false;
+    ledgerLoaded = false;
     ideasLoaded = false;
     hierarchyLoaded = false;
     await ensureDataForMode(vizMode);
@@ -1307,7 +1375,7 @@
       { label: "User Notes", val: st.user_notes || 0 },
       { label: "Relations", val: st.relations || 0 },
       { label: "Hidden Bridges", val: st.hidden_bridges || 0, accent: (st.hidden_bridges || 0) > 0 },
-      { label: "Open Questions", val: st.open_questions || 0 },
+      { label: "Open Questions", val: ledgerQuestions().filter((lq) => lq.status === "open").length },
     ];
     if ((st.contested_concepts || 0) > 0) {
       statItems.push({ label: "Contested", val: st.contested_concepts, red: true });
@@ -1532,7 +1600,14 @@
                 b.theme_b && b.theme_b !== b.theme_a ? el("span", { class: "v2-pill" }, b.theme_b) : null,
                 el("span", { class: "v2-pill solid" }, viaLabel)),
               b.rationale ? el("p", { class: "v2-bridge-rationale" }, b.rationale) : null,
-              el("div", { class: "v2-form-row" }, linkBtn, linkStatus));
+              el("div", { class: "v2-form-row" },
+                el("a", {
+                  class: "v2-btn primary xs",
+                  href: investigateHref(bridgeQuestion(b), [...(ca.topic_ids || []), ...(cb.topic_ids || [])]),
+                  title: "Ask about this bridge in a research thread scoped to both themes",
+                }, "Investigate Bridge"),
+                linkBtn,
+                linkStatus));
           }))
         : el("p", { class: "v2-muted" }, "No cross-theme indirect bridges yet. Distill concepts across multiple themes to surface Swanson ABC connections."));
 
@@ -1574,30 +1649,30 @@
         : null);
 
     // 5. Open Questions (Research Frontier)
-    const openQs = (Array.isArray(ov.open_questions) ? ov.open_questions : []).filter((oq) =>
-      matchStr(oq.question, oq.concept_title, oq.theme_name));
+    const matching = ledgerQuestions().filter((lq) =>
+      matchStr(lq.question, ...(lq.origins || []).map((o) => o.concept_title), ...(lq.topics || []).map((t) => t.name)));
+    const openQs = matching.filter((lq) => lq.status === "open");
+    const closedQs = matching.filter((lq) => lq.status !== "open");
+    const shownQs = showClosedQuestions ? closedQs : openQs;
 
     const questionsCard = el("section", { class: "v2-card v2-overview-card" },
       el("div", { class: "v2-inspector-head" },
-        el("h2", { class: "v2-card-title" }, `Open Questions · Research Frontier (${openQs.length})`),
-        el("button", { type: "button", class: "v2-link-btn", onclick: () => openNewNoteModal({ kind: "question" }) }, "+ Add question")),
-      openQs.length
-        ? el("div", { class: "v2-overview-list" }, ...openQs.map((oq) => el("div", { class: "v2-question-row" },
-            el("div", { class: "v2-question-main" },
-              el("p", { class: "v2-question-text" }, oq.question),
-              el("div", { class: "v2-question-meta" },
-                oq.concept_id ? el("button", {
-                  type: "button",
-                  class: "v2-link-btn",
-                  onclick: () => inspectConceptByID(oq.concept_id),
-                }, oq.concept_title || "Inspect concept") : null,
-                oq.theme_name ? el("span", { class: "v2-pill" }, oq.theme_name) : null)),
-            el("a", {
-              class: "v2-btn subtle xs",
-              href: "/?q=" + encodeURIComponent(oq.question),
-              title: "Ask this question in Home workspace",
-            }, "Ask →"))))
-        : el("p", { class: "v2-muted" }, "No open questions recorded yet. Add unresolved questions to concepts or create a Question note."));
+        el("h2", { class: "v2-card-title" }, showClosedQuestions ? `Resolved Questions (${closedQs.length})` : `Open Questions · Research Frontier (${openQs.length})`),
+        el("div", { class: "v2-form-row" },
+          closedQs.length || showClosedQuestions ? el("button", {
+            type: "button",
+            class: "v2-link-btn",
+            onclick: () => {
+              showClosedQuestions = !showClosedQuestions;
+              renderOverview();
+            },
+          }, showClosedQuestions ? "Show open" : `Show resolved (${closedQs.length})`) : null,
+          el("button", { type: "button", class: "v2-link-btn", onclick: () => openNewNoteModal({ kind: "question" }) }, "+ Add question"))),
+      shownQs.length
+        ? el("div", { class: "v2-overview-list" }, ...shownQs.map(renderQuestionRow))
+        : el("p", { class: "v2-muted" }, showClosedQuestions
+          ? "No resolved questions."
+          : "No open questions recorded yet. Add unresolved questions to concepts or create a Question note."));
 
     $("atlasOverview").replaceChildren(
       statsSection,
@@ -1606,6 +1681,111 @@
         bridgesCard,
         keystonesCard,
         questionsCard));
+  }
+
+  // ---- Question Ledger Rows (concept questions, lab gaps, abstained turns) ----
+  function renderQuestionRow(lq) {
+    const origins = Array.isArray(lq.origins) ? lq.origins : [];
+    const answers = Array.isArray(lq.answers) ? lq.answers : [];
+    const isOpen = lq.status === "open";
+    const conceptOrigin = origins.find((o) => o.concept_id);
+    const threadOrigin = origins.find((o) => o.thread_id);
+    const status = el("span", { class: "v2-inline-status", "aria-live": "polite" });
+    const form = el("div", { class: "v2-question-resolve", hidden: true });
+
+    const act = async (path, body, controls, needsChoice) => {
+      for (const c of controls) c.disabled = true;
+      status.className = "v2-inline-status";
+      status.textContent = "Saving…";
+      try {
+        await send("POST", `/api/knowledge/questions/${encodeURIComponent(lq.id)}/${path}`, body);
+        await refreshKnowledgeViews();
+        if (selectedConceptID && !$("atlasInspector").hidden) await inspectConceptByID(selectedConceptID);
+      } catch (err) {
+        for (const c of controls) c.disabled = false;
+        if (needsChoice) needsChoice();
+        status.className = "v2-inline-status error";
+        status.textContent = err.message || "Could not save.";
+      }
+    };
+
+    const answerRows = answers.map((a) => {
+      const accept = el("button", {
+        type: "button",
+        class: "v2-btn subtle xs",
+        title: "Accept this answer and resolve the question",
+        onclick: () => act("resolve", { edge_id: a.edge_id }, [accept]),
+      }, "Accept");
+      return el("div", { class: "v2-form-row" },
+        el("span", { class: a.accepted ? "v2-pill ok" : "v2-pill warn" }, a.accepted ? "accepted answer" : "proposed answer"),
+        el("button", { type: "button", class: "v2-link-btn", onclick: () => inspectConceptByID(a.concept_id) }, a.title || a.concept_id),
+        !a.accepted && a.edge_id ? accept : null);
+    });
+
+    const toggle = el("button", {
+      type: "button",
+      class: "v2-btn subtle xs",
+      "aria-expanded": "false",
+      onclick: async () => {
+        form.hidden = !form.hidden;
+        toggle.setAttribute("aria-expanded", String(!form.hidden));
+        if (form.hidden || form.childNodes.length) return;
+
+        const select = el("select", { class: "v2-select", "aria-label": "Concept that answers this question" },
+          el("option", { value: "" }, "Loading concepts…"));
+        const link = el("button", { type: "button", class: "v2-btn primary xs", disabled: true }, "Link Answer");
+        const resolve = el("button", { type: "button", class: "v2-btn subtle xs" }, "Resolve without answer");
+        const dismiss = el("button", { type: "button", class: "v2-btn subtle xs" }, "Dismiss");
+        const controls = [select, link, resolve, dismiss];
+        const needsChoice = () => { link.disabled = !select.value; };
+        select.addEventListener("change", needsChoice);
+        link.addEventListener("click", () => act("resolve", { concept_id: select.value }, controls, needsChoice));
+        resolve.addEventListener("click", () => act("resolve", {}, controls, needsChoice));
+        dismiss.addEventListener("click", () => act("resolve", { action: "dismiss" }, controls, needsChoice));
+        form.replaceChildren(select, el("div", { class: "v2-form-row" }, link, resolve, dismiss));
+
+        let concepts = [];
+        try {
+          const res = await api("/api/knowledge/concepts");
+          concepts = (res && Array.isArray(res.concepts) ? res.concepts : []).filter((c) => c.kind !== "question");
+        } catch (_) {}
+        select.replaceChildren(
+          el("option", { value: "" }, concepts.length ? "Choose the concept that answers it…" : "No concepts to link yet"),
+          ...concepts.map((c) => el("option", { value: c.id }, c.title + (isUserNoteObj(c) ? " (user note)" : ""))));
+      },
+    }, "Mark Resolved / Link Answer");
+
+    const reopen = el("button", {
+      type: "button",
+      class: "v2-btn subtle xs",
+      onclick: () => act("reopen", {}, [reopen]),
+    }, "Reopen");
+
+    return el("div", { class: "v2-question-row" },
+      el("div", { class: "v2-question-main" },
+        el("p", { class: "v2-question-text" }, lq.question),
+        el("div", { class: "v2-question-meta" },
+          ...[...new Set(origins.map((o) => o.source))].map((src) =>
+            el("span", { class: "v2-question-source is-" + src.replaceAll("_", "-") }, QUESTION_SOURCES[src] || src)),
+          isOpen ? null : el("span", { class: "v2-pill" }, lq.status),
+          conceptOrigin ? el("button", {
+            type: "button",
+            class: "v2-link-btn",
+            onclick: () => inspectConceptByID(conceptOrigin.concept_id),
+          }, conceptOrigin.concept_title && conceptOrigin.concept_title !== lq.question ? conceptOrigin.concept_title : "Inspect") : null,
+          threadOrigin ? el("a", { class: "v2-link-btn", href: "/?thread=" + encodeURIComponent(threadOrigin.thread_id) }, "Open thread") : null,
+          ...(lq.topics || []).slice(0, 4).map((t) => el("span", { class: "v2-pill" }, t.name))),
+        ...answerRows,
+        form,
+        status),
+      el("div", { class: "v2-question-actions" },
+        isOpen ? el("a", {
+          class: "v2-btn primary xs",
+          href: investigateHref(lq.question, (lq.topics || []).map((t) => t.id), lq.id, origins),
+          title: "Ask this question in a research thread scoped to its topics",
+        }, "Investigate") : null,
+        isOpen && lq.id ? toggle : null,
+        !isOpen ? reopen : null));
   }
 
   // ---- MODE 2: Separate Ideas & Themes Knowledge Graph ----
@@ -2850,7 +3030,10 @@
     }
 
     try {
-      const detail = await api(`/api/knowledge/concepts/${encodeURIComponent(conceptID)}`);
+      const [detail] = await Promise.all([
+        api(`/api/knowledge/concepts/${encodeURIComponent(conceptID)}`),
+        loadLedger(false),
+      ]);
       if (selectedConceptID !== conceptID) return;
       renderConceptInspector(detail);
     } catch (err) {
@@ -3056,9 +3239,14 @@
     const openQsCard = openQs.length
       ? el("div", { class: "v2-card" },
           el("h4", { class: "v2-card-title" }, `Open Questions (${openQs.length})`),
-          ...openQs.map((qText) => el("div", { class: "v2-question-row" },
-            el("span", { class: "v2-question-text" }, qText),
-            el("a", { class: "v2-link-btn", href: "/?q=" + encodeURIComponent(qText) }, "Ask →"))))
+          ...openQs.map((qText) => {
+            const entry = ledgerEntryFor(c.id, qText);
+            return el("div", { class: "v2-question-row" },
+              el("span", { class: "v2-question-text" }, qText),
+              entry && entry.status !== "open"
+                ? el("span", { class: "v2-pill" }, entry.status)
+                : el("a", { class: "v2-link-btn", href: investigateHref(qText, c.topic_ids, entry ? entry.id : "") }, "Investigate →"));
+          }))
       : null;
 
     // Evidence Floor (Supporting Facts + Source URLs)

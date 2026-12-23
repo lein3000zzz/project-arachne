@@ -172,6 +172,10 @@ func TestMergeThemesMovesAFullyPopulatedTopic(t *testing.T) {
 
 	thread := uuid.NewString()
 	f.exec(`INSERT INTO research_threads (id, owner_id, topic_id) VALUES ($1, $2, $3)`, thread, f.owner, source)
+	f.exec(`INSERT INTO research_thread_topics (thread_id, topic_id) VALUES ($1, $2), ($1, $3)`, thread, source, other)
+	bridged := uuid.NewString()
+	f.exec(`INSERT INTO research_threads (id, owner_id) VALUES ($1, $2)`, bridged, f.owner)
+	f.exec(`INSERT INTO research_thread_topics (thread_id, topic_id) VALUES ($1, $2), ($1, $3)`, bridged, source, target)
 	f.exec(`INSERT INTO agent_missions (owner_id, lab_id) VALUES ($1, $2)`, f.owner, source)
 	f.exec(`INSERT INTO artifacts (lab_id, kind, title) VALUES ($1, 'report', 'r')`, source)
 	f.exec(`INSERT INTO bookmarks (id, owner_id, kind, target_id) VALUES ($1, $2, 'topic', $3)`, uuid.NewString(), f.owner, source)
@@ -235,7 +239,11 @@ func TestMergeThemesMovesAFullyPopulatedTopic(t *testing.T) {
 	for _, table := range []string{"lab_hypotheses", "lab_matrices", "agent_missions", "artifacts"} {
 		f.want(table, []string{target}, `SELECT lab_id::text FROM `+table)
 	}
-	f.want("thread", []string{target}, `SELECT topic_id::text FROM research_threads`)
+	f.want("thread", []string{target}, `SELECT topic_id::text FROM research_threads WHERE topic_id IS NOT NULL`)
+	f.want("scope of a thread on the source and another", []string{"Other Topic", "Target Topic"},
+		`SELECT l.name FROM research_thread_topics tt JOIN labs l ON l.id = tt.topic_id WHERE tt.thread_id = $1 ORDER BY l.name`, thread)
+	f.want("scope of a thread on both", []string{"Target Topic"},
+		`SELECT l.name FROM research_thread_topics tt JOIN labs l ON l.id = tt.topic_id WHERE tt.thread_id = $1`, bridged)
 
 	f.want("briefing keys", []string{"", "", "conflict:" + target, "coverage_gap:" + target, "cross_topic_bridge:" + target + ":" + other},
 		`SELECT dedupe_key FROM agent_briefings WHERE lab_id = $1 ORDER BY dedupe_key COLLATE "C"`, target)

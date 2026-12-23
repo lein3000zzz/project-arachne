@@ -60,7 +60,7 @@ func TestMCPHarnessProfileToolListAndDefaultUnchanged(t *testing.T) {
 		t.Fatalf("expected 47 tools on default /mcp, got %d", len(fullTools.Tools))
 	}
 
-	// /mcp?profile=harness exposes exactly the 8 curated composite tools.
+	// /mcp?profile=harness exposes exactly the 9 curated composite tools.
 	harnessSession := connectProfile(t, srv, testToken, "profile=harness")
 	listed, err := harnessSession.ListTools(context.Background(), nil)
 	if err != nil {
@@ -80,6 +80,7 @@ func TestMCPHarnessProfileToolListAndDefaultUnchanged(t *testing.T) {
 		"harness_discover",
 		"harness_export",
 		"harness_submit_claims",
+		"harness_submit_concepts",
 		"harness_submit_synthesis",
 		"harness_threads",
 	}
@@ -93,12 +94,12 @@ func TestMCPHarnessProfileToolListAndDefaultUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools HARNESS: %v", err)
 	}
-	if len(upperListed.Tools) != 8 {
-		t.Fatalf("expected 8 tools for profile=HARNESS, got %d", len(upperListed.Tools))
+	if len(upperListed.Tools) != 9 {
+		t.Fatalf("expected 9 tools for profile=HARNESS, got %d", len(upperListed.Tools))
 	}
 }
 
-func TestMCPHarnessProfileAllEightTools(t *testing.T) {
+func TestMCPHarnessProfileAllTools(t *testing.T) {
 	labID := tid(71)
 	labUUID := uuid.MustParse(labID)
 	peerLabUUID := uuid.MustParse(tid(72))
@@ -135,6 +136,11 @@ func TestMCPHarnessProfileAllEightTools(t *testing.T) {
 				{Index: 0, URL: "https://example.org/cell", Claim: "Retention > 88%", Accepted: true, VerifiedQuote: "Capacity retention stays above 88%", FactID: "fact-1"},
 				{Index: 1, URL: "https://example.org/cell", Claim: "Bad claim", Accepted: false, Reason: "quote not found verbatim in source"},
 			},
+		},
+		conceptRes: harness.ConceptGateResult{
+			Accepted:  2,
+			Concepts:  []harness.ConceptDecision{{Title: "Cell aging", Accepted: true, ConceptID: tid(81), Authorship: "agent_verified"}},
+			Relations: []harness.RelationDecision{{From: "aging", To: tid(80), Relation: "answers", Accepted: true, EdgeID: tid(82)}},
 		},
 		synthRes: harness.SynthesisGateResult{
 			Accepted:      true,
@@ -434,7 +440,21 @@ func TestMCPHarnessProfileAllEightTools(t *testing.T) {
 		t.Fatalf("unexpected claims result: %+v", gotClaims)
 	}
 
-	// 4. harness_submit_synthesis
+	// 4. harness_submit_concepts
+	res, text = call(t, session, "harness_submit_concepts", map[string]any{
+		"agent_name": "driver-1",
+		"concepts":   []map[string]any{{"ref": "aging", "title": "Cell aging", "fact_ids": []string{"fact-1"}}},
+		"relations":  []map[string]any{{"from": "aging", "to": tid(80), "relation": "answers"}},
+	}, false)
+	var gotConcepts harness.ConceptGateResult
+	if err := json.Unmarshal([]byte(text), &gotConcepts); res.IsError || err != nil || gotConcepts.Accepted != 2 {
+		t.Fatalf("harness_submit_concepts: err=%v %v text=%s", res.IsError, err, text)
+	}
+	if s := hSvc.lastConcepts; s.AgentName != "driver-1" || len(s.Concepts) != 1 || s.Concepts[0].FactIDs[0] != "fact-1" || s.Relations[0].To != tid(80) {
+		t.Fatalf("submitted %+v", s)
+	}
+
+	// 5. harness_submit_synthesis
 	res, text = call(t, session, "harness_submit_synthesis", map[string]any{
 		"kind":       "thread_turn",
 		"target_id":  threadID.String(),
@@ -455,7 +475,7 @@ func TestMCPHarnessProfileAllEightTools(t *testing.T) {
 		t.Fatalf("unexpected synthesis result: %+v", gotSynth)
 	}
 
-	// 5. harness_conflicts
+	// 6. harness_conflicts
 	res, text = call(t, session, "harness_conflicts", map[string]any{
 		"lab_id": labID,
 	}, false)
@@ -463,7 +483,7 @@ func TestMCPHarnessProfileAllEightTools(t *testing.T) {
 		t.Fatalf("harness_conflicts failed: err=%v text=%s", res.IsError, text)
 	}
 
-	// 6. harness_threads (list, read, create, ask)
+	// 7. harness_threads (list, read, create, ask)
 	for _, tc := range []struct {
 		name     string
 		args     map[string]any

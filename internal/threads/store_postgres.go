@@ -25,7 +25,7 @@ type Store interface {
 	CreateThread(ctx context.Context, t Thread) (Thread, error)
 	GetThread(ctx context.Context, ownerID string, threadID uuid.UUID) (Thread, error)
 	DeleteThread(ctx context.Context, ownerID string, threadID uuid.UUID) error
-	UpdateThreadScope(ctx context.Context, ownerID string, threadID uuid.UUID, includeTags, excludeTags []string, matchMode string) (Thread, error)
+	UpdateThreadScope(ctx context.Context, ownerID string, threadID uuid.UUID, scope ScopeUpdate) (Thread, error)
 	UpdateThreadTitle(ctx context.Context, ownerID string, threadID uuid.UUID, title string) error
 	SetThreadTopic(ctx context.Context, ownerID string, threadID uuid.UUID, topicID uuid.UUID) error
 	ListTurns(ctx context.Context, threadID uuid.UUID) ([]Turn, error)
@@ -57,6 +57,8 @@ func scanThread(row interface{ Scan(dest ...any) error }) (Thread, error) {
 		rawTopicID *string
 		incTags    []string
 		excTags    []string
+		rawTopics  []string
+		rawMissing []string
 	)
 
 	err := row.Scan(
@@ -66,6 +68,8 @@ func scanThread(row interface{ Scan(dest ...any) error }) (Thread, error) {
 		&incTags,
 		&excTags,
 		&t.MatchMode,
+		&rawTopics,
+		&rawMissing,
 		&rawTopicID,
 		&t.TurnCount,
 		&t.SourceCount,
@@ -89,6 +93,13 @@ func scanThread(row interface{ Scan(dest ...any) error }) (Thread, error) {
 		t.TopicID = &tid
 	}
 
+	if t.IncludeTopicIDs, err = parseUUIDs(rawTopics); err != nil {
+		return Thread{}, err
+	}
+	if t.MissingTopicIDs, err = parseUUIDs(rawMissing); err != nil {
+		return Thread{}, err
+	}
+
 	t.IncludeTags = nonNilStrings(brain.NormalizeTags(incTags))
 	t.ExcludeTags = nonNilStrings(brain.NormalizeTags(excTags))
 	t.MatchMode = brain.NormalizeMatch(t.MatchMode)
@@ -96,6 +107,25 @@ func scanThread(row interface{ Scan(dest ...any) error }) (Thread, error) {
 
 	return t, nil
 }
+
+func parseUUIDs(raw []string) ([]uuid.UUID, error) {
+	out := make([]uuid.UUID, len(raw))
+	for i, s := range raw {
+		id, err := uuid.Parse(s)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = id
+	}
+	return out, nil
+}
+
+// scopeTopics is two columns: the topics thread t is scoped to, and those of
+// them that are gone.
+const scopeTopics = `
+	array(SELECT tt.topic_id::text FROM research_thread_topics tt WHERE tt.thread_id = t.id ORDER BY tt.topic_id),
+	array(SELECT tt.topic_id::text FROM research_thread_topics tt
+		WHERE tt.thread_id = t.id AND NOT EXISTS (SELECT 1 FROM labs l WHERE l.id = tt.topic_id) ORDER BY tt.topic_id)`
 
 func (s *PostgresStore) ListThreads(ctx context.Context, ownerID string, limit int) ([]Thread, error) {
 	rows, err := s.pool.Query(ctx, `
@@ -106,6 +136,7 @@ func (s *PostgresStore) ListThreads(ctx context.Context, ownerID string, limit i
 			coalesce(t.include_tags, '{}'),
 			coalesce(t.exclude_tags, '{}'),
 			t.match_mode,
+			`+scopeTopics+`,
 			t.topic_id::text,
 			coalesce(ts.turn_count, 0)::int,
 			coalesce(ts.source_count, 0)::int,
@@ -156,21 +187,15 @@ func (s *PostgresStore) CreateThread(ctx context.Context, t Thread) (Thread, err
 		topicArg = t.TopicID.String()
 	}
 
-	row := s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Thread{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, err = tx.Exec(ctx, `
 		INSERT INTO research_threads (id, owner_id, title, include_tags, exclude_tags, match_mode, topic_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING
-			id::text,
-			owner_id::text,
-			title,
-			coalesce(include_tags, '{}'),
-			coalesce(exclude_tags, '{}'),
-			match_mode,
-			topic_id::text,
-			0::int,
-			0::int,
-			created_at,
-			updated_at`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		t.ID.String(),
 		t.OwnerID,
 		t.Title,
@@ -179,17 +204,56 @@ func (s *PostgresStore) CreateThread(ctx context.Context, t Thread) (Thread, err
 		brain.NormalizeMatch(t.MatchMode),
 		topicArg,
 	)
-
-	created, err := scanThread(row)
 	if isInvalidUUID(err) {
 		return Thread{}, fmt.Errorf("%w: invalid identifier", ErrInvalid)
 	}
 	if err != nil {
 		return Thread{}, err
 	}
+	if err := setScopeTopics(ctx, tx, t.OwnerID, t.ID, t.IncludeTopicIDs); err != nil {
+		return Thread{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Thread{}, err
+	}
 
+	created, err := s.GetThread(ctx, t.OwnerID, t.ID)
+	if err != nil {
+		return Thread{}, err
+	}
 	created.Turns = []Turn{}
 	return created, nil
+}
+
+// setScopeTopics replaces the topics a thread is scoped to. Each must be its
+// owner's, or one it is scoped to already and that was deleted since: dropping
+// any silently would widen or empty the scope.
+func setScopeTopics(ctx context.Context, tx pgx.Tx, ownerID string, threadID uuid.UUID, topicIDs []uuid.UUID) error {
+	ids := make([]string, len(topicIDs))
+	for i, id := range topicIDs {
+		ids[i] = id.String()
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM research_thread_topics WHERE thread_id = $1::uuid AND topic_id <> ALL($2::uuid[])`,
+		threadID.String(), ids); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO research_thread_topics (thread_id, topic_id)
+		SELECT $1::uuid, l.id FROM labs l WHERE l.owner_id = $2::uuid AND l.id = ANY($3::uuid[])
+		ON CONFLICT (thread_id, topic_id) DO NOTHING`,
+		threadID.String(), ownerID, ids); err != nil {
+		return err
+	}
+
+	var kept int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM research_thread_topics WHERE thread_id = $1::uuid`, threadID.String()).Scan(&kept); err != nil {
+		return err
+	}
+	if kept != len(ids) {
+		return ErrTopicNotFound
+	}
+	return nil
 }
 
 func (s *PostgresStore) GetThread(ctx context.Context, ownerID string, threadID uuid.UUID) (Thread, error) {
@@ -201,6 +265,7 @@ func (s *PostgresStore) GetThread(ctx context.Context, ownerID string, threadID 
 			coalesce(t.include_tags, '{}'),
 			coalesce(t.exclude_tags, '{}'),
 			t.match_mode,
+			`+scopeTopics+`,
 			t.topic_id::text,
 			0::int,
 			0::int,
@@ -236,42 +301,46 @@ func (s *PostgresStore) DeleteThread(ctx context.Context, ownerID string, thread
 	return nil
 }
 
-func (s *PostgresStore) UpdateThreadScope(ctx context.Context, ownerID string, threadID uuid.UUID, includeTags, excludeTags []string, matchMode string) (Thread, error) {
-	row := s.pool.QueryRow(ctx, `
+func (s *PostgresStore) UpdateThreadScope(ctx context.Context, ownerID string, threadID uuid.UUID, scope ScopeUpdate) (Thread, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Thread{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
 		UPDATE research_threads
 		SET include_tags = $3,
 		    exclude_tags = $4,
 		    match_mode = $5,
 		    updated_at = now()
-		WHERE id = $1 AND owner_id = $2
-		RETURNING
-			id::text,
-			owner_id::text,
-			title,
-			coalesce(include_tags, '{}'),
-			coalesce(exclude_tags, '{}'),
-			match_mode,
-			topic_id::text,
-			0::int,
-			0::int,
-			created_at,
-			updated_at`,
+		WHERE id = $1 AND owner_id = $2`,
 		threadID.String(),
 		ownerID,
-		nonNilStrings(includeTags),
-		nonNilStrings(excludeTags),
-		brain.NormalizeMatch(matchMode),
+		nonNilStrings(scope.IncludeTags),
+		nonNilStrings(scope.ExcludeTags),
+		brain.NormalizeMatch(scope.MatchMode),
 	)
-
-	t, err := scanThread(row)
-	if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
+	if isInvalidUUID(err) {
 		return Thread{}, ErrNotFound
 	}
 	if err != nil {
 		return Thread{}, err
 	}
+	if tag.RowsAffected() == 0 {
+		return Thread{}, ErrNotFound
+	}
 
-	return t, nil
+	if scope.IncludeTopicIDs != nil {
+		if err := setScopeTopics(ctx, tx, ownerID, threadID, *scope.IncludeTopicIDs); err != nil {
+			return Thread{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Thread{}, err
+	}
+
+	return s.GetThread(ctx, ownerID, threadID)
 }
 
 func (s *PostgresStore) UpdateThreadTitle(ctx context.Context, ownerID string, threadID uuid.UUID, title string) error {
@@ -407,6 +476,11 @@ func scanTurn(row interface{ Scan(dest ...any) error }) (Turn, error) {
 		if err := json.Unmarshal(verifyRaw, &v); err == nil {
 			t.Verification = &v
 		}
+		// Only the harness gate leaves its stamp here.
+		var gate struct {
+			Stamp json.RawMessage `json:"epistemic_stamp"`
+		}
+		t.WriteBack = json.Unmarshal(verifyRaw, &gate) == nil && gate.Stamp != nil
 	}
 
 	if len(conflictsRaw) > 0 {

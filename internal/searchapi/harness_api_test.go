@@ -17,12 +17,21 @@ var _ HarnessService = (*harness.Service)(nil)
 type fakeHarnessService struct {
 	brief      harness.Brief
 	claimRes   harness.ClaimGateResult
+	conceptRes harness.ConceptGateResult
 	synthRes   harness.SynthesisGateResult
 	err        error
 	lastUserID string
 	lastBrief  harness.BriefRequest
 	lastClaims harness.ClaimSubmission
 	lastSynth  harness.SynthesisSubmission
+
+	lastConcepts harness.ConceptSubmission
+}
+
+func (f *fakeHarnessService) SubmitConcepts(_ context.Context, userID string, sub harness.ConceptSubmission) (harness.ConceptGateResult, error) {
+	f.lastUserID = userID
+	f.lastConcepts = sub
+	return f.conceptRes, f.err
 }
 
 func (f *fakeHarnessService) BuildBrief(_ context.Context, userID string, req harness.BriefRequest) (harness.Brief, error) {

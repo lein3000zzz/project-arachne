@@ -20,6 +20,9 @@ const (
 
 	defaultExternalModel = "external-agent"
 	minClaimQuoteSupport = 0.5
+
+	maxSubmittedConcepts  = 50
+	maxSubmittedRelations = 200
 )
 
 // ClaimInput is a candidate fact proposed by an external agent for deterministic
@@ -95,6 +98,83 @@ type SynthesisGateResult struct {
 	Reason        string         `json:"reason,omitempty"`
 }
 
+// ConceptInput is a concept proposed by an external agent. Its authorship,
+// sources and count of independent texts are the server's to set.
+type ConceptInput struct {
+	Ref           string   `json:"ref,omitempty" jsonschema:"optional name for relations in this submission to point at this concept"`
+	Title         string   `json:"title" jsonschema:"concept title"`
+	Kind          string   `json:"kind,omitempty" jsonschema:"concept (default), mechanism, thesis, or question"`
+	Summary       string   `json:"summary,omitempty" jsonschema:"one or two sentences"`
+	BodyMarkdown  string   `json:"body_markdown,omitempty" jsonschema:"longer markdown body"`
+	FactIDs       []string `json:"fact_ids,omitempty" jsonschema:"IDs of the ledger facts it rests on, from harness_brief or harness_submit_claims, on pages in the user's topics or tagged by them; required unless kind is question"`
+	TopicIDs      []string `json:"topic_ids,omitempty" jsonschema:"topic/lab UUIDs it belongs to; by default the topics that hold its facts' pages"`
+	Tags          []string `json:"tags,omitempty" jsonschema:"optional tags"`
+	OpenQuestions []string `json:"open_questions,omitempty" jsonschema:"what it leaves unanswered"`
+	Contested     bool     `json:"contested,omitempty" jsonschema:"set when sources disagree; set anyway when its facts contradict each other"`
+}
+
+// RelationInput links two concepts, each named by a ref or title from the same
+// submission or by the ID of a concept there already.
+type RelationInput struct {
+	From       string  `json:"from" jsonschema:"ref or title of a concept in this submission, or an existing concept UUID"`
+	To         string  `json:"to" jsonschema:"ref or title of a concept in this submission, or an existing concept UUID; an open question with a ledger ID of the form concept:<uuid> can be answered by that ID, any other must be submitted as a concept of kind question first"`
+	Relation   string  `json:"relation" jsonschema:"part_of, causes, enables, contrasts_with, refutes, depends_on, evolves_from, relates_to, supports, or answers (to a question; proposed until the user accepts it)"`
+	Rationale  string  `json:"rationale,omitempty" jsonschema:"why the relation holds"`
+	Confidence float32 `json:"confidence,omitempty" jsonschema:"confidence in (0, 1], default 1"`
+}
+
+// ConceptSubmission batches concepts and relations from an external agent.
+type ConceptSubmission struct {
+	Concepts  []ConceptInput  `json:"concepts,omitempty"`
+	Relations []RelationInput `json:"relations,omitempty"`
+	AgentName string          `json:"agent_name,omitempty"`
+	Model     string          `json:"model,omitempty"`
+}
+
+// ConceptDecision records the gate verdict for one submitted concept.
+type ConceptDecision struct {
+	Index            int      `json:"index"`
+	Ref              string   `json:"ref,omitempty"`
+	Title            string   `json:"title"`
+	Accepted         bool     `json:"accepted"`
+	ConceptID        string   `json:"concept_id,omitempty"`
+	Updated          bool     `json:"updated,omitempty"`
+	Authorship       string   `json:"authorship,omitempty"`
+	EpistemicStatus  string   `json:"epistemic_status,omitempty"`
+	IndependentTexts int      `json:"independent_texts,omitempty"`
+	InvalidFactIDs   []string `json:"invalid_fact_ids,omitempty"`
+	Reason           string   `json:"reason,omitempty"`
+}
+
+// RelationDecision records the gate verdict for one submitted relation.
+type RelationDecision struct {
+	Index         int    `json:"index"`
+	From          string `json:"from"`
+	To            string `json:"to"`
+	Relation      string `json:"relation"`
+	Accepted      bool   `json:"accepted"`
+	EdgeID        string `json:"edge_id,omitempty"`
+	FromConceptID string `json:"from_concept_id,omitempty"`
+	ToConceptID   string `json:"to_concept_id,omitempty"`
+	Authorship    string `json:"authorship,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+}
+
+// ConceptGateResult summarizes the decisions on a concept submission.
+type ConceptGateResult struct {
+	Accepted  int                `json:"accepted"`
+	Rejected  int                `json:"rejected"`
+	Concepts  []ConceptDecision  `json:"concepts"`
+	Relations []RelationDecision `json:"relations"`
+}
+
+// ConceptWriter stores concepts and relations under the trust policy of
+// internal/knowledge. *knowledge.Service implements it.
+type ConceptWriter interface {
+	SubmitConcept(ctx context.Context, ownerID string, in knowledge.ConceptInput) (c knowledge.Concept, created bool, err error)
+	SubmitEdge(ctx context.Context, ownerID string, in knowledge.EdgeInput) (knowledge.Edge, error)
+}
+
 // IndexedChunk is a single indexed text segment of a source page.
 type IndexedChunk struct {
 	Ordinal   int
@@ -165,6 +245,11 @@ func WithGateClock(now func() time.Time) GateOption {
 	}
 }
 
+// WithConcepts lets agents submit concepts. Without it they are turned away.
+func WithConcepts(w ConceptWriter) GateOption {
+	return func(g *Gate) { g.concepts = w }
+}
+
 // Gate enforces deterministic quote verification and citation grounding before
 // writing external agent outputs into Arachne's persistent stores.
 type Gate struct {
@@ -172,6 +257,7 @@ type Gate struct {
 	claims    ClaimWriter
 	pages     PageChecker
 	synthesis SynthesisWriter
+	concepts  ConceptWriter
 	now       func() time.Time
 }
 
@@ -306,6 +392,129 @@ func (g *Gate) SubmitClaims(ctx context.Context, userID string, sub ClaimSubmiss
 	}
 
 	return res, nil
+}
+
+// SubmitConcepts stores the concepts that rest on facts in the user's ledger,
+// then the relations between concepts that hold, deciding on each by itself.
+func (g *Gate) SubmitConcepts(ctx context.Context, userID string, sub ConceptSubmission) (ConceptGateResult, error) {
+	userID = strings.TrimSpace(userID)
+	switch {
+	case userID == "":
+		return ConceptGateResult{}, fmt.Errorf("%w: user_id is required", ErrInvalid)
+	case g.concepts == nil:
+		return ConceptGateResult{}, fmt.Errorf("%w: the knowledge graph is not configured", ErrUnavailable)
+	case len(sub.Concepts)+len(sub.Relations) == 0:
+		return ConceptGateResult{}, fmt.Errorf("%w: concepts or relations are required", ErrInvalid)
+	case len(sub.Concepts) > maxSubmittedConcepts || len(sub.Relations) > maxSubmittedRelations:
+		return ConceptGateResult{}, fmt.Errorf("%w: at most %d concepts and %d relations at a time", ErrInvalid, maxSubmittedConcepts, maxSubmittedRelations)
+	}
+
+	res := ConceptGateResult{Concepts: []ConceptDecision{}, Relations: []RelationDecision{}}
+
+	// Where each name in the submission leads; "" for a concept turned away.
+	named := make(map[string]string)
+	name := func(key, id string) {
+		if key = refKey(key); key != "" && named[key] == "" {
+			named[key] = id
+		}
+	}
+
+	for i, c := range sub.Concepts {
+		dec := ConceptDecision{Index: i, Ref: strings.TrimSpace(c.Ref), Title: strings.TrimSpace(c.Title)}
+
+		saved, created, err := g.concepts.SubmitConcept(ctx, userID, knowledge.ConceptInput{
+			Title:         c.Title,
+			Kind:          c.Kind,
+			Summary:       c.Summary,
+			BodyMarkdown:  c.BodyMarkdown,
+			FactIDs:       c.FactIDs,
+			TopicIDs:      c.TopicIDs,
+			Tags:          c.Tags,
+			OpenQuestions: c.OpenQuestions,
+			Contested:     c.Contested,
+			DriverName:    sub.AgentName,
+			Model:         sub.Model,
+		})
+		if err != nil {
+			reason, ok := conceptRefusal(err)
+			if !ok {
+				return ConceptGateResult{}, err
+			}
+			dec.Reason = reason
+			var unknown *knowledge.UnknownFactsError
+			if errors.As(err, &unknown) {
+				dec.InvalidFactIDs = unknown.FactIDs
+			}
+			res.Rejected++
+		} else {
+			dec.Accepted, dec.Updated, dec.ConceptID = true, !created, saved.ID
+			dec.Authorship, dec.EpistemicStatus, dec.IndependentTexts = saved.Authorship, saved.EpistemicStatus, saved.IndependentTexts
+			res.Accepted++
+		}
+
+		name(c.Ref, dec.ConceptID)
+		name(c.Title, dec.ConceptID)
+		res.Concepts = append(res.Concepts, dec)
+	}
+
+	resolve := func(end string) (id, reason string) {
+		id, ok := named[refKey(end)]
+		switch {
+		case strings.TrimSpace(end) == "":
+			return "", "from and to are required"
+		case !ok:
+			return strings.TrimSpace(end), ""
+		case id == "":
+			return "", fmt.Sprintf("concept %q was not accepted", strings.TrimSpace(end))
+		}
+		return id, ""
+	}
+
+	for i, r := range sub.Relations {
+		dec := RelationDecision{Index: i, From: r.From, To: r.To, Relation: strings.ToLower(strings.TrimSpace(r.Relation))}
+
+		fromID, reason := resolve(r.From)
+		toID, toReason := resolve(r.To)
+		if dec.Reason = firstNonEmpty(reason, toReason); dec.Reason != "" {
+			res.Rejected++
+			res.Relations = append(res.Relations, dec)
+			continue
+		}
+
+		edge, err := g.concepts.SubmitEdge(ctx, userID, knowledge.EdgeInput{
+			FromConceptID: fromID, ToConceptID: toID, Relation: r.Relation, Rationale: r.Rationale, Confidence: r.Confidence,
+		})
+		if err != nil {
+			refusal, ok := conceptRefusal(err)
+			if !ok {
+				return ConceptGateResult{}, err
+			}
+			dec.Reason = refusal
+			res.Rejected++
+		} else {
+			dec.Accepted, dec.EdgeID, dec.Authorship = true, edge.ID, edge.Authorship
+			dec.FromConceptID, dec.ToConceptID = edge.FromConceptID, edge.ToConceptID
+			res.Accepted++
+		}
+		res.Relations = append(res.Relations, dec)
+	}
+
+	return res, nil
+}
+
+func refKey(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// conceptRefusal is why the trust policy turned an item away; ok is false when
+// something failed instead.
+func conceptRefusal(err error) (reason string, ok bool) {
+	for _, refused := range []error{knowledge.ErrInvalid, knowledge.ErrUngrounded, knowledge.ErrConflict, knowledge.ErrNotFound} {
+		if errors.Is(err, refused) {
+			return err.Error(), true
+		}
+	}
+	return "", false
 }
 
 // SubmitSynthesis validates inline [n] citations and cited URLs against
@@ -526,6 +735,13 @@ func (s *Service) SubmitClaims(ctx context.Context, userID string, sub ClaimSubm
 		return ClaimGateResult{}, ErrUnavailable
 	}
 	return s.gate.SubmitClaims(ctx, userID, sub)
+}
+
+func (s *Service) SubmitConcepts(ctx context.Context, userID string, sub ConceptSubmission) (ConceptGateResult, error) {
+	if s == nil || s.gate == nil {
+		return ConceptGateResult{}, ErrUnavailable
+	}
+	return s.gate.SubmitConcepts(ctx, userID, sub)
 }
 
 func (s *Service) SubmitSynthesis(ctx context.Context, userID string, sub SynthesisSubmission) (SynthesisGateResult, error) {

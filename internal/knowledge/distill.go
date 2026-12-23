@@ -58,6 +58,13 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		return result, nil
 	}
 
+	// What agents' claims were compiled into is not theirs to change by further
+	// claims once the owner accepted it as an answer.
+	accepted, err := s.acceptedAnswers(ctx, ownerID)
+	if err != nil {
+		return BootstrapResult{}, err
+	}
+
 	inScope := make(map[string]struct{}, len(records))
 	for _, rec := range records {
 		inScope[rec.ID] = struct{}{}
@@ -400,7 +407,7 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		if err != nil {
 			return BootstrapResult{}, err
 		}
-		agents := existing != nil && existing.Authorship == AuthorshipAgentVerified && existing.DriverName != compiledMark
+		agents := existing != nil && existing.Authorship == AuthorshipAgentVerified && (existing.DriverName != compiledMark || accepted[existing.ID])
 		if existing != nil && (agents || !cl.scoped) {
 			standFor(*existing, cl)
 			continue
@@ -675,10 +682,7 @@ func (s *Service) CrystallizeTurn(ctx context.Context, ownerID, threadID, turnID
 	status := deriveEpistemicStatus(KindConcept, turn.HasConflicts, independentTexts)
 	openQuestions := autoOpenQuestions(title, turn.HasConflicts, independentTexts)
 
-	topicIDs := []string{}
-	if tid := strings.TrimSpace(turn.TopicID); tid != "" {
-		topicIDs = []string{tid}
-	}
+	topicIDs := normalizeStrings(append([]string{turn.TopicID}, turn.ScopeTopicIDs...))
 
 	driverName, authorship := strings.TrimSpace(turn.DriverName), AuthorshipVerified
 	if !turn.ByServer {
@@ -687,8 +691,13 @@ func (s *Service) CrystallizeTurn(ctx context.Context, ownerID, threadID, turnID
 
 	// The same question crystallized before may be brought up to date; what facts
 	// were compiled into, or someone wrote or edited, is not this turn's to replace.
+	// Nor is an answer the owner accepted, unless to say the same again.
+	accepted, err := s.acceptedAnswers(ctx, ownerID)
+	if err != nil {
+		return Concept{}, err
+	}
 	slug, existing, err := s.slugFor(ctx, ownerID, slug, "-verified", func(c Concept) bool {
-		return c.Authorship == authorship && c.Title == title && len(c.FactIDs) == 0 && c.Summary == summarizeText(c.BodyMarkdown, 300)
+		return (!accepted[c.ID] || c.BodyMarkdown == answerText) && c.Kind == KindConcept && c.Authorship == authorship && c.Title == title && len(c.FactIDs) == 0 && c.Summary == summarizeText(c.BodyMarkdown, 300)
 	})
 	if err != nil {
 		return Concept{}, err

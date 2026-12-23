@@ -54,6 +54,28 @@ func TestALabsGapsAreTheQuestionsItLastFailed(t *testing.T) {
 		t.Errorf("asked again: %+v", gaps)
 	}
 
+	// Across labs, what was dismissed is told apart rather than left out.
+	_ = store.Dismiss(ctx, owner, a, "when was it built?")
+	all, err := store.OwnerGaps(ctx, owner)
+	dismissed := 0
+	for _, g := range all {
+		if g.Dismissed {
+			dismissed++
+		}
+	}
+	if err != nil || len(all) != 3 || dismissed != 1 {
+		t.Errorf("across labs: %+v, %v", all, err)
+	}
+	if others, err := store.OwnerGaps(ctx, "01890000-0000-7000-8000-000000000000"); err != nil || len(others) != 0 {
+		t.Errorf("another's gaps: %+v, %v", others, err)
+	}
+	if err := store.Restore(ctx, owner, a, "when was it built?"); err != nil {
+		t.Error(err)
+	}
+	if gaps, _ := store.Gaps(ctx, owner, a); len(gaps) != 2 {
+		t.Errorf("restored: %+v", gaps)
+	}
+
 	if _, err := store.Gaps(ctx, "01890000-0000-7000-8000-000000000000", a); !errors.Is(err, labs.ErrNotFound) {
 		t.Errorf("another's lab: %v", err)
 	}

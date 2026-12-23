@@ -28,6 +28,10 @@ func WithSketchSource(src SketchSource) Option {
 	return func(s *Service) { s.sketches = src }
 }
 
+func WithGapSource(src GapSource) Option {
+	return func(s *Service) { s.gaps = src }
+}
+
 func WithClock(fn func() time.Time) Option {
 	return func(s *Service) {
 		if fn != nil {
@@ -42,7 +46,12 @@ type Service struct {
 	turns    TurnSource
 	verifier PageVerifier
 	sketches SketchSource
-	now      func() time.Time
+	evidence EvidenceSource
+	labels   ThemeLabeler
+	// The question ledger reads concepts alone without these.
+	gaps      GapSource
+	questions QuestionStore
+	now       func() time.Time
 }
 
 func NewService(store KnowledgeStore, opts ...Option) *Service {
@@ -62,6 +71,15 @@ func NewService(store KnowledgeStore, opts ...Option) *Service {
 	if sk, ok := store.(SketchSource); ok {
 		s.sketches = sk
 	}
+	if ev, ok := store.(EvidenceSource); ok {
+		s.evidence = ev
+	}
+	if tl, ok := store.(ThemeLabeler); ok {
+		s.labels = tl
+	}
+	if qs, ok := store.(QuestionStore); ok {
+		s.questions = qs
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -73,6 +91,14 @@ func NewService(store KnowledgeStore, opts ...Option) *Service {
 // CreateConcept stores a concept someone outside the server wrote; see
 // SanitizeConceptInput for what they may not claim.
 func (s *Service) CreateConcept(ctx context.Context, ownerID string, in ConceptInput) (Concept, error) {
+	c, err := s.newConcept(ctx, ownerID, in)
+	if err != nil {
+		return Concept{}, err
+	}
+	return s.store.CreateConcept(ctx, c)
+}
+
+func (s *Service) newConcept(ctx context.Context, ownerID string, in ConceptInput) (Concept, error) {
 	in = SanitizeConceptInput(in)
 	ownerID = strings.TrimSpace(ownerID)
 	title := strings.TrimSpace(in.Title)
@@ -139,7 +165,7 @@ func (s *Service) CreateConcept(ctx context.Context, ownerID string, in ConceptI
 	}
 
 	now := s.now()
-	c := Concept{
+	return Concept{
 		OwnerID:          ownerID,
 		Slug:             slug,
 		Title:            title,
@@ -159,9 +185,7 @@ func (s *Service) CreateConcept(ctx context.Context, ownerID string, in ConceptI
 		Model:            strings.TrimSpace(in.Model),
 		CreatedAt:        now,
 		UpdatedAt:        now,
-	}
-
-	return s.store.CreateConcept(ctx, c)
+	}, nil
 }
 
 // UpdateConcept applies an outside edit. Editing what the server vouched for
@@ -266,7 +290,24 @@ func (s *Service) applyUpdate(ctx context.Context, ownerID, conceptID string, up
 	}
 
 	after.Authorship = editedAuthorship(before, after, upd.ByAgent)
-	if after.DriverName == compiledMark && contentEdited(before, after) {
+	edited := contentEdited(before, after)
+	if edited && upd.ByAgent {
+		settled, err := s.settled(ctx, ownerID, before)
+		if err != nil {
+			return Concept{}, err
+		}
+		if settled {
+			return Concept{}, fmt.Errorf("%w: the user accepted this concept, or an answer to it; create another instead", ErrInvalid)
+		}
+	}
+	// By its driver, bootstrap or an agent knows a concept for its own to bring
+	// up to date: no longer, once someone else had a hand in it.
+	switch {
+	case after.DriverName == compiledMark:
+		if edited {
+			after.DriverName = ""
+		}
+	case before.Authorship == AuthorshipAgentVerified && !upd.ByAgent && (edited || !sameStrings(before.TopicIDs, after.TopicIDs)):
 		after.DriverName = ""
 	}
 	if after.Authorship == AuthorshipUserNote {
@@ -488,7 +529,10 @@ func (s *Service) DeleteConcept(ctx context.Context, ownerID, conceptID string) 
 	if ownerID == "" || conceptID == "" {
 		return fmt.Errorf("%w: owner_id and concept_id are required", ErrInvalid)
 	}
-	return s.store.DeleteConcept(ctx, ownerID, conceptID)
+	if err := s.detachQuestion(ctx, ownerID, conceptID); err != nil {
+		return err
+	}
+	return s.takingAnswers(ctx, ownerID, func() error { return s.store.DeleteConcept(ctx, ownerID, conceptID) })
 }
 
 // CreateEdge links two concepts on an outside caller's word: agent_verified at
@@ -530,7 +574,7 @@ func (s *Service) CreateEdge(ctx context.Context, ownerID string, in EdgeInput) 
 	if err != nil {
 		return Edge{}, err
 	}
-	if !restsOnEvidence(from) || !restsOnEvidence(to) {
+	if !edgeHolds(from, to, rel) {
 		authorship = AuthorshipUserNote
 	}
 
@@ -568,7 +612,7 @@ func (s *Service) DeleteEdge(ctx context.Context, ownerID, edgeID string) error 
 	if ownerID == "" || edgeID == "" {
 		return fmt.Errorf("%w: owner_id and edge_id are required", ErrInvalid)
 	}
-	return s.store.DeleteEdge(ctx, ownerID, edgeID)
+	return s.takingAnswers(ctx, ownerID, func() error { return s.store.DeleteEdge(ctx, ownerID, edgeID) })
 }
 
 func (s *Service) HiddenBridges(ctx context.Context, ownerID string, maxResults int) ([]HiddenBridge, error) {
@@ -645,6 +689,21 @@ func (s *Service) BuildOverview(ctx context.Context, ownerID string) (Overview, 
 	corpus, err := s.store.CorpusStats(ctx, ownerID)
 	if err != nil {
 		return Overview{}, err
+	}
+
+	var done closed
+	if s.questions != nil {
+		resolutions, err := s.questions.ListResolutions(ctx, ownerID)
+		if err != nil {
+			return Overview{}, err
+		}
+		done = newClosed(resolutions)
+	}
+	answered := make(map[string]bool)
+	for _, e := range edges {
+		if _, accepted := done.byEdge[e.ID]; accepted {
+			answered[e.ToConceptID] = true
+		}
 	}
 
 	topicNames := make(map[string]string, len(themes))
@@ -729,9 +788,12 @@ func (s *Service) BuildOverview(ctx context.Context, ownerID string) (Overview, 
 		}
 
 		for _, q := range c.OpenQuestions {
-			addQuestion(q)
+			if done.status(QuestionKey(q)) == QuestionOpen {
+				addQuestion(q)
+			}
 		}
-		if c.Kind == KindQuestion && len(c.OpenQuestions) == 0 {
+		if c.Kind == KindQuestion && len(c.OpenQuestions) == 0 && !answered[c.ID] &&
+			done.statusSince(QuestionKey(c.Title), c.CreatedAt) == QuestionOpen {
 			addQuestion(c.Title)
 		}
 	}

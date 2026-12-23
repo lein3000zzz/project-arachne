@@ -48,6 +48,7 @@ type fakeThreadsService struct {
 	lastIncTags     []string
 	lastExcTags     []string
 	lastMatch       string
+	lastTopics      *[]uuid.UUID
 }
 
 func (f *fakeThreadsService) captureCtx(ctx context.Context, ownerID string) {
@@ -91,12 +92,13 @@ func (f *fakeThreadsService) Delete(ctx context.Context, ownerID string, threadI
 	return f.err
 }
 
-func (f *fakeThreadsService) UpdateScope(ctx context.Context, ownerID string, threadID uuid.UUID, includeTags, excludeTags []string, matchMode string) (threads.Thread, error) {
+func (f *fakeThreadsService) UpdateScope(ctx context.Context, ownerID string, threadID uuid.UUID, scope threads.ScopeUpdate) (threads.Thread, error) {
 	f.captureCtx(ctx, ownerID)
 	f.lastThreadID = threadID
-	f.lastIncTags = slices.Clone(includeTags)
-	f.lastExcTags = slices.Clone(excludeTags)
-	f.lastMatch = matchMode
+	f.lastIncTags = slices.Clone(scope.IncludeTags)
+	f.lastExcTags = slices.Clone(scope.ExcludeTags)
+	f.lastMatch = scope.MatchMode
+	f.lastTopics = scope.IncludeTopicIDs
 	if f.err != nil {
 		return threads.Thread{}, f.err
 	}

@@ -5333,6 +5333,42 @@ button.v2-cite:hover {
   flex-wrap: wrap;
 }
 
+.v2-question-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.v2-question-resolve {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.v2-question-resolve[hidden] {
+  display: none;
+}
+
+.v2-question-source {
+  padding: 0.1rem 0.48rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  line-height: 1.35;
+  color: var(--fg);
+}
+
+.v2-question-source.is-lab-gap {
+  border-style: dashed;
+}
+
+.v2-question-source.is-abstained-turn {
+  border-color: var(--red);
+  color: var(--red);
+}
+
 /* Concept Inspector Relations & Evidence Floor */
 .v2-rel-list {
   display: grid;

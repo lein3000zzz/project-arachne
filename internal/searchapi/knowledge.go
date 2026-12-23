@@ -43,9 +43,19 @@ type KnowledgeService interface {
 	BuildIdeasGraph(ctx context.Context, ownerID string) (knowledge.IdeasGraph, error)
 }
 
+// QuestionLedgerService is implemented by *knowledge.Service. A KnowledgeService
+// without it keeps no question ledger.
+type QuestionLedgerService interface {
+	QuestionLedger(ctx context.Context, ownerID string, filter knowledge.LedgerFilter) (knowledge.QuestionLedger, error)
+	ResolveQuestion(ctx context.Context, ownerID, questionID string, req knowledge.ResolveRequest) (knowledge.LedgerQuestion, error)
+	ReopenQuestion(ctx context.Context, ownerID, questionID string) (knowledge.LedgerQuestion, error)
+	AcceptAnswer(ctx context.Context, ownerID string, edge knowledge.Edge) error
+}
+
 type knowledgeHandler struct {
 	logger         *zap.SugaredLogger
 	service        KnowledgeService
+	questions      QuestionLedgerService
 	requestTimeout time.Duration
 }
 
@@ -232,6 +242,10 @@ func (h *knowledgeHandler) createEdge(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	edge, err := h.service.CreateEdge(ctx, user.ID, in)
+	// Over HTTP it is the user who draws the edge: their answer is accepted.
+	if err == nil && h.questions != nil {
+		err = h.questions.AcceptAnswer(ctx, user.ID, edge)
+	}
 	if err != nil {
 		status, msg := h.failure(err)
 		writeJSON(w, status, errorResponse{Error: msg})
@@ -481,6 +495,76 @@ func (h *knowledgeHandler) ideasGraph(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, graph)
 }
 
+// GET /api/knowledge/questions/ledger
+func (h *knowledgeHandler) questionLedger(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	filter := knowledge.LedgerFilter{Status: q.Get("status"), TopicID: strings.TrimSpace(q.Get("topic_id"))}
+	if filter.TopicID == "" {
+		filter.TopicID = strings.TrimSpace(q.Get("lab_id"))
+	}
+
+	if raw := q.Get("include_resolved"); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "include_resolved must be true or false"})
+			return
+		}
+		filter.IncludeResolved = v
+	}
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 1 || v > maxKnowledgeListLimit {
+			writeJSON(w, http.StatusBadRequest, errorResponse{Error: "limit must be an integer in [1, 500]"})
+			return
+		}
+		filter.Limit = v
+	}
+
+	h.withQuestions(w, r, func(ctx context.Context, owner string) (any, error) {
+		return h.questions.QuestionLedger(ctx, owner, filter)
+	})
+}
+
+// POST /api/knowledge/questions/{id}/resolve
+func (h *knowledgeHandler) resolveQuestion(w http.ResponseWriter, r *http.Request) {
+	var req knowledge.ResolveRequest
+	if r.ContentLength != 0 && !decodeBodyLimit(w, r, &req, "body must be JSON: {action?, edge_id? | concept_id? | thread_id? and turn_id?, rationale?}", maxKnowledgeBodyBytes) {
+		return
+	}
+
+	h.withQuestions(w, r, func(ctx context.Context, owner string) (any, error) {
+		return h.questions.ResolveQuestion(ctx, owner, r.PathValue("id"), req)
+	})
+}
+
+// POST /api/knowledge/questions/{id}/reopen
+func (h *knowledgeHandler) reopenQuestion(w http.ResponseWriter, r *http.Request) {
+	h.withQuestions(w, r, func(ctx context.Context, owner string) (any, error) {
+		return h.questions.ReopenQuestion(ctx, owner, r.PathValue("id"))
+	})
+}
+
+func (h *knowledgeHandler) withQuestions(w http.ResponseWriter, r *http.Request, do func(ctx context.Context, owner string) (any, error)) {
+	if h.questions == nil {
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "the question ledger is not available"})
+		return
+	}
+
+	user, _ := auth.UserFrom(r.Context())
+
+	ctx, cancel := context.WithTimeout(r.Context(), h.reqTimeout())
+	defer cancel()
+
+	body, err := do(ctx, user.ID)
+	if err != nil {
+		status, msg := h.failure(err)
+		writeJSON(w, status, errorResponse{Error: msg})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, body)
+}
+
 func (h *knowledgeHandler) reqTimeout() time.Duration {
 	if h.requestTimeout > 0 {
 		return h.requestTimeout
@@ -505,6 +589,8 @@ func (h *knowledgeHandler) failure(err error) (int, string) {
 		return http.StatusConflict, err.Error()
 	case errors.Is(err, knowledge.ErrInvalid):
 		return http.StatusBadRequest, err.Error()
+	case errors.Is(err, knowledge.ErrUnavailable):
+		return http.StatusServiceUnavailable, err.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout, "the request timed out"
 	case errors.Is(err, context.Canceled):

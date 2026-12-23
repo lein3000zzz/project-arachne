@@ -21,6 +21,7 @@ const (
 type HarnessService interface {
 	BuildBrief(ctx context.Context, userID string, req harness.BriefRequest) (harness.Brief, error)
 	SubmitClaims(ctx context.Context, userID string, sub harness.ClaimSubmission) (harness.ClaimGateResult, error)
+	SubmitConcepts(ctx context.Context, userID string, sub harness.ConceptSubmission) (harness.ConceptGateResult, error)
 	SubmitSynthesis(ctx context.Context, userID string, sub harness.SynthesisSubmission) (harness.SynthesisGateResult, error)
 }
 
@@ -72,6 +73,31 @@ func (h *harnessAPIHandler) submitClaims(w http.ResponseWriter, r *http.Request)
 	res, err := h.service.SubmitClaims(ctx, user.ID, sub)
 	if err != nil {
 		h.writeError(w, "claims", err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, res)
+}
+
+// POST /api/harness/concepts
+func (h *harnessAPIHandler) submitConcepts(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.requireReady(w, r)
+	if !ok {
+		return
+	}
+
+	var sub harness.ConceptSubmission
+	if !decodeBodyLimit(w, r, &sub, "body must be JSON: {concepts: [{ref?, title, kind?, summary?, body_markdown?, fact_ids, topic_ids?, tags?, open_questions?, contested?}], "+
+		"relations: [{from, to, relation, rationale?, confidence?}], agent_name?, model?}", maxHarnessWritebackBodyBytes) {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), h.reqTimeout())
+	defer cancel()
+
+	res, err := h.service.SubmitConcepts(ctx, user.ID, sub)
+	if err != nil {
+		h.writeError(w, "concepts", err)
 		return
 	}
 

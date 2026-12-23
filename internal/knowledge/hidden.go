@@ -76,6 +76,21 @@ func DiscoverHiddenBridges(
 	topicNames map[string]string,
 	maxResults int,
 ) []HiddenBridge {
+	return discoverBridges(concepts, edges, topicNames, maxResults, nil)
+}
+
+// discoverBridges looks only at bridges with an end that touches accepts, if
+// it is given: pairing every concept is too slow to do on each question.
+func discoverBridges(
+	concepts []Concept,
+	edges []Edge,
+	topicNames map[string]string,
+	maxResults int,
+	touches func(conceptID string) bool,
+) []HiddenBridge {
+	if touches == nil {
+		touches = func(string) bool { return true }
+	}
 	if len(concepts) < 2 {
 		return []HiddenBridge{}
 	}
@@ -153,6 +168,9 @@ func DiscoverHiddenBridges(
 		for i := 0; i < len(neighbors); i++ {
 			for j := i + 1; j < len(neighbors); j++ {
 				idA, idC := neighbors[i].peerID, neighbors[j].peerID
+				if !touches(idA) && !touches(idC) {
+					continue
+				}
 				pair := canonicalPair(idA, idC)
 				if _, linked := direct[pair]; linked {
 					continue
@@ -211,19 +229,12 @@ func DiscoverHiddenBridges(
 		if len(ids) < 2 {
 			continue
 		}
-		for i := 0; i < len(ids); i++ {
-			for j := i + 1; j < len(ids); j++ {
-				pair := canonicalPair(ids[i], ids[j])
-				if _, linked := direct[pair]; linked {
-					continue
-				}
-				cA, cC := byID[pair[0]], byID[pair[1]]
-				if !isCrossTheme(cA, cC) {
-					continue
-				}
-				pairSharedURLs[pair] = append(pairSharedURLs[pair], u)
+		eachPair(ids, touches, func(pair [2]string) {
+			if _, linked := direct[pair]; linked || !isCrossTheme(byID[pair[0]], byID[pair[1]]) {
+				return
 			}
-		}
+			pairSharedURLs[pair] = append(pairSharedURLs[pair], u)
+		})
 	}
 
 	for pair, sharedURLs := range pairSharedURLs {
@@ -305,30 +316,23 @@ func DiscoverHiddenBridges(
 		if len(ids) < 2 {
 			continue
 		}
-		for i := 0; i < len(ids); i++ {
-			for j := i + 1; j < len(ids); j++ {
-				pair := canonicalPair(ids[i], ids[j])
-				if _, linked := direct[pair]; linked {
-					continue
-				}
-				cA, cC := byID[pair[0]], byID[pair[1]]
-				if !isCrossTheme(cA, cC) {
-					continue
-				}
-				acc := pairSharedTerms[pair]
-				if acc == nil {
-					acc = &sharedTermAccum{}
-					pairSharedTerms[pair] = acc
-				}
-				_, expA := explicitByConcept[pair[0]][term]
-				_, expC := explicitByConcept[pair[1]][term]
-				if expA && expC {
-					acc.explicit = append(acc.explicit, term)
-				} else {
-					acc.lexical = append(acc.lexical, term)
-				}
+		eachPair(ids, touches, func(pair [2]string) {
+			if _, linked := direct[pair]; linked || !isCrossTheme(byID[pair[0]], byID[pair[1]]) {
+				return
 			}
-		}
+			acc := pairSharedTerms[pair]
+			if acc == nil {
+				acc = &sharedTermAccum{}
+				pairSharedTerms[pair] = acc
+			}
+			_, expA := explicitByConcept[pair[0]][term]
+			_, expC := explicitByConcept[pair[1]][term]
+			if expA && expC {
+				acc.explicit = append(acc.explicit, term)
+			} else {
+				acc.lexical = append(acc.lexical, term)
+			}
+		})
 	}
 
 	for pair, acc := range pairSharedTerms {
@@ -591,6 +595,25 @@ func primaryThemeName(topicIDs []string, topicNames map[string]string) string {
 		return tid
 	}
 	return ""
+}
+
+// eachPair calls fn once for every pair of ids with an end that touches accepts.
+func eachPair(ids []string, touches func(string) bool, fn func(pair [2]string)) {
+	touched := make([]bool, len(ids))
+	for i, id := range ids {
+		touched[i] = touches(id)
+	}
+	for i, a := range ids {
+		if !touched[i] {
+			continue
+		}
+		for j, b := range ids {
+			if j == i || j < i && touched[j] {
+				continue
+			}
+			fn(canonicalPair(a, b))
+		}
+	}
 }
 
 func canonicalPair(a, b string) [2]string {

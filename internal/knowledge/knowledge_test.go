@@ -30,6 +30,9 @@ type memoryStore struct {
 	verifyEnabled   bool
 	verified        [][]string
 	sketches        map[string]copies.Sketch
+	asks            []AskedTurn
+	resolutions     map[string]QuestionResolution
+	clock           func() time.Time
 }
 
 func newMemoryStore() *memoryStore {
@@ -39,6 +42,7 @@ func newMemoryStore() *memoryStore {
 		turns:      make(map[string]TurnRecord),
 		validURLs:  make(map[string]bool),
 		validFacts: make(map[string]bool),
+		clock:      time.Now,
 	}
 }
 
@@ -385,6 +389,81 @@ func (m *memoryStore) VerifySources(_ context.Context, ownerID string, sourceURL
 		}
 	}
 	return uCount, fCount, nil
+}
+
+func (m *memoryStore) LiveEvidence(ctx context.Context, ownerID string, sourceURLs, factIDs []string) ([]string, []LiveFact, error) {
+	var urls []string
+	for _, u := range normalizeStrings(sourceURLs) {
+		if n, _, _ := m.VerifySources(ctx, ownerID, []string{u}, nil); n == 1 {
+			urls = append(urls, u)
+		}
+	}
+	found, _ := m.FactsByIDs(ctx, ownerID, factIDs)
+	var facts []LiveFact
+	for _, f := range found {
+		if _, n, _ := m.VerifySources(ctx, ownerID, nil, []string{f.ID}); n == 0 {
+			continue
+		}
+		live := LiveFact{ID: f.ID, URL: f.URL}
+		for _, r := range m.facts {
+			if r.ID == f.ID && r.TopicID != "" {
+				live.TopicIDs = append(live.TopicIDs, r.TopicID)
+			}
+		}
+		facts = append(facts, live)
+	}
+	return urls, facts, nil
+}
+
+func (m *memoryStore) IndexedPages(_ context.Context, urls []string) ([]string, error) {
+	return slices.DeleteFunc(slices.Clone(urls), func(u string) bool { return m.verifyEnabled && !m.validURLs[u] }), nil
+}
+
+func (m *memoryStore) RecentAsks(_ context.Context, _ string, _ int) ([]AskedTurn, error) {
+	out := slices.Clone(m.asks)
+	slices.SortStableFunc(out, func(a, b AskedTurn) int { return b.AskedAt.Compare(a.AskedAt) })
+	return out, nil
+}
+
+// ListResolutions drops those whose accepted edge or answer is gone, as the
+// foreign keys do.
+func (m *memoryStore) ListResolutions(_ context.Context, ownerID string) ([]QuestionResolution, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var out []QuestionResolution
+	for _, r := range m.resolutions {
+		_, linked := m.edges[r.EdgeID]
+		_, kept := m.concepts[r.ConceptID]
+		if r.OwnerID == ownerID && (linked || r.EdgeID == "") && (kept || r.ConceptID == "") {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (m *memoryStore) SaveResolution(_ context.Context, r QuestionResolution) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.resolutions == nil {
+		m.resolutions = make(map[string]QuestionResolution)
+	}
+	if r.ResolvedAt.IsZero() {
+		r.ResolvedAt = m.clock()
+	}
+	m.resolutions[r.OwnerID+"|"+r.Key] = r
+	return nil
+}
+
+func (m *memoryStore) DeleteResolutions(_ context.Context, ownerID string, keys []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, key := range keys {
+		delete(m.resolutions, ownerID+"|"+key)
+	}
+	return nil
 }
 
 func (m *memoryStore) Sketches(_ context.Context, _ []string) (map[string]copies.Sketch, error) {

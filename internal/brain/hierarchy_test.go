@@ -817,6 +817,12 @@ func TestMergeThemesTxReparentsAllTablesBeforeDelete(t *testing.T) {
 	assertSQL("reparent lab_questions with conflict handling", func(ex recordedExec) bool {
 		return strings.Contains(ex.sql, "INSERT INTO lab_questions") && strings.Contains(ex.sql, "ON CONFLICT (lab_id, question) DO NOTHING")
 	})
+	assertSQL("reparent thread scopes with conflict handling", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "INSERT INTO research_thread_topics") && strings.Contains(ex.sql, "ON CONFLICT (thread_id, topic_id) DO NOTHING")
+	})
+	assertSQL("drop the source from thread scopes, which no foreign key does", func(ex recordedExec) bool {
+		return strings.Contains(ex.sql, "DELETE FROM research_thread_topics") && len(ex.args) == 1 && ex.args[0] == sourceID.String()
+	})
 	assertSQL("reset target fact_lab_state watermark", func(ex recordedExec) bool {
 		return strings.Contains(ex.sql, "DELETE FROM fact_lab_state") && len(ex.args) == 1 && ex.args[0] == targetID.String()
 	})

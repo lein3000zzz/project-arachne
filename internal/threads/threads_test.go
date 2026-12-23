@@ -101,7 +101,7 @@ func (m *memStore) DeleteThread(_ context.Context, ownerID string, threadID uuid
 	return nil
 }
 
-func (m *memStore) UpdateThreadScope(_ context.Context, ownerID string, threadID uuid.UUID, includeTags, excludeTags []string, matchMode string) (Thread, error) {
+func (m *memStore) UpdateThreadScope(_ context.Context, ownerID string, threadID uuid.UUID, scope ScopeUpdate) (Thread, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -109,9 +109,12 @@ func (m *memStore) UpdateThreadScope(_ context.Context, ownerID string, threadID
 	if !ok || t.OwnerID != ownerID {
 		return Thread{}, ErrNotFound
 	}
-	t.IncludeTags = slices.Clone(nonNilStrings(includeTags))
-	t.ExcludeTags = slices.Clone(nonNilStrings(excludeTags))
-	t.MatchMode = matchMode
+	t.IncludeTags = slices.Clone(nonNilStrings(scope.IncludeTags))
+	t.ExcludeTags = slices.Clone(nonNilStrings(scope.ExcludeTags))
+	t.MatchMode = scope.MatchMode
+	if scope.IncludeTopicIDs != nil {
+		t.IncludeTopicIDs = slices.Clone(*scope.IncludeTopicIDs)
+	}
 	t.UpdatedAt = time.Now().UTC()
 	m.threads[threadID] = t
 	return t, nil
@@ -494,14 +497,14 @@ func TestThreadCRUDAndOwnership(t *testing.T) {
 	if _, err := svc.Get(ctx, ownerB, created.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("other owner Get err = %v, want ErrNotFound", err)
 	}
-	if _, err := svc.UpdateScope(ctx, ownerB, created.ID, []string{"x"}, nil, "any"); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.UpdateScope(ctx, ownerB, created.ID, ScopeUpdate{IncludeTags: []string{"x"}, MatchMode: "any"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("other owner UpdateScope err = %v, want ErrNotFound", err)
 	}
 	if err := svc.Delete(ctx, ownerB, created.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("other owner Delete err = %v, want ErrNotFound", err)
 	}
 
-	updated, err := svc.UpdateScope(ctx, ownerA, created.ID, []string{"systems"}, []string{"old"}, "any")
+	updated, err := svc.UpdateScope(ctx, ownerA, created.ID, ScopeUpdate{IncludeTags: []string{"systems"}, ExcludeTags: []string{"old"}, MatchMode: "any"})
 	if err != nil {
 		t.Fatalf("UpdateScope: %v", err)
 	}

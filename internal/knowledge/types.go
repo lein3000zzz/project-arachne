@@ -15,6 +15,8 @@ var (
 	ErrInvalid    = errors.New("invalid knowledge request")
 	ErrUngrounded = errors.New("verified concept requires grounded sources or facts")
 	ErrConflict   = errors.New("knowledge record conflict")
+
+	ErrUnavailable = errors.New("not available on this server")
 )
 
 const (
@@ -49,6 +51,7 @@ const (
 	RelEvolvesFrom   = "evolves_from"
 	RelAnswers       = "answers"
 	RelRelatesTo     = "relates_to"
+	RelSupports      = "supports"
 )
 
 const (
@@ -94,7 +97,7 @@ func ValidStatus(status string) bool {
 func ValidRelation(rel string) bool {
 	switch rel {
 	case RelPartOf, RelCauses, RelEnables, RelContrastsWith, RelRefutes,
-		RelDependsOn, RelEvolvesFrom, RelAnswers, RelRelatesTo:
+		RelDependsOn, RelEvolvesFrom, RelAnswers, RelRelatesTo, RelSupports:
 		return true
 	default:
 		return false
@@ -416,18 +419,20 @@ type FactContradiction struct {
 }
 
 type TurnRecord struct {
-	ID           string
-	ThreadID     string
-	ThreadTitle  string
-	TopicID      string
-	Question     string
-	AnswerText   string
-	DriverName   string
-	Model        string
-	SourceURLs   []string
-	HasConflicts bool
-	Weak         bool
-	Abstained    bool
+	ID          string
+	ThreadID    string
+	ThreadTitle string
+	TopicID     string
+	// The topics its thread is scoped to.
+	ScopeTopicIDs []string
+	Question      string
+	AnswerText    string
+	DriverName    string
+	Model         string
+	SourceURLs    []string
+	HasConflicts  bool
+	Weak          bool
+	Abstained     bool
 	// At least one claim was confirmed against the sources, or every citation
 	// was when an outside agent handed the turn in.
 	Verified bool
@@ -472,6 +477,28 @@ type TurnSource interface {
 
 type PageVerifier interface {
 	VerifySources(ctx context.Context, ownerID string, sourceURLs, factIDs []string) (validURLs, validFacts int, err error)
+}
+
+// LiveFact is a fact its owner may rest a concept on, and their topics that
+// hold its page.
+type LiveFact struct {
+	ID       string
+	URL      string
+	TopicIDs []string
+}
+
+// EvidenceSource tells which pages and facts are still indexed, current and the
+// owner's to use.
+type EvidenceSource interface {
+	// IndexedPages lists the urls still indexed, whoever's they are: an answer
+	// may rest on pages of the shared base.
+	IndexedPages(ctx context.Context, urls []string) ([]string, error)
+	LiveEvidence(ctx context.Context, ownerID string, sourceURLs, factIDs []string) (urls []string, facts []LiveFact, err error)
+}
+
+// ThemeLabeler is ListThemes without the counts, for callers in a hurry.
+type ThemeLabeler interface {
+	ThemeLabels(ctx context.Context, ownerID string) ([]ThemeRecord, error)
 }
 
 // SketchSource gives the stored sketch of each page that has one.

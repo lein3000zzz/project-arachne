@@ -218,3 +218,142 @@ func TestNobodyOverwritesANoteJustSaved(t *testing.T) {
 		t.Errorf("updating what is not there: %v", err)
 	}
 }
+
+// ledgerPool has lein, two labs of theirs sharing nothing, and a page with a
+// fact in the first.
+func ledgerPool(t *testing.T) (pool *pgxpool.Pool, owner, lab, other, fact string) {
+	pool = dbtest.NewPool(t)
+	owner = id(t, pool, `INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id::text`)
+	lab = id(t, pool, `INSERT INTO labs (owner_id, name, tags) VALUES ($1, 'Optics', '{light}') RETURNING id::text`, owner)
+	other = id(t, pool, `INSERT INTO labs (owner_id, name) VALUES ($1, 'Sleep') RETURNING id::text`, owner)
+	exec(t, pool, `INSERT INTO pages (url, host, status) VALUES ('https://a.example/', 'a.example', 200)`)
+	exec(t, pool, `INSERT INTO topic_pages (lab_id, page_url) VALUES ($1, 'https://a.example/')`, lab)
+	fact = id(t, pool, `INSERT INTO facts (url, index_hash, ordinal, claim, quote, model) VALUES ('https://a.example/', 'h', 0, 'c', 'q', 'm') RETURNING id::text`)
+	return pool, owner, lab, other, fact
+}
+
+func TestLiveEvidenceIsTheOwnersToUse(t *testing.T) {
+	pool, owner, lab, other, fact := ledgerPool(t)
+	ctx := context.Background()
+	bob := id(t, pool, `INSERT INTO users (username, password_hash) VALUES ('bob', 'x') RETURNING id::text`)
+	bobsLab := id(t, pool, `INSERT INTO labs (owner_id, name) VALUES ($1, 'L') RETURNING id::text`, bob)
+	exec(t, pool, `INSERT INTO topic_pages (lab_id, page_url) VALUES ($1, 'https://a.example/'), ($2, 'https://a.example/')`, bobsLab, other)
+	exec(t, pool, `INSERT INTO pages (url, host, status) VALUES ('https://tagged.example/', 't', 200), ('https://gone.example/', 'g', 404), ('https://shared.example/', 's', 200)`)
+	exec(t, pool, `INSERT INTO page_tags (owner_id, page_url, tag) VALUES ($1, 'https://tagged.example/', 'x'), ($1, 'https://gone.example/', 'x')`, owner)
+	add := func(by any, stale bool) string {
+		return id(t, pool, `INSERT INTO facts (url, index_hash, ordinal, claim, quote, model, submitted_by, stale_at)
+			VALUES ('https://a.example/', 'h', 0, 'c', 'q', 'm', $1::uuid, CASE WHEN $2 THEN now() END) RETURNING id::text`, by, stale)
+	}
+	own, bobs, stale := add(owner, false), add(bob, false), add(nil, true)
+
+	urls, facts, err := NewPostgresStore(pool).LiveEvidence(ctx, owner, []string{"https://a.example/", "https://b.example/"}, []string{fact, own, bobs, stale, "junk"})
+	if err != nil || !slices.Equal(urls, []string{"https://a.example/"}) || len(facts) != 2 {
+		t.Fatalf("live: %v, %+v, %v", urls, facts, err)
+	}
+	for _, f := range facts {
+		want := []string{lab, other}
+		slices.Sort(want)
+		slices.Sort(f.TopicIDs)
+		if f.ID != fact && f.ID != own || !slices.Equal(f.TopicIDs, want) {
+			t.Errorf("fact %+v, want topics %v", f, want)
+		}
+	}
+
+	tagged := id(t, pool, `INSERT INTO facts (url, index_hash, ordinal, claim, quote, model) VALUES ('https://tagged.example/', 'h', 0, 'c', 'q', 'm') RETURNING id::text`)
+	svc := NewService(NewPostgresStore(pool))
+	c, _, err := svc.SubmitConcept(ctx, owner, ConceptInput{Title: "Held by a tag", FactIDs: []string{tagged}})
+	if err != nil || len(c.TopicIDs) != 0 || !slices.Equal(c.SourceURLs, []string{"https://tagged.example/"}) {
+		t.Errorf("on a page only tagged: %+v, %v", c, err)
+	}
+	if detail, err := svc.GetConceptDetail(ctx, owner, c.ID); err != nil || len(detail.SupportingFacts) != 1 {
+		t.Errorf("its evidence is not shown: %+v, %v", detail.SupportingFacts, err)
+	}
+	if pages, err := NewPostgresStore(pool).IndexedPages(ctx, []string{"https://shared.example/", "https://gone.example/"}); err != nil || !slices.Equal(pages, []string{"https://shared.example/"}) {
+		t.Errorf("indexed: %v, %v", pages, err)
+	}
+
+	if _, _, err := svc.SubmitConcept(ctx, owner, ConceptInput{Title: "Borrowed", FactIDs: []string{bobs}}); !errors.Is(err, ErrUngrounded) {
+		t.Errorf("a concept on bob's fact: %v", err)
+	}
+}
+
+func TestResolutionsLiveAndDieWithTheirAnswer(t *testing.T) {
+	pool, owner, lab, other, fact := ledgerPool(t)
+	ctx := context.Background()
+	svc := NewService(NewPostgresStore(pool))
+	open := func() []LedgerQuestion {
+		t.Helper()
+		l, err := svc.QuestionLedger(ctx, owner, LedgerFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.Questions
+	}
+
+	thread := id(t, pool, `INSERT INTO research_threads (id, owner_id, topic_id) VALUES (gen_random_uuid(), $1, $2) RETURNING id::text`, owner, lab)
+	exec(t, pool, `INSERT INTO research_thread_topics (thread_id, topic_id) VALUES ($1, $2), ($1, $3)`, thread, lab, other)
+	exec(t, pool, `UPDATE research_threads SET include_tags = '{light}', match_mode = 'all' WHERE id = $1`, thread)
+	exec(t, pool, `INSERT INTO research_turns (id, thread_id, seq, question, verification_json) VALUES
+		(gen_random_uuid(), $1, 3, 'Why do lasers drift?', '{"epistemic_stamp": {"driver_name": "ann"}}')`, thread)
+	exec(t, pool, `INSERT INTO research_turns (id, thread_id, seq, kind, question, resolved_query, weak, abstained) VALUES
+		(gen_random_uuid(), $1, 1, 'answer', 'and why? #x -#y', 'Why do lasers drift?', false, true),
+		(gen_random_uuid(), $1, 2, 'counter', 'a claim', 'a claim', true, false)`, thread)
+	if qs := open(); len(qs) != 1 || qs[0].Question != "Why do lasers drift?" || qs[0].Source != QuestionFromTurn || len(qs[0].Topics) != 2 ||
+		!slices.Equal(qs[0].Origins[0].IncludeTags, []string{"light", "x"}) || !slices.Equal(qs[0].Origins[0].ExcludeTags, []string{"y"}) || len(qs[0].Origins[0].ScopeTopicIDs) != 2 || qs[0].Origins[0].MatchMode != "all" {
+		t.Fatalf("open = %+v", qs)
+	}
+
+	question, _, err := svc.SubmitConcept(ctx, owner, ConceptInput{Title: "Why do lasers drift?", Kind: KindQuestion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, _, err := svc.SubmitConcept(ctx, owner, ConceptInput{Title: "Thermal drift", FactIDs: []string{fact}, DriverName: "ann"})
+	if err != nil || !slices.Equal(answer.TopicIDs, []string{lab}) || !slices.Equal(answer.SourceURLs, []string{"https://a.example/"}) {
+		t.Fatalf("answer = %+v, %v", answer, err)
+	}
+	if again, created, err := svc.SubmitConcept(ctx, owner, ConceptInput{Title: "Thermal drift", FactIDs: []string{fact}, DriverName: "ann", Model: "m2"}); err != nil || created || again.ID != answer.ID || again.Model != "m2" {
+		t.Errorf("handed in again: %+v, created %v, %v", again, created, err)
+	}
+	if edge, err := svc.SubmitEdge(ctx, owner, EdgeInput{FromConceptID: answer.ID, ToConceptID: question.ID, Relation: RelSupports}); err != nil || edge.Relation != RelSupports {
+		t.Errorf("the schema takes supports: %+v, %v", edge, err)
+	}
+	edge, err := svc.SubmitEdge(ctx, owner, EdgeInput{FromConceptID: answer.ID, ToConceptID: question.ID, Relation: RelAnswers})
+	if err != nil || len(open()) != 1 || len(open()[0].Origins) != 2 {
+		t.Fatalf("proposed: %+v, %v", open(), err)
+	}
+
+	for name, undo := range map[string]func() error{
+		"reopened": func() error { _, err := svc.ReopenQuestion(ctx, owner, question.ID); return err },
+		"unlinked": func() error { return svc.DeleteEdge(ctx, owner, edge.ID) },
+	} {
+		if edge, err = svc.SubmitEdge(ctx, owner, EdgeInput{FromConceptID: answer.ID, ToConceptID: question.ID, Relation: RelAnswers}); err != nil {
+			t.Fatal(err)
+		}
+		if q, err := svc.ResolveQuestion(ctx, owner, question.ID, ResolveRequest{EdgeID: edge.ID}); err != nil || q.Status != QuestionResolved || len(open()) != 0 {
+			t.Fatalf("accepted: %+v, open %+v, %v", q, open(), err)
+		}
+		if err := undo(); err != nil || len(open()) != 1 {
+			t.Errorf("%s: open %+v, %v", name, open(), err)
+		}
+	}
+
+	// What a resolution hid is stored with it, and its time survives a rewrite.
+	store := NewPostgresStore(pool)
+	past := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	kept := QuestionResolution{OwnerID: owner, Key: "k", Question: "K?", Status: QuestionDismissed, HiddenIn: []string{lab}, ResolvedAt: past}
+	if err := store.SaveResolution(ctx, kept); err != nil {
+		t.Fatal(err)
+	}
+	all, err := store.ListResolutions(ctx, owner)
+	if i := slices.IndexFunc(all, func(r QuestionResolution) bool { return r.Key == "k" }); err != nil || i < 0 || !slices.Equal(all[i].HiddenIn, kept.HiddenIn) || !all[i].ResolvedAt.Equal(past) {
+		t.Errorf("resolutions = %+v, %v", all, err)
+	}
+
+	leads, err := svc.Leads(ctx, owner, LeadsRequest{Query: "thermal drift", TopicIDs: []string{lab}})
+	if err != nil || len(leads.Concepts) != 1 || !slices.Equal(leads.Concepts[0].FactIDs, []string{fact}) || len(leads.OpenQuestions) != 1 {
+		t.Errorf("leads = %+v, %v", leads, err)
+	}
+	if byTag, err := svc.Leads(ctx, owner, LeadsRequest{Query: "anything", IncludeTags: []string{"light"}}); err != nil || len(byTag.Concepts) != 1 {
+		t.Errorf("leads by the topic's tag = %+v, %v", byTag, err)
+	}
+}

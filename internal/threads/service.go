@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -29,6 +30,7 @@ const (
 	maxClaimFromTurn  = 400
 	maxQuestionRunes  = 2000
 	tagAssignedThread = "thread"
+	maxScopeTopics    = 20
 )
 
 // BrainService is implemented directly by *brain.Service.
@@ -103,6 +105,7 @@ type Deps struct {
 	Topics    TopicCreator
 	Intents   IntentSetter
 	Chat      ChatClient
+	Leads     LeadSource
 }
 
 type Service struct {
@@ -115,6 +118,7 @@ type Service struct {
 	topics    TopicCreator
 	intents   IntentSetter
 	chat      ChatClient
+	leads     LeadSource
 }
 
 func NewService(deps Deps) *Service {
@@ -128,6 +132,7 @@ func NewService(deps Deps) *Service {
 		topics:    deps.Topics,
 		intents:   deps.Intents,
 		chat:      deps.Chat,
+		leads:     deps.Leads,
 	}
 }
 
@@ -158,6 +163,7 @@ func (s *Service) List(ctx context.Context, ownerID string, limit int) ([]Thread
 		list[i].IncludeTags = nonNilStrings(list[i].IncludeTags)
 		list[i].ExcludeTags = nonNilStrings(list[i].ExcludeTags)
 		list[i].MatchMode = brain.NormalizeMatch(list[i].MatchMode)
+		list[i].IncludeTopicIDs = nonNilTopics(list[i].IncludeTopicIDs)
 	}
 
 	return list, nil
@@ -187,19 +193,25 @@ func (s *Service) Create(ctx context.Context, ownerID string, req CreateRequest)
 		topicID = &id
 	}
 
+	scopeTopics, err := cleanScopeTopics(req.IncludeTopicIDs)
+	if err != nil {
+		return Thread{}, err
+	}
+
 	now := time.Now().UTC()
 	thread := Thread{
-		ID:          uuid.New(),
-		OwnerID:     ownerID,
-		Title:       title,
-		IncludeTags: nonNilStrings(brain.NormalizeTags(req.IncludeTags)),
-		ExcludeTags: nonNilStrings(brain.NormalizeTags(req.ExcludeTags)),
-		MatchMode:   brain.NormalizeMatch(req.MatchMode),
-		TopicID:     topicID,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-		Turns:       []Turn{},
-		Evidence:    emptyEvidenceRail(),
+		ID:              uuid.New(),
+		OwnerID:         ownerID,
+		Title:           title,
+		IncludeTags:     nonNilStrings(brain.NormalizeTags(req.IncludeTags)),
+		ExcludeTags:     nonNilStrings(brain.NormalizeTags(req.ExcludeTags)),
+		MatchMode:       brain.NormalizeMatch(req.MatchMode),
+		IncludeTopicIDs: scopeTopics,
+		TopicID:         topicID,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		Turns:           []Turn{},
+		Evidence:        emptyEvidenceRail(),
 	}
 
 	created, err := s.store.CreateThread(ctx, thread)
@@ -210,6 +222,7 @@ func (s *Service) Create(ctx context.Context, ownerID string, req CreateRequest)
 	created.IncludeTags = nonNilStrings(created.IncludeTags)
 	created.ExcludeTags = nonNilStrings(created.ExcludeTags)
 	created.MatchMode = brain.NormalizeMatch(created.MatchMode)
+	created.IncludeTopicIDs = nonNilTopics(created.IncludeTopicIDs)
 	created.Turns = []Turn{}
 	created.Evidence = emptyEvidenceRail()
 
@@ -245,6 +258,7 @@ func (s *Service) Get(ctx context.Context, ownerID string, threadID uuid.UUID) (
 	thread.IncludeTags = nonNilStrings(thread.IncludeTags)
 	thread.ExcludeTags = nonNilStrings(thread.ExcludeTags)
 	thread.MatchMode = brain.NormalizeMatch(thread.MatchMode)
+	thread.IncludeTopicIDs = nonNilTopics(thread.IncludeTopicIDs)
 	thread.Turns = turns
 	thread.TurnCount = len(turns)
 	thread.Evidence = rail
@@ -268,7 +282,7 @@ func (s *Service) Delete(ctx context.Context, ownerID string, threadID uuid.UUID
 	return s.store.DeleteThread(ctx, ownerID, threadID)
 }
 
-func (s *Service) UpdateScope(ctx context.Context, ownerID string, threadID uuid.UUID, includeTags, excludeTags []string, matchMode string) (Thread, error) {
+func (s *Service) UpdateScope(ctx context.Context, ownerID string, threadID uuid.UUID, scope ScopeUpdate) (Thread, error) {
 	if s.store == nil {
 		return Thread{}, ErrUnavailable
 	}
@@ -279,15 +293,22 @@ func (s *Service) UpdateScope(ctx context.Context, ownerID string, threadID uuid
 	if threadID == uuid.Nil {
 		return Thread{}, ErrNotFound
 	}
-	if err := brain.ValidateMatch(matchMode); err != nil {
+	if err := brain.ValidateMatch(scope.MatchMode); err != nil {
 		return Thread{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 
-	inc := nonNilStrings(brain.NormalizeTags(includeTags))
-	exc := nonNilStrings(brain.NormalizeTags(excludeTags))
-	mode := brain.NormalizeMatch(matchMode)
+	scope.IncludeTags = nonNilStrings(brain.NormalizeTags(scope.IncludeTags))
+	scope.ExcludeTags = nonNilStrings(brain.NormalizeTags(scope.ExcludeTags))
+	scope.MatchMode = brain.NormalizeMatch(scope.MatchMode)
+	if scope.IncludeTopicIDs != nil {
+		topics, err := cleanScopeTopics(*scope.IncludeTopicIDs)
+		if err != nil {
+			return Thread{}, err
+		}
+		scope.IncludeTopicIDs = &topics
+	}
 
-	if _, err := s.store.UpdateThreadScope(ctx, ownerID, threadID, inc, exc, mode); err != nil {
+	if _, err := s.store.UpdateThreadScope(ctx, ownerID, threadID, scope); err != nil {
 		return Thread{}, err
 	}
 
@@ -337,6 +358,7 @@ func (s *Service) FetchAndAnswer(ctx context.Context, ownerID string, threadID u
 	if err != nil {
 		return FetchResult{}, err
 	}
+	leadsNote := s.leadsNote(ctx, ownerID, question, thread.liveTopics(), thread.IncludeTags, thread.ExcludeTags, brain.ScopeResolution{Match: thread.MatchMode})
 
 	tags := nonNilStrings(brain.NormalizeTags(req.Tags))
 	started := time.Now()
@@ -380,6 +402,7 @@ func (s *Service) FetchAndAnswer(ctx context.Context, ownerID string, threadID u
 		LabOnly: true,
 		Fresh:   true,
 		Mode:    retrieval.ModeHybrid,
+		Note:    leadsNote,
 	}, answer.Events{})
 	if errors.Is(err, answer.ErrNoSources) {
 		turn.Weak = true
@@ -521,7 +544,7 @@ func (s *Service) CompareTurn(ctx context.Context, ownerID string, threadID, tur
 		return answer.CompareResult{}, fmt.Errorf("%w: turn has no query to compare", ErrInvalid)
 	}
 
-	scope, err := s.resolveScope(ctx, ownerID, thread.IncludeTags, thread.ExcludeTags, thread.MatchMode)
+	scope, err := s.resolveScope(ctx, ownerID, thread, thread.IncludeTags, thread.ExcludeTags)
 	if err != nil {
 		return answer.CompareResult{}, err
 	}
@@ -844,15 +867,22 @@ func (s *Service) autoTagFetchedPages(ctx context.Context, ownerID, query string
 	return nonNilStrings(brain.NormalizeTags(collected))
 }
 
-func (s *Service) resolveScope(ctx context.Context, ownerID string, includeTags, excludeTags []string, matchMode string) (brain.ScopeResolution, error) {
+// resolveScope finds the pages a thread's questions are answered from. Without
+// the topics it was scoped to, a thread has none, rather than all there are.
+func (s *Service) resolveScope(ctx context.Context, ownerID string, thread Thread, includeTags, excludeTags []string) (brain.ScopeResolution, error) {
+	matchMode, topicIDs := brain.NormalizeMatch(thread.MatchMode), thread.liveTopics()
+	if len(thread.MissingTopicIDs) > 0 && (matchMode == brain.MatchAll || len(topicIDs)+len(includeTags) == 0) {
+		return brain.ScopeResolution{Scoped: true, Match: matchMode, PageURLs: []string{}, Summary: "a deleted topic · 0 sources"}, nil
+	}
 	if s.brain == nil {
-		return brain.ScopeResolution{Match: brain.NormalizeMatch(matchMode)}, nil
+		return brain.ScopeResolution{Match: matchMode}, nil
 	}
 
 	return s.brain.Resolve(ctx, ownerID, brain.ScopeFilter{
+		Include:     topicIDs,
 		IncludeTags: includeTags,
 		ExcludeTags: excludeTags,
-		Match:       brain.NormalizeMatch(matchMode),
+		Match:       matchMode,
 	})
 }
 
@@ -889,6 +919,23 @@ func (s *Service) saveTurnAndTitle(ctx context.Context, ownerID string, thread T
 	}
 
 	return saved, nil
+}
+
+func (t Thread) liveTopics() []uuid.UUID {
+	return slices.DeleteFunc(slices.Clone(t.IncludeTopicIDs), func(id uuid.UUID) bool { return slices.Contains(t.MissingTopicIDs, id) })
+}
+
+func cleanScopeTopics(ids []uuid.UUID) ([]uuid.UUID, error) {
+	out := []uuid.UUID{}
+	for _, id := range ids {
+		if id != uuid.Nil && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	if len(out) > maxScopeTopics {
+		return nil, fmt.Errorf("%w: at most %d topics in a scope", ErrInvalid, maxScopeTopics)
+	}
+	return out, nil
 }
 
 func scopedURLs(scope brain.ScopeResolution) []string {

@@ -39,7 +39,7 @@ type ThreadsService interface {
 	Create(ctx context.Context, ownerID string, req threads.CreateRequest) (threads.Thread, error)
 	Get(ctx context.Context, ownerID string, threadID uuid.UUID) (threads.Thread, error)
 	Delete(ctx context.Context, ownerID string, threadID uuid.UUID) error
-	UpdateScope(ctx context.Context, ownerID string, threadID uuid.UUID, includeTags, excludeTags []string, matchMode string) (threads.Thread, error)
+	UpdateScope(ctx context.Context, ownerID string, threadID uuid.UUID, scope threads.ScopeUpdate) (threads.Thread, error)
 	Ask(ctx context.Context, ownerID string, threadID uuid.UUID, req threads.AskRequest) (threads.Turn, error)
 	FetchAndAnswer(ctx context.Context, ownerID string, threadID uuid.UUID, req threads.FetchRequest) (threads.FetchResult, error)
 	Challenge(ctx context.Context, ownerID string, threadID uuid.UUID, req threads.ChallengeRequest) (threads.Turn, error)
@@ -55,12 +55,6 @@ type threadsHandler struct {
 	requestTimeout time.Duration
 	answerTimeout  time.Duration
 	webTimeout     time.Duration
-}
-
-type threadScopeRequest struct {
-	IncludeTags []string `json:"include_tags,omitempty"`
-	ExcludeTags []string `json:"exclude_tags,omitempty"`
-	MatchMode   string   `json:"match_mode,omitempty"`
 }
 
 // GET /api/threads
@@ -103,7 +97,7 @@ func (h *threadsHandler) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req threads.CreateRequest
-	if !decodeOptionalThreadBody(w, r, &req, "body must be JSON: {title?, include_tags?, exclude_tags?, match_mode?, topic_id?}") {
+	if !decodeOptionalThreadBody(w, r, &req, "body must be JSON: {title?, include_tags?, exclude_tags?, match_mode?, include_topic_ids?, topic_id?}") {
 		return
 	}
 
@@ -181,15 +175,15 @@ func (h *threadsHandler) updateScope(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req threadScopeRequest
-	if !decodeBodyLimit(w, r, &req, "body must be JSON: {include_tags?, exclude_tags?, match_mode?}", maxThreadsBodyBytes) {
+	var req threads.ScopeUpdate
+	if !decodeBodyLimit(w, r, &req, "body must be JSON: {include_tags?, exclude_tags?, match_mode?, include_topic_ids?}", maxThreadsBodyBytes) {
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), h.reqTimeout())
 	defer cancel()
 
-	updated, err := h.service.UpdateScope(ctx, user.ID, threadID, req.IncludeTags, req.ExcludeTags, req.MatchMode)
+	updated, err := h.service.UpdateScope(ctx, user.ID, threadID, req)
 	if err != nil {
 		h.writeError(w, "update_scope", err)
 		return
@@ -468,7 +462,7 @@ func (h *threadsHandler) writeError(w http.ResponseWriter, op string, err error)
 
 func (h *threadsHandler) mapError(op string, err error) (int, string) {
 	switch {
-	case errors.Is(err, threads.ErrNotFound), errors.Is(err, threads.ErrTurnNotFound),
+	case errors.Is(err, threads.ErrNotFound), errors.Is(err, threads.ErrTurnNotFound), errors.Is(err, threads.ErrTopicNotFound),
 		errors.Is(err, brain.ErrNotFound), errors.Is(err, labs.ErrNotFound),
 		errors.Is(err, answer.ErrNoSources), errors.Is(err, weblookup.ErrNothingFound),
 		errors.Is(err, harness.ErrDriverNotFound), errors.Is(err, harness.ErrNotFound):

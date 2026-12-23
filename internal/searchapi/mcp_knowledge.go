@@ -1,6 +1,7 @@
 package searchapi
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -225,11 +226,13 @@ func (t *mcpTools) knowledgeConcepts(ctx context.Context, user auth.User, _ *mcp
 // ---- knowledge_graph ----
 
 type knowledgeGraphInput struct {
-	Action        string  `json:"action" jsonschema:"graph action: overview, ideas, hidden, path, link, or unlink"`
-	Limit         int     `json:"limit,omitempty" jsonschema:"max hidden bridges to return for action=hidden (1-100)"`
+	Action        string  `json:"action" jsonschema:"graph action: overview, ideas, hidden, questions, path, link, or unlink"`
+	Limit         int     `json:"limit,omitempty" jsonschema:"max items to return for action=hidden or action=questions (1-100)"`
+	TopicID       string  `json:"topic_id,omitempty" jsonschema:"optional topic/lab UUID filter for action=questions"`
+	Status        string  `json:"status,omitempty" jsonschema:"question status for action=questions: open (default), resolved, dismissed, or all"`
 	FromConceptID string  `json:"from_concept_id,omitempty" jsonschema:"starting concept UUID (required for path and link)"`
 	ToConceptID   string  `json:"to_concept_id,omitempty" jsonschema:"target concept UUID (required for path and link)"`
-	Relation      string  `json:"relation,omitempty" jsonschema:"typed relation for action=link: part_of, causes, enables, contrasts_with, refutes, depends_on, evolves_from, answers, or relates_to"`
+	Relation      string  `json:"relation,omitempty" jsonschema:"typed relation for action=link: part_of, causes, enables, contrasts_with, refutes, depends_on, evolves_from, answers (proposed until the user accepts it), relates_to, or supports"`
 	Rationale     string  `json:"rationale,omitempty" jsonschema:"optional rationale for action=link"`
 	Authorship    string  `json:"authorship,omitempty" jsonschema:"optional authorship for action=link: user_note (default), or agent_verified when both concepts are grounded"`
 	Confidence    float32 `json:"confidence,omitempty" jsonschema:"optional confidence in (0, 1] for action=link"`
@@ -275,6 +278,24 @@ func (t *mcpTools) knowledgeGraph(ctx context.Context, user auth.User, _ *mcp.Ca
 			return "", t.knowledgeFailed(err)
 		}
 		return formatHiddenBridges(bridges), nil
+
+	case "questions":
+		if t.knowledge.questions == nil {
+			return "", errors.New("the question ledger is not available on this server")
+		}
+		if in.Limit < 0 || in.Limit > maxKnowledgeHiddenBridges {
+			return "", fmt.Errorf("limit must be between 1 and %d", maxKnowledgeHiddenBridges)
+		}
+		runCtx, cancel := context.WithTimeout(ctx, t.knowledge.reqTimeout())
+		defer cancel()
+
+		ledger, err := t.knowledge.questions.QuestionLedger(runCtx, user.ID, knowledge.LedgerFilter{
+			TopicID: in.TopicID, Status: in.Status, Limit: cmp.Or(in.Limit, maxMCPConceptSummaryItems),
+		})
+		if err != nil {
+			return "", t.knowledgeFailed(err)
+		}
+		return formatQuestionLedger(ledger), nil
 
 	case "path":
 		fromID := strings.TrimSpace(in.FromConceptID)
@@ -329,7 +350,7 @@ func (t *mcpTools) knowledgeGraph(ctx context.Context, user auth.User, _ *mcp.Ca
 		return fmt.Sprintf("# Knowledge Edge Removed\n\n- Edge ID: `%s`\n", edgeID), nil
 
 	default:
-		return "", errors.New("action must be overview, ideas, hidden, path, link, or unlink")
+		return "", errors.New("action must be overview, ideas, hidden, questions, path, link, or unlink")
 	}
 }
 
@@ -662,6 +683,39 @@ func formatHiddenBridges(bridges []knowledge.HiddenBridge) string {
 			oneLine(br.ConceptA.Title), br.ConceptA.ID, oneLine(br.ThemeA),
 			oneLine(br.ConceptB.Title), br.ConceptB.ID, oneLine(br.ThemeB),
 			br.ViaKind, br.Score, oneLine(br.Rationale))
+	}
+	return b.String()
+}
+
+func formatQuestionLedger(l knowledge.QuestionLedger) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Question Ledger (%d)\n\n", l.Total)
+	if l.Total == 0 {
+		b.WriteString("No questions match.\n")
+		return b.String()
+	}
+	fmt.Fprintf(&b, "- Concept questions: %d | Lab gaps: %d | Abstained turns: %d\n\n",
+		l.BySource[knowledge.QuestionFromConcept], l.BySource[knowledge.QuestionFromLabGap], l.BySource[knowledge.QuestionFromTurn])
+	for i, q := range l.Questions {
+		topics := make([]string, len(q.Topics))
+		for j, tp := range q.Topics {
+			topics[j] = oneLine(tp.Name)
+		}
+		fmt.Fprintf(&b, "%d. %s (`%s`, `%s`, `%s`)", i+1, oneLine(q.Question), q.ID, q.Source, q.Status)
+		if len(topics) > 0 {
+			fmt.Fprintf(&b, " — %s", strings.Join(topics, ", "))
+		}
+		b.WriteString("\n")
+		for _, a := range q.Answers {
+			state := "proposed"
+			if a.Accepted {
+				state = "accepted"
+			}
+			fmt.Fprintf(&b, "   - %s answer: %s (`%s`, `%s`)\n", state, oneLine(a.Title), a.ConceptID, a.Authorship)
+		}
+	}
+	if rest := l.Total - len(l.Questions); rest > 0 {
+		fmt.Fprintf(&b, "\n%d more not shown.\n", rest)
 	}
 	return b.String()
 }

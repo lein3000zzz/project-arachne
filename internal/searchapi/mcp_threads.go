@@ -22,16 +22,18 @@ type listThreadsInput struct {
 }
 
 type threadSummaryView struct {
-	ID          string    `json:"id"`
-	Title       string    `json:"title"`
-	Tags        []string  `json:"tags"`
-	IncludeTags []string  `json:"include_tags"`
-	ExcludeTags []string  `json:"exclude_tags"`
-	MatchMode   string    `json:"match_mode"`
-	TopicID     string    `json:"topic_id,omitempty"`
-	TurnCount   int       `json:"turn_count"`
-	SourceCount int       `json:"source_count"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	Tags        []string `json:"tags"`
+	IncludeTags []string `json:"include_tags"`
+	ExcludeTags []string `json:"exclude_tags"`
+	MatchMode   string   `json:"match_mode"`
+	// The topics its answers are drawn from.
+	IncludeTopicIDs []string  `json:"include_topic_ids"`
+	TopicID         string    `json:"topic_id,omitempty"`
+	TurnCount       int       `json:"turn_count"`
+	SourceCount     int       `json:"source_count"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 type listThreadsOutput struct {
@@ -73,16 +75,17 @@ func threadSummaryOf(th threads.Thread) threadSummaryView {
 	}
 
 	return threadSummaryView{
-		ID:          th.ID.String(),
-		Title:       th.Title,
-		Tags:        formatHashTags(inc, exc),
-		IncludeTags: inc,
-		ExcludeTags: exc,
-		MatchMode:   brain.NormalizeMatch(th.MatchMode),
-		TopicID:     topicID,
-		TurnCount:   th.TurnCount,
-		SourceCount: th.SourceCount,
-		UpdatedAt:   th.UpdatedAt,
+		ID:              th.ID.String(),
+		Title:           th.Title,
+		Tags:            formatHashTags(inc, exc),
+		IncludeTags:     inc,
+		ExcludeTags:     exc,
+		MatchMode:       brain.NormalizeMatch(th.MatchMode),
+		IncludeTopicIDs: uuidStrings(th.IncludeTopicIDs),
+		TopicID:         topicID,
+		TurnCount:       th.TurnCount,
+		SourceCount:     th.SourceCount,
+		UpdatedAt:       th.UpdatedAt,
 	}
 }
 
@@ -187,7 +190,7 @@ func (t *mcpTools) threadAsk(ctx context.Context, user auth.User, _ *mcp.CallToo
 				mode = match
 			}
 
-			if _, err := t.threads.service.UpdateScope(runCtx, user.ID, threadID, inc, exc, mode); err != nil {
+			if _, err := t.threads.service.UpdateScope(runCtx, user.ID, threadID, threads.ScopeUpdate{IncludeTags: inc, ExcludeTags: exc, MatchMode: mode}); err != nil {
 				return "", t.threadsFailed("update_scope", err)
 			}
 		}
@@ -220,7 +223,7 @@ func readThreadText(th threads.Thread) string {
 
 	meta := []string{
 		"id=" + th.ID.String(),
-		"scope=" + formatThreadScope(th.IncludeTags, th.ExcludeTags, th.MatchMode),
+		"scope=" + formatThreadScope(uuidStrings(th.IncludeTopicIDs), th.IncludeTags, th.ExcludeTags, th.MatchMode),
 		count(th.TurnCount, "turn"),
 		count(th.SourceCount, "source"),
 	}
@@ -470,12 +473,20 @@ func formatHashTags(include, exclude []string) []string {
 	return out
 }
 
-func formatThreadScope(include, exclude []string, match string) string {
-	tags := formatHashTags(include, exclude)
-	if len(tags) == 0 {
+func formatThreadScope(topicIDs, include, exclude []string, match string) string {
+	parts := append(prefixTags(topicIDs, "topic:"), formatHashTags(include, exclude)...)
+	if len(parts) == 0 {
 		return "all sources"
 	}
-	return fmt.Sprintf("%s (match=%s)", strings.Join(tags, " "), brain.NormalizeMatch(match))
+	return fmt.Sprintf("%s (match=%s)", strings.Join(parts, " "), brain.NormalizeMatch(match))
+}
+
+func uuidStrings(ids []uuid.UUID) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+	return out
 }
 
 func prefixTags(tags []string, prefix string) []string {

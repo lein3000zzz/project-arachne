@@ -29,6 +29,9 @@ var (
 	_ TurnSource     = (*PostgresStore)(nil)
 	_ PageVerifier   = (*PostgresStore)(nil)
 	_ SketchSource   = (*PostgresStore)(nil)
+	_ EvidenceSource = (*PostgresStore)(nil)
+	_ ThemeLabeler   = (*PostgresStore)(nil)
+	_ QuestionStore  = (*PostgresStore)(nil)
 )
 
 // Claims from before submitters were recorded show by their model, which never
@@ -36,22 +39,28 @@ var (
 const submittedFact = `(f.submitted_by IS NOT NULL
 	OR NOT EXISTS (SELECT 1 FROM fact_chunks c WHERE c.url = f.url AND c.model = f.model))`
 
-// The fetched pages of $2's labs. A topic_pages row alone is no page: tagging
-// takes any URL, whether or not the index has ever seen it.
+// The fetched pages of $2's labs, and those they tagged. A topic_pages or
+// page_tags row alone is no page: tagging takes any URL, whether or not the
+// index has ever seen it.
 const ownerPagesCTE = `
 	owner_urls AS (
-		SELECT p.url
+		SELECT p.url, l.id AS lab_id
 		FROM labs l
 		JOIN sources s ON s.lab_id = l.id
 		JOIN source_pages sp ON sp.source_id = s.id
 		JOIN pages p ON p.id = sp.page_id
 		WHERE l.owner_id = $2::uuid AND p.status BETWEEN 200 AND 299
 		UNION
-		SELECT p.url
+		SELECT p.url, l.id AS lab_id
 		FROM labs l
 		JOIN topic_pages tp ON tp.lab_id = l.id
 		JOIN pages p ON p.url = tp.page_url
 		WHERE l.owner_id = $2::uuid AND p.status BETWEEN 200 AND 299
+		UNION
+		SELECT p.url, NULL::uuid
+		FROM page_tags pt
+		JOIN pages p ON p.url = pt.page_url
+		WHERE pt.owner_id = $2::uuid AND p.status BETWEEN 200 AND 299
 	)`
 
 type PostgresStore struct {
@@ -480,7 +489,8 @@ func (s *PostgresStore) UpdateConcept(ctx context.Context, c Concept, readAt tim
 		    independent_texts = $13,
 		    contested = $14,
 		    updated_at = $15,
-		    driver_name = $17
+		    driver_name = $17,
+		    model = $18
 		WHERE id = $1::uuid AND owner_id = $2::uuid AND updated_at = $16`,
 		c.ID,
 		c.OwnerID,
@@ -499,6 +509,7 @@ func (s *PostgresStore) UpdateConcept(ctx context.Context, c Concept, readAt tim
 		c.UpdatedAt,
 		readAt,
 		c.DriverName,
+		c.Model,
 	)
 	if isInvalidUUID(err) {
 		return Concept{}, ErrNotFound
@@ -796,6 +807,24 @@ func (s *PostgresStore) ListThemes(ctx context.Context, ownerID string) ([]Theme
 	return out, rows.Err()
 }
 
+func (s *PostgresStore) ThemeLabels(ctx context.Context, ownerID string) ([]ThemeRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, name, slug, coalesce(tags, '{}')
+		FROM labs
+		WHERE owner_id = $1::uuid
+		ORDER BY name, id`, ownerID)
+	if err != nil {
+		return nil, err
+	}
+
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ThemeRecord, error) {
+		var rec ThemeRecord
+		err := row.Scan(&rec.ID, &rec.Name, &rec.Slug, &rec.Tags)
+		rec.Tags = normalizeTags(rec.Tags)
+		return rec, err
+	})
+}
+
 func (s *PostgresStore) ListThemeRelations(ctx context.Context, ownerID string) ([]ThemeRelation, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT parent_id::text, child_id::text, relation
@@ -880,6 +909,8 @@ func (s *PostgresStore) FactsByIDs(ctx context.Context, ownerID string, factIDs 
 			FROM labs l
 			JOIN topic_pages tp ON tp.lab_id = l.id
 			WHERE l.owner_id = $1::uuid
+			UNION
+			SELECT page_url FROM page_tags WHERE owner_id = $1::uuid
 		)
 		SELECT f.id::text, f.url, coalesce(p.title, ''), f.claim, f.about, f.quote, f.model
 		FROM facts f
@@ -887,6 +918,7 @@ func (s *PostgresStore) FactsByIDs(ctx context.Context, ownerID string, factIDs 
 		WHERE f.stale_at IS NULL
 		  AND f.id = ANY($2::uuid[])
 		  AND f.url IN (SELECT url FROM user_urls)
+		  AND (f.submitted_by IS NULL OR f.submitted_by = $1::uuid)
 		ORDER BY f.url, f.ordinal, f.id`,
 		ownerID, ids)
 	if isInvalidUUID(err) {
@@ -1078,6 +1110,7 @@ func (s *PostgresStore) GetTurn(ctx context.Context, ownerID, threadID, turnID s
 			rt.thread_id::text,
 			th.title,
 			th.topic_id::text,
+			coalesce((SELECT array_agg(tt.topic_id::text ORDER BY tt.topic_id) FROM research_thread_topics tt WHERE tt.thread_id = th.id), '{}'),
 			rt.question,
 			rt.answer_text,
 			rt.driver_name,
@@ -1104,6 +1137,7 @@ func (s *PostgresStore) GetTurn(ctx context.Context, ownerID, threadID, turnID s
 		&rec.ThreadID,
 		&rec.ThreadTitle,
 		&rawTopicID,
+		&rec.ScopeTopicIDs,
 		&rec.Question,
 		&rec.AnswerText,
 		&rec.DriverName,
@@ -1202,46 +1236,142 @@ func turnTrust(verifyRaw, hopsRaw, stampRaw []byte) (verified, byServer bool) {
 	return verified, stamp.DriverID == serverDriverID
 }
 
-func (s *PostgresStore) VerifySources(ctx context.Context, ownerID string, sourceURLs, factIDs []string) (int, int, error) {
-	var validURLs, validFacts int
+func (s *PostgresStore) IndexedPages(ctx context.Context, urls []string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT url FROM pages WHERE url = ANY($1) AND status BETWEEN 200 AND 299`, normalizeStrings(urls))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
 
-	urls := normalizeStrings(sourceURLs)
-	if len(urls) > 0 {
-		err := s.pool.QueryRow(ctx, `
+func (s *PostgresStore) RecentAsks(ctx context.Context, ownerID string, limit int) ([]AskedTurn, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			rt.id::text,
+			rt.thread_id::text,
+			coalesce(nullif(btrim(rt.resolved_query), ''), rt.question),
+			rt.question,
+			rt.weak,
+			rt.abstained,
+			coalesce(th.topic_id::text, ''),
+			array(SELECT tt.topic_id::text FROM research_thread_topics tt WHERE tt.thread_id = th.id ORDER BY tt.topic_id),
+			th.include_tags,
+			th.exclude_tags,
+			th.match_mode,
+			rt.verification_json ? 'epistemic_stamp',
+			rt.created_at
+		FROM research_turns rt
+		JOIN research_threads th ON th.id = rt.thread_id
+		WHERE th.owner_id = $1::uuid AND rt.kind IN ('answer', 'web_fetch')
+		ORDER BY rt.created_at DESC, rt.seq DESC
+		LIMIT $2`, ownerID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (AskedTurn, error) {
+		var (
+			t   AskedTurn
+			raw string
+		)
+		err := row.Scan(&t.TurnID, &t.ThreadID, &t.Question, &raw, &t.Weak, &t.Abstained, &t.SavedAs, &t.TopicIDs,
+			&t.IncludeTags, &t.ExcludeTags, &t.MatchMode, &t.WriteBack, &t.AskedAt)
+		include, exclude := inlineTags(raw)
+		t.IncludeTags, t.ExcludeTags = append(t.IncludeTags, include...), append(t.ExcludeTags, exclude...)
+		return t, err
+	})
+}
+
+func (s *PostgresStore) ListResolutions(ctx context.Context, ownerID string) ([]QuestionResolution, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT owner_id::text, question_key, question, status,
+		       coalesce(edge_id::text, ''), coalesce(concept_id::text, ''), coalesce(turn_id::text, ''), hidden_in::text[], resolved_at
+		FROM question_resolutions
+		WHERE owner_id = $1::uuid`, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[QuestionResolution])
+}
+
+func (s *PostgresStore) SaveResolution(ctx context.Context, r QuestionResolution) error {
+	var resolvedAt *time.Time
+	if !r.ResolvedAt.IsZero() {
+		resolvedAt = &r.ResolvedAt
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO question_resolutions (owner_id, question_key, question, status, edge_id, concept_id, turn_id, hidden_in, resolved_at)
+		VALUES ($1::uuid, $2, $3, $4, nullif($5, '')::uuid, nullif($6, '')::uuid, nullif($7, '')::uuid, $8::uuid[], coalesce($9, now()))
+		ON CONFLICT (owner_id, question_key) DO UPDATE SET
+			question = EXCLUDED.question,
+			status = EXCLUDED.status,
+			edge_id = EXCLUDED.edge_id,
+			concept_id = EXCLUDED.concept_id,
+			turn_id = EXCLUDED.turn_id,
+			hidden_in = EXCLUDED.hidden_in,
+			resolved_at = EXCLUDED.resolved_at`,
+		r.OwnerID, r.Key, r.Question, r.Status, r.EdgeID, r.ConceptID, r.TurnID, validUUIDStrings(r.HiddenIn), resolvedAt)
+	if isForeignKeyViolation(err) {
+		return fmt.Errorf("%w: the answer was removed meanwhile", ErrConflict)
+	}
+	return err
+}
+
+func (s *PostgresStore) DeleteResolutions(ctx context.Context, ownerID string, keys []string) error {
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM question_resolutions
+		WHERE owner_id = $1::uuid AND question_key = ANY($2::text[])`, ownerID, keys)
+	return err
+}
+
+func (s *PostgresStore) VerifySources(ctx context.Context, ownerID string, sourceURLs, factIDs []string) (int, int, error) {
+	urls, facts, err := s.LiveEvidence(ctx, ownerID, sourceURLs, factIDs)
+	return len(urls), len(facts), err
+}
+
+// LiveEvidence leaves out what another user submitted: only they see it.
+func (s *PostgresStore) LiveEvidence(ctx context.Context, ownerID string, sourceURLs, factIDs []string) ([]string, []LiveFact, error) {
+	liveURLs, liveFacts := []string{}, []LiveFact{}
+
+	if urls := normalizeStrings(sourceURLs); len(urls) > 0 {
+		rows, err := s.pool.Query(ctx, `
 			WITH `+ownerPagesCTE+`
-			SELECT count(DISTINCT u)::int
-			FROM unnest($1::text[]) AS u
-			WHERE u IN (SELECT url FROM owner_urls)`,
-			urls, ownerID,
-		).Scan(&validURLs)
+			SELECT DISTINCT url FROM owner_urls WHERE url = ANY($1::text[]) ORDER BY url`,
+			urls, ownerID)
+		if err == nil {
+			liveURLs, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
 		if isInvalidUUID(err) {
-			return 0, 0, nil
+			return []string{}, []LiveFact{}, nil
 		}
 		if err != nil {
-			return 0, 0, err
+			return nil, nil, err
 		}
 	}
 
-	ids := validUUIDStrings(factIDs)
-	if len(ids) > 0 {
-		err := s.pool.QueryRow(ctx, `
+	if ids := validUUIDStrings(factIDs); len(ids) > 0 {
+		rows, err := s.pool.Query(ctx, `
 			WITH `+ownerPagesCTE+`
-			SELECT count(DISTINCT f.id)::int
+			SELECT f.id::text, f.url, coalesce(array_agg(DISTINCT o.lab_id::text) FILTER (WHERE o.lab_id IS NOT NULL), '{}')
 			FROM facts f
+			JOIN owner_urls o ON o.url = f.url
 			WHERE f.stale_at IS NULL
 			  AND f.id = ANY($1::uuid[])
-			  AND f.url IN (SELECT url FROM owner_urls)`,
-			ids, ownerID,
-		).Scan(&validFacts)
+			  AND (f.submitted_by IS NULL OR f.submitted_by = $2::uuid)
+			GROUP BY f.id, f.url
+			ORDER BY f.url, f.id`,
+			ids, ownerID)
+		if err == nil {
+			liveFacts, err = pgx.CollectRows(rows, pgx.RowToStructByPos[LiveFact])
+		}
 		if isInvalidUUID(err) {
-			return 0, 0, nil
+			return []string{}, []LiveFact{}, nil
 		}
 		if err != nil {
-			return 0, 0, err
+			return nil, nil, err
 		}
 	}
 
-	return validURLs, validFacts, nil
+	return liveURLs, liveFacts, nil
 }
 
 func (s *PostgresStore) Sketches(ctx context.Context, urls []string) (map[string]copies.Sketch, error) {

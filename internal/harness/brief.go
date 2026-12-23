@@ -13,6 +13,7 @@ import (
 	"web-crawler/internal/answer"
 	"web-crawler/internal/brain"
 	"web-crawler/internal/facts"
+	"web-crawler/internal/knowledge"
 	"web-crawler/internal/retrieval"
 
 	"github.com/google/uuid"
@@ -83,6 +84,7 @@ type BriefConflict struct {
 }
 
 // Brief is a structured, zero-LLM evidence package for an external agent.
+// Leads stand apart from the evidence: they may shape a query, never be cited.
 type Brief struct {
 	Query           string          `json:"query"`
 	ScopeSummary    string          `json:"scope_summary"`
@@ -94,6 +96,8 @@ type Brief struct {
 	NeedsWebLookup  bool            `json:"needs_web_lookup"`
 	SuggestedTags   []string        `json:"suggested_tags,omitempty"`
 	GeneratedAt     time.Time       `json:"generated_at"`
+
+	Leads *knowledge.Leads `json:"leads,omitempty"`
 }
 
 // BrainResolver resolves tri-state topic and tag scopes for a user.
@@ -132,6 +136,12 @@ type DateReader interface {
 	Published(ctx context.Context, urls []string) (map[string]time.Time, error)
 }
 
+// LeadSource finds what the knowledge graph holds near a question.
+// *knowledge.Service satisfies this interface directly.
+type LeadSource interface {
+	Leads(ctx context.Context, ownerID string, req knowledge.LeadsRequest) (knowledge.Leads, error)
+}
+
 // BriefOption configures optional dependencies on BriefService.
 type BriefOption func(*BriefService)
 
@@ -149,6 +159,10 @@ func WithConflictLookup(c ConflictLookup) BriefOption {
 
 func WithDates(d DateReader) BriefOption {
 	return func(s *BriefService) { s.dates = d }
+}
+
+func WithLeads(l LeadSource) BriefOption {
+	return func(s *BriefService) { s.leads = l }
 }
 
 // WithWeakScoreFloor replaces the calibrated floors, for a searcher whose scores
@@ -177,6 +191,7 @@ type BriefService struct {
 	facts          FactReader
 	conflicts      ConflictLookup
 	dates          DateReader
+	leads          LeadSource
 	weakScoreFloor *float64
 	now            func() time.Time
 }
@@ -269,6 +284,10 @@ func (s *BriefService) BuildBrief(ctx context.Context, userID string, req BriefR
 		scoped = res.Scoped
 		amongURLs = res.PageURLs
 
+		if brief.Leads, err = s.briefLeads(ctx, userID, query, req, res.PageURLs); err != nil {
+			return Brief{}, err
+		}
+
 		if scoped {
 			scopedURLs = res.PageURLs
 			if len(scopedURLs) == 0 {
@@ -284,6 +303,13 @@ func (s *BriefService) BuildBrief(ctx context.Context, userID string, req BriefR
 
 	if s.searcher == nil {
 		return Brief{}, fmt.Errorf("%w: searcher is not configured", ErrUnavailable)
+	}
+
+	if s.brain == nil {
+		var err error
+		if brief.Leads, err = s.briefLeads(ctx, userID, query, req, nil); err != nil {
+			return Brief{}, err
+		}
 	}
 
 	results, err := s.searcher.Search(ctx, retrieval.Request{
@@ -428,6 +454,28 @@ func (s *BriefService) BuildBrief(ctx context.Context, userID string, req BriefR
 	}
 
 	return brief, nil
+}
+
+// briefLeads is nil without a knowledge graph, or when it cannot be read: the
+// evidence stands without them.
+func (s *BriefService) briefLeads(ctx context.Context, userID, query string, req BriefRequest, pageURLs []string) (*knowledge.Leads, error) {
+	if s.leads == nil {
+		return nil, nil
+	}
+
+	leadsReq := knowledge.LeadsRequest{
+		Query: query, IncludeTags: req.IncludeTags, ExcludeTags: req.ExcludeTags,
+		MatchAll: brain.NormalizeMatch(req.MatchMode) == brain.MatchAll, PageURLs: pageURLs,
+	}
+	if id, err := uuid.Parse(strings.TrimSpace(req.LabID)); err == nil {
+		leadsReq.TopicIDs = []string{id.String()}
+	}
+
+	leads, err := s.leads.Leads(ctx, userID, leadsReq)
+	if err != nil {
+		return nil, ctx.Err()
+	}
+	return &leads, nil
 }
 
 // weakMatch says whether nothing found looks relevant. Only the top results are
