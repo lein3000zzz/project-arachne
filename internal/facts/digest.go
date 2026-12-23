@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"web-crawler/internal/events"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/vectorstore"
 
@@ -30,6 +31,11 @@ type Chunks interface {
 	Chunks(ctx context.Context, url string) ([]vectorstore.Row, error)
 }
 
+// LabStore says which labs a digested page is evidence for.
+type LabStore interface {
+	LabsDigesting(ctx context.Context, urls, labIDs []string) ([]LabDigest, error)
+}
+
 type DigestConfig struct {
 	// Chunks of a page digested as soon as it is indexed, spread over it;
 	// the rest when an answer reads them.
@@ -49,6 +55,12 @@ type Digester struct {
 	cfg     DigestConfig
 	wanted  chan want
 	relater *Relater
+
+	events events.Publisher
+	labs   LabStore
+	// Pages digested since labs were last looked up, and labs not all digested
+	// then.
+	digested, digesting []string
 
 	mu      sync.Mutex
 	retries map[string]pageRetry
@@ -140,6 +152,15 @@ func (d *Digester) recordFailure(page Due) (int, time.Duration) {
 	return st.failures, wait
 }
 
+func (d *Digester) failedBefore(url string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	_, ok := d.retries[url]
+
+	return ok
+}
+
 func (d *Digester) clearFailure(url string) {
 	d.mu.Lock()
 	delete(d.retries, url)
@@ -150,6 +171,13 @@ func (d *Digester) clearFailure(url string) {
 // each sweep: which say the same thing, which cannot both be true.
 func (d *Digester) WithRelater(r *Relater) *Digester {
 	d.relater = r
+	return d
+}
+
+// WithEvents has the digester tell when a lab's pages are digested and their
+// facts related.
+func (d *Digester) WithEvents(pub events.Publisher, labs LabStore) *Digester {
+	d.events, d.labs = pub, labs
 	return d
 }
 
@@ -234,25 +262,78 @@ func (d *Digester) lead(ctx context.Context) {
 	}
 }
 
-// round digests what is due, then embeds and relates what that gave.
+// round digests what is due and relates what that gave, then tells which labs
+// are done.
 func (d *Digester) round(ctx context.Context) error {
+	related, err := d.digestAndRelate(ctx)
+	if d.events != nil && !errors.Is(err, llm.ErrYielded) && ctx.Err() == nil {
+		d.announce(ctx, related)
+	}
+
+	return err
+}
+
+// announce publishes the labs with nothing left to digest or relate, and keeps
+// the rest for a later round. When relating failed, there is no telling when it
+// will go on: the facts are there, and are not kept waiting for it.
+func (d *Digester) announce(ctx context.Context, related bool) {
+	if d.relater != nil {
+		for _, lab := range d.relater.takeNews() {
+			if !slices.Contains(d.digesting, lab) {
+				d.digesting = append(d.digesting, lab)
+			}
+		}
+	}
+
+	if len(d.digested) == 0 && len(d.digesting) == 0 {
+		return
+	}
+
+	labs, err := d.labs.LabsDigesting(ctx, d.digested, d.digesting)
+	if err != nil {
+		d.logger.Warnw("Failed to look up the labs of digested pages; trying again next round", "error", err)
+		return
+	}
+
+	d.digested, d.digesting = nil, nil
+
+	for _, lab := range labs {
+		// A page put off after a failure is not waited for.
+		waiting := slices.ContainsFunc(lab.Due, func(page Due) bool { return !d.inBackoff(page) })
+
+		if waiting || (related && d.relater.busy(lab.LabID)) {
+			d.digesting = append(d.digesting, lab.LabID)
+			continue
+		}
+
+		d.events.Publish(events.Event{Kind: events.FactsDigested, OwnerID: lab.OwnerID, LabID: lab.LabID})
+	}
+}
+
+func (d *Digester) noteDigested(url string) {
+	if d.events != nil && !slices.Contains(d.digested, url) {
+		d.digested = append(d.digested, url)
+	}
+}
+
+func (d *Digester) digestAndRelate(ctx context.Context) (related bool, err error) {
 	sweepErr := d.Sweep(ctx)
 	if errors.Is(sweepErr, llm.ErrYielded) || errors.Is(sweepErr, llm.ErrBackgroundPaused) || ctx.Err() != nil {
-		return sweepErr
+		return false, sweepErr
 	}
 	if d.relater == nil {
-		return sweepErr
+		return false, sweepErr
 	}
 
 	if err := d.relater.Embed(ctx); err != nil {
-		return err
+		return false, err
 	}
 
 	if err := d.relater.Relate(ctx); err != nil {
-		return err
+		return errors.Is(err, ErrReply), err
 	}
 
-	return sweepErr
+	return true, sweepErr
 }
 
 // Sweep digests the due pages it finds, as far as their planned chunks.
@@ -373,6 +454,12 @@ func (d *Digester) chunksOf(ctx context.Context, page Due, ordinals []int, passa
 		if err := d.store.Version(ctx, page.URL, page.ReviewHash, indexHash, planned, texts); err != nil {
 			return "", err
 		}
+
+		// Its old facts may have gone stale, whatever the new version gives. Told
+		// once: a page tried again after a failure was told of then.
+		if !d.failedBefore(page.URL) {
+			d.noteDigested(page.URL)
+		}
 	}
 
 	for _, p := range passages {
@@ -435,7 +522,13 @@ func (d *Digester) digest(ctx context.Context, url, indexHash string, row vector
 		return err
 	}
 
-	return d.store.SaveChunk(ctx, url, indexHash, dg)
+	if err := d.store.SaveChunk(ctx, url, indexHash, dg); err != nil {
+		return err
+	}
+
+	d.noteDigested(url)
+
+	return nil
 }
 
 // holding is the chunk whose text holds the passage, or -1. A passage search

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 	"web-crawler/internal/copies"
+	"web-crawler/internal/events"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/openalex"
@@ -1346,4 +1347,82 @@ func TestTwoStableRoundsSaturation(t *testing.T) {
 			t.Error("round 4 should not have run after saturation")
 		}
 	})
+}
+
+type told struct {
+	mu  sync.Mutex
+	got []events.Event
+}
+
+func (p *told) Publish(e events.Event) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.got = append(p.got, e)
+}
+
+func TestTheEndOfARunIsTold(t *testing.T) {
+	lab := &fakeLabs{lab: labs.Detail{Lab: labs.Lab{ID: idOf(3), Name: "Go", Engines: []string{"brave"}}}}
+	results := map[string][]websearch.Result{"go": {{URL: "https://a.example/", Title: "A"}}}
+	plan := `{"subtopics": [{"name": "A", "focus": "a", "queries": ["go"]}, {"name": "B", "focus": "b"}]}`
+
+	for name, c := range map[string]struct {
+		chat   llm.Client
+		status string
+	}{
+		"done":   {&model{plan: plan, queries: `{}`}, StatusDone},
+		"failed": {refuses{}, StatusFailed},
+	} {
+		store, out := newMemStore(), &told{}
+		s := NewService(zap.NewNop().Sugar(), store, lab, &fakeSearch{results: results}, nil, c.chat, testConfig()).WithEvents(out)
+
+		run, err := s.Start(context.Background(), idOf(1), idOf(3), Ask{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		s.running.Wait()
+
+		if run, _ = store.Run(context.Background(), run.ID); run.Status != c.status {
+			t.Fatalf("%s: run ended %q: %s", name, run.Status, run.Error)
+		}
+		if want := []events.Event{{Kind: events.ResearchCompleted, OwnerID: idOf(1), LabID: idOf(3)}}; !slices.Equal(out.got, want) {
+			t.Errorf("%s: told %+v, want %+v", name, out.got, want)
+		}
+	}
+}
+
+type refuses struct{}
+
+func (refuses) Stream(context.Context, llm.Request, func(string) error) (llm.Response, error) {
+	return llm.Response{}, llm.ErrAuth
+}
+
+func (refuses) Model() string { return "locked" }
+
+// waits holds the planning call until its context ends.
+type waits struct{ asked chan struct{} }
+
+func (w waits) Stream(ctx context.Context, _ llm.Request, _ func(string) error) (llm.Response, error) {
+	close(w.asked)
+	<-ctx.Done()
+
+	return llm.Response{}, ctx.Err()
+}
+
+func (waits) Model() string { return "slow" }
+
+func TestARunAShutdownStoppedIsNotTold(t *testing.T) {
+	lab := &fakeLabs{lab: labs.Detail{Lab: labs.Lab{ID: idOf(3), Name: "Go", Engines: []string{"brave"}}}}
+	out, chat := &told{}, waits{asked: make(chan struct{})}
+	s := NewService(zap.NewNop().Sugar(), newMemStore(), lab, &fakeSearch{}, nil, chat, testConfig()).WithEvents(out)
+
+	if _, err := s.Start(context.Background(), idOf(1), idOf(3), Ask{}); err != nil {
+		t.Fatal(err)
+	}
+
+	<-chat.asked
+
+	if err := s.Shutdown(context.Background()); err != nil || len(out.got) != 0 {
+		t.Errorf("told %+v, %v", out.got, err)
+	}
 }

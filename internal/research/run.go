@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 	"web-crawler/internal/auth"
+	"web-crawler/internal/events"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/llm"
 	"web-crawler/internal/openalex"
@@ -115,6 +116,12 @@ func (s *Service) run(id, ownerID string, lab labs.Detail, request string, budge
 
 	if err := s.store.FinishRun(context.WithoutCancel(ctx), id, status, stopped, errText); err != nil {
 		s.logger.Warnw("Failed to record the end of research", "run", id, "error", err)
+	}
+
+	// A run that failed has kept what it found by then. One a shutdown stopped
+	// has no one left to tell.
+	if s.events != nil && s.ctx.Err() == nil {
+		s.events.Publish(events.Event{Kind: events.ResearchCompleted, OwnerID: ownerID, LabID: lab.ID})
 	}
 }
 
