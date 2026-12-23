@@ -365,7 +365,7 @@ function showClaim(id, mark) {
   });
 }
 
-$("body").addEventListener("click", async (e) => {
+$("body").addEventListener("click", (e) => {
   const mark = e.target.closest(".mark");
   if (mark) {
     showClaim(mark.dataset.claim, mark);
@@ -375,20 +375,6 @@ $("body").addEventListener("click", async (e) => {
   const rewrite = e.target.closest(".rewrite");
   if (rewrite) {
     rewriteSection(rewrite.dataset.section, rewrite);
-    return;
-  }
-
-  const gather = e.target.closest(".gather");
-  if (gather) {
-    gather.disabled = true;
-    try {
-      await send("POST", `/api/labs/${labID}/gather`, { request: gather.dataset.focus });
-      gather.replaceWith(el("span", { class: "note" }, "Gathering for this section. When it is done, rewrite the section: ",
-        el("a", { href: `/labs/${labID}#research` }, "follow it on the lab page"), "."));
-    } catch (err) {
-      gather.disabled = false;
-      gather.after(el("span", { class: "error" }, " " + err.message));
-    }
   }
 });
 

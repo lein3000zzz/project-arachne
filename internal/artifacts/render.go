@@ -40,9 +40,8 @@ func Render(v Version) (string, []Heading) {
 			b.WriteString(renderText(i, sec, len(v.Sources)))
 			b.WriteString(renderConflicts(sec.Conflicts))
 		case StateThin:
-			fmt.Fprintf(&b, `<div class="missing"><p>%s It was to cover: %s</p>`+
-				`<button type="button" class="action small gather" data-focus="%s">Gather for this section</button></div>`,
-				html.EscapeString(sec.Note), html.EscapeString(sec.Focus), html.EscapeString(sec.Focus))
+			fmt.Fprintf(&b, `<div class="missing"><p>%s It was to cover: %s</p></div>`,
+				html.EscapeString(sec.Note), html.EscapeString(sec.Focus))
 		case StateFailed:
 			fmt.Fprintf(&b, `<p class="note">Not written: %s</p>`, html.EscapeString(sec.Note))
 		default:
