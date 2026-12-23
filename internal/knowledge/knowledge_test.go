@@ -28,6 +28,8 @@ type memoryStore struct {
 	ownerValidURLs  map[string]map[string]bool
 	ownerValidFacts map[string]map[string]bool
 	verifyEnabled   bool
+	verified        [][]string
+	sketches        map[string]copies.Sketch
 }
 
 func newMemoryStore() *memoryStore {
@@ -67,6 +69,9 @@ func (m *memoryStore) UpsertConceptBySlug(_ context.Context, c Concept) (Concept
 
 	for id, existing := range m.concepts {
 		if existing.OwnerID == c.OwnerID && existing.Slug == c.Slug {
+			if existing.Authorship != c.Authorship {
+				return Concept{}, false, ErrConflict
+			}
 			c.ID = id
 			c.CreatedAt = existing.CreatedAt
 			m.concepts[id] = cloneConcept(c)
@@ -142,13 +147,22 @@ func (m *memoryStore) ListConcepts(_ context.Context, ownerID string, filter Lis
 	return out, nil
 }
 
-func (m *memoryStore) UpdateConcept(_ context.Context, c Concept) (Concept, error) {
+func (m *memoryStore) UpdateConcept(_ context.Context, c Concept, readAt time.Time) (Concept, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	existing, ok := m.concepts[c.ID]
 	if !ok || existing.OwnerID != c.OwnerID {
 		return Concept{}, ErrNotFound
+	}
+	if !existing.UpdatedAt.Equal(readAt) {
+		return Concept{}, ErrConflict
+	}
+	for id, e := range m.edges {
+		if c.Authorship != AuthorshipVerified && e.Authorship == AuthorshipVerified && (e.FromConceptID == c.ID || e.ToConceptID == c.ID) {
+			e.Authorship = c.Authorship
+			m.edges[id] = e
+		}
 	}
 	m.concepts[c.ID] = cloneConcept(c)
 	return cloneConcept(c), nil
@@ -342,6 +356,7 @@ func (m *memoryStore) VerifySources(_ context.Context, ownerID string, sourceURL
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.verified = append(m.verified, slices.Concat(sourceURLs, factIDs))
 	if !m.verifyEnabled {
 		return len(sourceURLs), len(factIDs), nil
 	}
@@ -370,6 +385,10 @@ func (m *memoryStore) VerifySources(_ context.Context, ownerID string, sourceURL
 		}
 	}
 	return uCount, fCount, nil
+}
+
+func (m *memoryStore) Sketches(_ context.Context, _ []string) (map[string]copies.Sketch, error) {
+	return m.sketches, nil
 }
 
 func cloneConcept(c Concept) Concept {
@@ -420,14 +439,14 @@ func TestConceptAuthorshipRules(t *testing.T) {
 		t.Fatalf("unexpected updated note: %+v", updatedNote)
 	}
 
-	// 2. Verified concepts with zero sources/facts are rejected.
+	// 2. Agent-verified concepts with zero sources/facts are rejected.
 	_, err = svc.CreateConcept(ctx, "owner-1", ConceptInput{
-		Title:      "Ungrounded Verified Claim",
+		Title:      "Ungrounded Agent Claim",
 		Kind:       KindConcept,
-		Authorship: AuthorshipVerified,
+		Authorship: AuthorshipAgentVerified,
 	})
 	if !errors.Is(err, ErrUngrounded) {
-		t.Fatalf("expected ErrUngrounded for sourceless verified concept, got %v", err)
+		t.Fatalf("expected ErrUngrounded for sourceless agent concept, got %v", err)
 	}
 
 	// 3. Agent-verified concept whose URL fails PageVerifier is rejected.
@@ -646,6 +665,7 @@ func TestCrystallizeTurn(t *testing.T) {
 		Model:        "qwen3:32b",
 		SourceURLs:   []string{"https://neuro.example/1", "https://neuro.example/2"},
 		HasConflicts: true,
+		Verified:     true,
 		Tags:         []string{"neuroscience", "sleep"},
 	}
 	store.turns["th-1:turn-ungrounded"] = TurnRecord{
@@ -665,6 +685,8 @@ func TestCrystallizeTurn(t *testing.T) {
 		DriverName: "Server Default",
 		Model:      "qwen3:32b",
 		SourceURLs: []string{"https://neuro.example/1"},
+		Verified:   true,
+		ByServer:   true,
 	}
 
 	svc := NewService(store)

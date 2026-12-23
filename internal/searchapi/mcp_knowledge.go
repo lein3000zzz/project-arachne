@@ -26,7 +26,7 @@ type knowledgeConceptsInput struct {
 	ConceptID        string   `json:"concept_id,omitempty" jsonschema:"concept UUID (required for get, update, delete)"`
 	TopicID          string   `json:"topic_id,omitempty" jsonschema:"optional topic UUID filter for list or scope for bootstrap"`
 	Kind             string   `json:"kind,omitempty" jsonschema:"concept kind: concept, mechanism, question, thesis, or user_note"`
-	Authorship       string   `json:"authorship,omitempty" jsonschema:"authorship: verified, agent_verified, or user_note"`
+	Authorship       string   `json:"authorship,omitempty" jsonschema:"list: filter by verified, agent_verified, or user_note; create: agent_verified (default) or user_note, as only the server assigns verified"`
 	Status           string   `json:"status,omitempty" jsonschema:"epistemic status: consensus, contested, thin, open, or personal"`
 	Query            string   `json:"query,omitempty" jsonschema:"text filter for action=list"`
 	Limit            int      `json:"limit,omitempty" jsonschema:"max concepts to return for action=list (1-500)"`
@@ -36,10 +36,10 @@ type knowledgeConceptsInput struct {
 	BodyMarkdown     *string  `json:"body_markdown,omitempty" jsonschema:"markdown body or personal note content for create or update"`
 	OpenQuestions    []string `json:"open_questions,omitempty" jsonschema:"open questions attached to the concept"`
 	Tags             []string `json:"tags,omitempty" jsonschema:"tags attached to the concept"`
-	SourceURLs       []string `json:"source_urls,omitempty" jsonschema:"grounding source URLs (required for verified concepts unless fact_ids are given)"`
+	SourceURLs       []string `json:"source_urls,omitempty" jsonschema:"grounding source URLs, already indexed in one of your topics (required unless fact_ids are given, or for user_note and question)"`
 	FactIDs          []string `json:"fact_ids,omitempty" jsonschema:"grounding fact IDs from the fact ledger"`
 	TopicIDs         []string `json:"topic_ids,omitempty" jsonschema:"topic/theme UUIDs this concept belongs to"`
-	IndependentTexts *int     `json:"independent_texts,omitempty" jsonschema:"count of independent supporting texts"`
+	IndependentTexts *int     `json:"independent_texts,omitempty" jsonschema:"ignored: the server counts independent supporting texts itself"`
 	Contested        *bool    `json:"contested,omitempty" jsonschema:"whether active contradictions exist on this concept"`
 	DriverName       string   `json:"driver_name,omitempty" jsonschema:"optional agent driver name stamped on create"`
 	Model            string   `json:"model,omitempty" jsonschema:"optional model identifier stamped on create"`
@@ -100,7 +100,7 @@ func (t *mcpTools) knowledgeConcepts(ctx context.Context, user auth.User, _ *mcp
 			Slug:          strings.TrimSpace(in.Slug),
 			Title:         title,
 			Kind:          strings.TrimSpace(in.Kind),
-			Authorship:    sanitizeExternalConceptAuthorship(in.Kind, in.Authorship),
+			Authorship:    strings.TrimSpace(in.Authorship),
 			OpenQuestions: in.OpenQuestions,
 			Tags:          in.Tags,
 			SourceURLs:    in.SourceURLs,
@@ -118,9 +118,6 @@ func (t *mcpTools) knowledgeConcepts(ctx context.Context, user auth.User, _ *mcp
 		if status := strings.TrimSpace(in.Status); status != "" {
 			ci.EpistemicStatus = status
 		}
-		if in.IndependentTexts != nil {
-			ci.IndependentTexts = *in.IndependentTexts
-		}
 		if in.Contested != nil {
 			ci.Contested = *in.Contested
 		}
@@ -128,7 +125,7 @@ func (t *mcpTools) knowledgeConcepts(ctx context.Context, user auth.User, _ *mcp
 		runCtx, cancel := context.WithTimeout(ctx, t.knowledge.reqTimeout())
 		defer cancel()
 
-		created, err := t.knowledge.service.CreateConcept(runCtx, user.ID, ci)
+		created, err := t.knowledge.service.CreateConcept(runCtx, user.ID, knowledge.SanitizeConceptInput(ci))
 		if err != nil {
 			return "", t.knowledgeFailed(err)
 		}
@@ -140,11 +137,11 @@ func (t *mcpTools) knowledgeConcepts(ctx context.Context, user auth.User, _ *mcp
 			return "", errors.New("concept_id is required for action update")
 		}
 		upd := knowledge.ConceptUpdate{
-			Title:            in.Title,
-			Summary:          in.Summary,
-			BodyMarkdown:     in.BodyMarkdown,
-			IndependentTexts: in.IndependentTexts,
-			Contested:        in.Contested,
+			Title:        in.Title,
+			Summary:      in.Summary,
+			BodyMarkdown: in.BodyMarkdown,
+			Contested:    in.Contested,
+			ByAgent:      true,
 		}
 		if k := strings.TrimSpace(in.Kind); k != "" {
 			upd.Kind = &k
@@ -234,7 +231,7 @@ type knowledgeGraphInput struct {
 	ToConceptID   string  `json:"to_concept_id,omitempty" jsonschema:"target concept UUID (required for path and link)"`
 	Relation      string  `json:"relation,omitempty" jsonschema:"typed relation for action=link: part_of, causes, enables, contrasts_with, refutes, depends_on, evolves_from, answers, or relates_to"`
 	Rationale     string  `json:"rationale,omitempty" jsonschema:"optional rationale for action=link"`
-	Authorship    string  `json:"authorship,omitempty" jsonschema:"optional authorship for action=link: verified, agent_verified, or user_note"`
+	Authorship    string  `json:"authorship,omitempty" jsonschema:"optional authorship for action=link: user_note (default), or agent_verified when both concepts are grounded"`
 	Confidence    float32 `json:"confidence,omitempty" jsonschema:"optional confidence in (0, 1] for action=link"`
 	EdgeID        string  `json:"edge_id,omitempty" jsonschema:"edge UUID to remove (required for action=unlink)"`
 }
@@ -304,14 +301,14 @@ func (t *mcpTools) knowledgeGraph(ctx context.Context, user auth.User, _ *mcp.Ca
 		runCtx, cancel := context.WithTimeout(ctx, t.knowledge.reqTimeout())
 		defer cancel()
 
-		edge, err := t.knowledge.service.CreateEdge(runCtx, user.ID, knowledge.EdgeInput{
+		edge, err := t.knowledge.service.CreateEdge(runCtx, user.ID, knowledge.SanitizeEdgeInput(knowledge.EdgeInput{
 			FromConceptID: fromID,
 			ToConceptID:   toID,
 			Relation:      rel,
 			Rationale:     strings.TrimSpace(in.Rationale),
 			Authorship:    strings.TrimSpace(in.Authorship),
 			Confidence:    in.Confidence,
-		})
+		}))
 		if err != nil {
 			return "", t.knowledgeFailed(err)
 		}

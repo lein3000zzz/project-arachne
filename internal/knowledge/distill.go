@@ -3,6 +3,7 @@ package knowledge
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -31,6 +32,12 @@ var genericSubjectKeys = map[string]struct{}{
 
 // BootstrapFromFacts deterministically compiles active facts and contradiction
 // links into verified Concepts and typed knowledge edges without LLM calls.
+// With a topicID only concepts resting on that topic's facts are written, but
+// from the facts of every topic: one topic's share of a concept would drop the
+// sources, and the contradictions, it owes to the others.
+//
+// Claims the owner's agents submitted are clustered apart, into agent_verified
+// concepts: the gate checks their quotes, not what an agent says they are about.
 func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID string) (BootstrapResult, error) {
 	ownerID = strings.TrimSpace(ownerID)
 	topicID = strings.TrimSpace(topicID)
@@ -51,9 +58,20 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		return result, nil
 	}
 
+	inScope := make(map[string]struct{}, len(records))
+	for _, rec := range records {
+		inScope[rec.ID] = struct{}{}
+	}
+	if topicID != "" {
+		if records, _, err = s.facts.ListActiveFacts(ctx, ownerID, ""); err != nil {
+			return BootstrapResult{}, err
+		}
+	}
+
 	type keptFact struct {
 		rec        FactRecord
 		subjectKey string
+		bucket     string
 		topicIDs   map[string]struct{}
 		topicNames map[string]struct{}
 		sameIDs    map[string]struct{}
@@ -83,6 +101,7 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 			kf = &keptFact{
 				rec:        rec,
 				subjectKey: key,
+				bucket:     fmt.Sprintf("%s|%v", key, rec.Submitted),
 				topicIDs:   make(map[string]struct{}),
 				topicNames: make(map[string]struct{}),
 				sameIDs:    make(map[string]struct{}),
@@ -112,7 +131,8 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 
 	// Count only facts that were never assigned to any valid cluster.
 	for id := range skippedIDs {
-		if _, kept := keptByID[id]; !kept {
+		_, kept := keptByID[id]
+		if _, scoped := inScope[id]; scoped && !kept {
 			result.SkippedFacts++
 		}
 	}
@@ -130,6 +150,8 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 
 	type subjectCluster struct {
 		key        string
+		submitted  bool
+		scoped     bool
 		rawAbouts  map[string]int
 		factsByID  map[string]FactRecord
 		topicIDs   map[string]struct{}
@@ -140,9 +162,10 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		centroid   []float64
 	}
 
-	newCluster := func(key string) *subjectCluster {
+	newCluster := func(key string, submitted bool) *subjectCluster {
 		return &subjectCluster{
 			key:        key,
+			submitted:  submitted,
 			rawAbouts:  make(map[string]int),
 			factsByID:  make(map[string]FactRecord),
 			topicIDs:   make(map[string]struct{}),
@@ -156,6 +179,9 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 			return
 		}
 		cl.factsByID[kf.rec.ID] = kf.rec
+		if _, scoped := inScope[kf.rec.ID]; scoped {
+			cl.scoped = true
+		}
 		if about := strings.TrimSpace(kf.rec.About); about != "" {
 			cl.rawAbouts[about]++
 		}
@@ -194,10 +220,10 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 	bucketsByKey := make(map[string]*subjectCluster)
 	for _, id := range allFactIDs {
 		kf := keptByID[id]
-		cl := bucketsByKey[kf.subjectKey]
+		cl := bucketsByKey[kf.bucket]
 		if cl == nil {
-			cl = newCluster(kf.subjectKey)
-			bucketsByKey[kf.subjectKey] = cl
+			cl = newCluster(kf.subjectKey, kf.rec.Submitted)
+			bucketsByKey[kf.bucket] = cl
 		}
 		addFactToCluster(cl, kf)
 	}
@@ -215,10 +241,10 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 	sameBucketUF := newDistillUF(len(bucketKeys))
 	for _, id := range allFactIDs {
 		kf := keptByID[id]
-		ia := keyToIdx[kf.subjectKey]
+		ia := keyToIdx[kf.bucket]
 		for _, peerID := range kf.rec.SameFactIDs {
-			if peer, ok := keptByID[peerID]; ok {
-				ib := keyToIdx[peer.subjectKey]
+			if peer, ok := keptByID[peerID]; ok && peer.rec.Submitted == kf.rec.Submitted {
+				ib := keyToIdx[peer.bucket]
 				if ia != ib {
 					sameBucketUF.union(ia, ib)
 				}
@@ -257,7 +283,7 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		)
 		if len(b.centroid) > 0 {
 			for _, cl := range finalClusters {
-				if len(cl.centroid) != len(b.centroid) {
+				if cl.submitted != b.submitted || len(cl.centroid) != len(b.centroid) {
 					continue
 				}
 				if len(cl.factsByID)+len(b.factsByID) > maxClusterFacts {
@@ -280,10 +306,6 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		}
 	}
 
-	slices.SortFunc(finalClusters, func(a, b *subjectCluster) int {
-		return cmp.Compare(a.key, b.key)
-	})
-
 	contradictions, err := s.facts.ListContradictions(ctx, allFactIDs)
 	if err != nil {
 		return BootstrapResult{}, err
@@ -297,10 +319,40 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		}
 	}
 
+	// Outside the topic only concepts it contradicts matter, as ends of an edge.
+	opposesScope := func(cl *subjectCluster) bool {
+		return slices.ContainsFunc(contradictions, func(c FactContradiction) bool {
+			_, holdsA := cl.factsByID[c.FactA]
+			_, holdsB := cl.factsByID[c.FactB]
+			_, scopedA := inScope[c.FactA]
+			_, scopedB := inScope[c.FactB]
+			return holdsA && scopedB || holdsB && scopedA
+		})
+	}
+	finalClusters = slices.DeleteFunc(finalClusters, func(cl *subjectCluster) bool { return !cl.scoped && !opposesScope(cl) })
+	// Drawn facts first, so that a submitted claim never takes their slug.
+	slices.SortFunc(finalClusters, func(a, b *subjectCluster) int {
+		return cmp.Or(cmp.Compare(boolRank(!a.submitted), boolRank(!b.submitted)), cmp.Compare(a.key, b.key))
+	})
+
 	now := s.now()
 	factToConcept := make(map[string]string, len(allFactIDs))
 	conceptCentroid := make(map[string][]float64, len(finalClusters))
+	conceptURLs := make(map[string][]string, len(finalClusters))
+	verified := make(map[string]bool, len(finalClusters))
 	compiled := make([]Concept, 0, len(finalClusters))
+
+	standFor := func(c Concept, cl *subjectCluster) {
+		if cl.scoped {
+			compiled = append(compiled, c)
+		}
+		verified[c.ID] = c.Authorship == AuthorshipVerified
+		conceptCentroid[c.ID] = cl.centroid
+		conceptURLs[c.ID] = mapKeysSorted(cl.sourceURLs)
+		for fid := range cl.factsByID {
+			factToConcept[fid] = c.ID
+		}
+	}
 
 	for _, cl := range finalClusters {
 		title := chooseClusterTitle(cl.rawAbouts, cl.key)
@@ -329,48 +381,39 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 			}
 		}
 
-		// Preserve personal user notes and agent-verified concepts on re-bootstrap,
-		// and retain cross-topic memberships when bootstrapping a single topic.
-		preservedAgent := false
-		if existing, err := s.store.GetConceptBySlug(ctx, ownerID, slug); err == nil {
-			switch existing.Authorship {
-			case AuthorshipAgentVerified:
-				compiled = append(compiled, existing)
-				conceptCentroid[existing.ID] = cl.centroid
-				for _, fid := range factIDs {
-					factToConcept[fid] = existing.ID
-				}
-				preservedAgent = true
-			case AuthorshipUserNote:
-				slug = slug + "-concept"
-				if existing2, err2 := s.store.GetConceptBySlug(ctx, ownerID, slug); err2 == nil {
-					if existing2.Authorship == AuthorshipAgentVerified {
-						compiled = append(compiled, existing2)
-						conceptCentroid[existing2.ID] = cl.centroid
-						for _, fid := range factIDs {
-							factToConcept[fid] = existing2.ID
-						}
-						preservedAgent = true
-					} else if topicID != "" {
-						for _, tid := range existing2.TopicIDs {
-							if tid != "" {
-								cl.topicIDs[tid] = struct{}{}
-							}
-						}
-					}
-				}
+		// Bootstrap rebuilds what it compiled itself, from facts of the same kind.
+		// An agent's concept resting on the same evidence stands for these facts
+		// as it is; anything else at the slug is stepped around.
+		slug, existing, err := s.slugFor(ctx, ownerID, slug, "-concept", func(c Concept) bool {
+			switch {
+			case c.Authorship == AuthorshipVerified:
+				return !cl.submitted && len(c.FactIDs) > 0
+			case c.Authorship == AuthorshipUserNote:
+				return false
+			case c.DriverName == compiledMark:
+				return cl.submitted
 			default:
-				if topicID != "" {
-					for _, tid := range existing.TopicIDs {
-						if tid != "" {
-							cl.topicIDs[tid] = struct{}{}
-						}
-					}
+				return slices.ContainsFunc(c.FactIDs, func(id string) bool { _, ok := cl.factsByID[id]; return ok }) ||
+					slices.ContainsFunc(c.SourceURLs, func(u string) bool { _, ok := cl.sourceURLs[u]; return ok })
+			}
+		})
+		if err != nil {
+			return BootstrapResult{}, err
+		}
+		agents := existing != nil && existing.Authorship == AuthorshipAgentVerified && existing.DriverName != compiledMark
+		if existing != nil && (agents || !cl.scoped) {
+			standFor(*existing, cl)
+			continue
+		}
+		if !cl.scoped {
+			continue
+		}
+		if existing != nil && topicID != "" {
+			for _, tid := range existing.TopicIDs {
+				if tid != "" {
+					cl.topicIDs[tid] = struct{}{}
 				}
 			}
-		}
-		if preservedAgent {
-			continue
 		}
 
 		sourceURLs := mapKeysSorted(cl.sourceURLs)
@@ -408,8 +451,20 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 			CreatedAt:        now,
 			UpdatedAt:        now,
 		}
+		if cl.submitted {
+			concept.Authorship = AuthorshipAgentVerified
+			concept.DriverName = compiledMark
+			concept.Model = ExternalAgentName(clusterFacts[0].Model)
+		}
+		if existing != nil {
+			keepAdded(&concept, *existing)
+		}
 
 		saved, created, err := s.store.UpsertConceptBySlug(ctx, concept)
+		if errors.Is(err, ErrConflict) {
+			// Edited this moment: theirs now, and the next run steps aside for it.
+			continue
+		}
 		if err != nil {
 			return BootstrapResult{}, err
 		}
@@ -419,11 +474,36 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 			result.UpdatedConcepts++
 		}
 
-		compiled = append(compiled, saved)
-		conceptCentroid[saved.ID] = cl.centroid
-		for _, fid := range factIDs {
-			factToConcept[fid] = saved.ID
+		standFor(saved, cl)
+	}
+
+	edges, err := s.store.ListEdges(ctx, ownerID)
+	if err != nil {
+		return BootstrapResult{}, err
+	}
+	taken := make(map[[3]string]bool)
+	for _, e := range edges {
+		if e.Authorship != AuthorshipVerified {
+			taken[[3]string{e.FromConceptID, e.ToConceptID, e.Relation}] = true
 		}
+	}
+	// link writes an edge, unless someone has drawn it in words of their own.
+	link := func(pair [2]string, relation, rationale string, confidence float32) error {
+		if taken[[3]string{pair[0], pair[1], relation}] {
+			return nil
+		}
+		authorship := AuthorshipAgentVerified
+		if verified[pair[0]] && verified[pair[1]] {
+			authorship = AuthorshipVerified
+		}
+		_, created, err := s.store.UpsertEdge(ctx, Edge{
+			OwnerID: ownerID, FromConceptID: pair[0], ToConceptID: pair[1], Relation: relation,
+			Rationale: rationale, Authorship: authorship, Confidence: confidence, CreatedAt: now,
+		})
+		if created {
+			result.CreatedEdges++
+		}
+		return err
 	}
 
 	// Build contradiction edges between distinct concepts.
@@ -440,21 +520,8 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 		}
 		contradictPairs[pair] = struct{}{}
 
-		_, created, err := s.store.UpsertEdge(ctx, Edge{
-			OwnerID:       ownerID,
-			FromConceptID: pair[0],
-			ToConceptID:   pair[1],
-			Relation:      RelRefutes,
-			Rationale:     "Underlying facts directly contradict each other across indexed sources.",
-			Authorship:    AuthorshipVerified,
-			Confidence:    0.85,
-			CreatedAt:     now,
-		})
-		if err != nil {
+		if err := link(pair, RelRefutes, "Underlying facts directly contradict each other across indexed sources.", 0.85); err != nil {
 			return BootstrapResult{}, err
-		}
-		if created {
-			result.CreatedEdges++
 		}
 	}
 
@@ -462,7 +529,7 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 	// preferring multi-page co-occurrence and higher embedding similarity over dense cliques.
 	urlToConcepts := make(map[string][]string)
 	for _, c := range compiled {
-		for _, u := range c.SourceURLs {
+		for _, u := range conceptURLs[c.ID] {
 			urlToConcepts[u] = append(urlToConcepts[u], c.ID)
 		}
 	}
@@ -524,29 +591,47 @@ func (s *Service) BootstrapFromFacts(ctx context.Context, ownerID, topicID strin
 
 		conf := float32(0.55 + 0.1*float64(min(len(cand.urls)-1, 3)))
 		rationale := fmt.Sprintf("Co-supported by %d shared indexed source(s), including %s.", len(cand.urls), cand.urls[0])
-		_, created, err := s.store.UpsertEdge(ctx, Edge{
-			OwnerID:       ownerID,
-			FromConceptID: cand.pair[0],
-			ToConceptID:   cand.pair[1],
-			Relation:      RelRelatesTo,
-			Rationale:     rationale,
-			Authorship:    AuthorshipVerified,
-			Confidence:    conf,
-			CreatedAt:     now,
-		})
-		if err != nil {
+		if err := link(cand.pair, RelRelatesTo, rationale, conf); err != nil {
 			return BootstrapResult{}, err
-		}
-		if created {
-			result.CreatedEdges++
 		}
 	}
 
 	return result, nil
 }
 
+// keepAdded carries over what a user may add to a concept without making it
+// theirs: tags, and questions other than the generated ones.
+func keepAdded(rebuilt *Concept, existing Concept) {
+	rebuilt.Tags = normalizeTags(append(slices.Clone(rebuilt.Tags), existing.Tags...))
+	generated := autoOpenQuestions(existing.Title, true, 1)
+	rebuilt.OpenQuestions = normalizeStrings(append(slices.Clone(rebuilt.OpenQuestions), without(existing.OpenQuestions, generated)...))
+}
+
+// slugFor finds the slug to write to, suffixing base until it is free or holds
+// a concept that is ours to replace, and that concept if any.
+func (s *Service) slugFor(ctx context.Context, ownerID, base, suffix string, ours func(Concept) bool) (string, *Concept, error) {
+	slug := base
+	for n := 1; ; n++ {
+		existing, err := s.store.GetConceptBySlug(ctx, ownerID, slug)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return slug, nil, nil
+		case err != nil:
+			return "", nil, err
+		case ours(existing):
+			return slug, &existing, nil
+		}
+
+		slug = base + suffix
+		if n > 1 {
+			slug = fmt.Sprintf("%s-%d", slug, n)
+		}
+	}
+}
+
 // CrystallizeTurn promotes a verified research thread turn into a durable
-// Knowledge Concept linked to the turn's sources and topic.
+// Knowledge Concept linked to the turn's sources and topic. Only turns the
+// server's own model wrote become verified; the rest are agent_verified.
 func (s *Service) CrystallizeTurn(ctx context.Context, ownerID, threadID, turnID string) (Concept, error) {
 	ownerID = strings.TrimSpace(ownerID)
 	threadID = strings.TrimSpace(threadID)
@@ -569,8 +654,13 @@ func (s *Service) CrystallizeTurn(ctx context.Context, ownerID, threadID, turnID
 	}
 
 	sourceURLs := normalizeStrings(turn.SourceURLs)
-	if len(sourceURLs) == 0 {
+	switch {
+	case len(sourceURLs) == 0:
 		return Concept{}, ErrUngrounded
+	case turn.Weak || turn.Abstained:
+		return Concept{}, fmt.Errorf("%w: the turn's sources did not clearly answer its question", ErrUngrounded)
+	case !turn.Verified:
+		return Concept{}, fmt.Errorf("%w: none of the turn's claims were verified", ErrUngrounded)
 	}
 
 	title := cleanTurnTitle(turn.Question, turn.ThreadTitle)
@@ -578,12 +668,10 @@ func (s *Service) CrystallizeTurn(ctx context.Context, ownerID, threadID, turnID
 	if slug == "" {
 		slug = "turn-" + Slugify(turn.ID)
 	}
-
-	if existing, err := s.store.GetConceptBySlug(ctx, ownerID, slug); err == nil && existing.Authorship == AuthorshipUserNote {
-		slug = slug + "-verified"
+	independentTexts, err := s.independentTexts(ctx, sourceURLs)
+	if err != nil {
+		return Concept{}, err
 	}
-
-	independentTexts := len(sourceURLs)
 	status := deriveEpistemicStatus(KindConcept, turn.HasConflicts, independentTexts)
 	openQuestions := autoOpenQuestions(title, turn.HasConflicts, independentTexts)
 
@@ -592,10 +680,18 @@ func (s *Service) CrystallizeTurn(ctx context.Context, ownerID, threadID, turnID
 		topicIDs = []string{tid}
 	}
 
-	driverName := strings.TrimSpace(turn.DriverName)
-	authorship := AuthorshipVerified
-	if isExternalDriver(driverName) {
-		authorship = AuthorshipAgentVerified
+	driverName, authorship := strings.TrimSpace(turn.DriverName), AuthorshipVerified
+	if !turn.ByServer {
+		driverName, authorship = ExternalAgentName(driverName), AuthorshipAgentVerified
+	}
+
+	// The same question crystallized before may be brought up to date; what facts
+	// were compiled into, or someone wrote or edited, is not this turn's to replace.
+	slug, existing, err := s.slugFor(ctx, ownerID, slug, "-verified", func(c Concept) bool {
+		return c.Authorship == authorship && c.Title == title && len(c.FactIDs) == 0 && c.Summary == summarizeText(c.BodyMarkdown, 300)
+	})
+	if err != nil {
+		return Concept{}, err
 	}
 
 	now := s.now()
@@ -619,6 +715,9 @@ func (s *Service) CrystallizeTurn(ctx context.Context, ownerID, threadID, turnID
 		Model:            strings.TrimSpace(turn.Model),
 		CreatedAt:        now,
 		UpdatedAt:        now,
+	}
+	if existing != nil {
+		keepAdded(&concept, *existing)
 	}
 
 	saved, _, err := s.store.UpsertConceptBySlug(ctx, concept)
@@ -738,11 +837,6 @@ func chooseClusterTitle(rawAbouts map[string]int, fallbackKey string) string {
 		return titleCase(chosen)
 	}
 	return chosen
-}
-
-func isExternalDriver(driverName string) bool {
-	d := strings.TrimSpace(driverName)
-	return d != "" && !strings.EqualFold(d, "Server Default") && !strings.EqualFold(d, "server_default")
 }
 
 // corroboratedIndependentTexts returns the largest number of sketch/quote-independent

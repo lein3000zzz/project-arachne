@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
+	"web-crawler/internal/cite"
 	"web-crawler/internal/copies"
 
 	"github.com/google/uuid"
@@ -25,7 +28,31 @@ var (
 	_ FactSource     = (*PostgresStore)(nil)
 	_ TurnSource     = (*PostgresStore)(nil)
 	_ PageVerifier   = (*PostgresStore)(nil)
+	_ SketchSource   = (*PostgresStore)(nil)
 )
+
+// Claims from before submitters were recorded show by their model, which never
+// digested their page.
+const submittedFact = `(f.submitted_by IS NOT NULL
+	OR NOT EXISTS (SELECT 1 FROM fact_chunks c WHERE c.url = f.url AND c.model = f.model))`
+
+// The fetched pages of $2's labs. A topic_pages row alone is no page: tagging
+// takes any URL, whether or not the index has ever seen it.
+const ownerPagesCTE = `
+	owner_urls AS (
+		SELECT p.url
+		FROM labs l
+		JOIN sources s ON s.lab_id = l.id
+		JOIN source_pages sp ON sp.source_id = s.id
+		JOIN pages p ON p.id = sp.page_id
+		WHERE l.owner_id = $2::uuid AND p.status BETWEEN 200 AND 299
+		UNION
+		SELECT p.url
+		FROM labs l
+		JOIN topic_pages tp ON tp.lab_id = l.id
+		JOIN pages p ON p.url = tp.page_url
+		WHERE l.owner_id = $2::uuid AND p.status BETWEEN 200 AND 299
+	)`
 
 type PostgresStore struct {
 	pool *pgxpool.Pool
@@ -210,14 +237,14 @@ func (s *PostgresStore) UpsertConceptBySlug(ctx context.Context, c Concept) (Con
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var existingID string
+	var existingID, authorship string
 	err = tx.QueryRow(ctx, `
-		SELECT id::text
+		SELECT id::text, authorship
 		FROM knowledge_concepts
 		WHERE owner_id = $1::uuid AND slug = $2
 		FOR UPDATE`,
 		c.OwnerID, c.Slug,
-	).Scan(&existingID)
+	).Scan(&existingID, &authorship)
 
 	created := false
 	switch {
@@ -263,6 +290,8 @@ func (s *PostgresStore) UpsertConceptBySlug(ctx context.Context, c Concept) (Con
 			return Concept{}, false, fmt.Errorf("%w: invalid owner_id", ErrInvalid)
 		}
 		return Concept{}, false, err
+	case authorship != c.Authorship:
+		return Concept{}, false, ErrConflict
 	default:
 		c.ID = existingID
 		_, err = tx.Exec(ctx, `
@@ -424,7 +453,7 @@ func (s *PostgresStore) ListConcepts(ctx context.Context, ownerID string, filter
 	return out, rows.Err()
 }
 
-func (s *PostgresStore) UpdateConcept(ctx context.Context, c Concept) (Concept, error) {
+func (s *PostgresStore) UpdateConcept(ctx context.Context, c Concept, readAt time.Time) (Concept, error) {
 	openQJSON, err := marshalStringSlice(c.OpenQuestions)
 	if err != nil {
 		return Concept{}, err
@@ -450,8 +479,9 @@ func (s *PostgresStore) UpdateConcept(ctx context.Context, c Concept) (Concept, 
 		    fact_ids = $12::uuid[],
 		    independent_texts = $13,
 		    contested = $14,
-		    updated_at = $15
-		WHERE id = $1::uuid AND owner_id = $2::uuid`,
+		    updated_at = $15,
+		    driver_name = $17
+		WHERE id = $1::uuid AND owner_id = $2::uuid AND updated_at = $16`,
 		c.ID,
 		c.OwnerID,
 		c.Title,
@@ -467,6 +497,8 @@ func (s *PostgresStore) UpdateConcept(ctx context.Context, c Concept) (Concept, 
 		c.IndependentTexts,
 		c.Contested,
 		c.UpdatedAt,
+		readAt,
+		c.DriverName,
 	)
 	if isInvalidUUID(err) {
 		return Concept{}, ErrNotFound
@@ -475,7 +507,21 @@ func (s *PostgresStore) UpdateConcept(ctx context.Context, c Concept) (Concept, 
 		return Concept{}, err
 	}
 	if tag.RowsAffected() == 0 {
-		return Concept{}, ErrNotFound
+		if _, err := getConceptTx(ctx, tx, c.OwnerID, c.ID); errors.Is(err, pgx.ErrNoRows) {
+			return Concept{}, ErrNotFound
+		}
+		return Concept{}, ErrConflict
+	}
+
+	if c.Authorship != AuthorshipVerified {
+		if _, err := tx.Exec(ctx, `
+			UPDATE knowledge_edges
+			SET authorship = $3
+			WHERE owner_id = $2::uuid AND authorship = 'verified'
+			  AND (from_concept_id = $1::uuid OR to_concept_id = $1::uuid)`,
+			c.ID, c.OwnerID, c.Authorship); err != nil {
+			return Concept{}, err
+		}
 	}
 
 	if err := syncConceptTopics(ctx, tx, c.ID, c.OwnerID, c.TopicIDs); err != nil {
@@ -915,9 +961,10 @@ func (s *PostgresStore) ListActiveFacts(ctx context.Context, ownerID, topicID st
 			             AND fl.relation = 'same'
 			             AND f2.stale_at IS NULL
 			       ), '{}'),
-			       f.created_at
+			       `+submittedFact+`, f.created_at
 			FROM lab_urls lu
 			JOIN facts f ON f.url = lu.url AND f.stale_at IS NULL
+			  AND (f.submitted_by IS NULL OR f.submitted_by = $1::uuid)
 			LEFT JOIN pages p ON p.url = f.url
 			LEFT JOIN page_reviews r ON r.url = f.url
 			ORDER BY lu.lab_id, f.url, f.ordinal, f.id`,
@@ -949,9 +996,10 @@ func (s *PostgresStore) ListActiveFacts(ctx context.Context, ownerID, topicID st
 			             AND fl.relation = 'same'
 			             AND f2.stale_at IS NULL
 			       ), '{}'),
-			       f.created_at
+			       `+submittedFact+`, f.created_at
 			FROM lab_urls lu
 			JOIN facts f ON f.url = lu.url AND f.stale_at IS NULL
+			  AND (f.submitted_by IS NULL OR f.submitted_by = $1::uuid)
 			LEFT JOIN pages p ON p.url = f.url
 			LEFT JOIN page_reviews r ON r.url = f.url
 			ORDER BY lu.lab_id, f.url, f.ordinal, f.id`,
@@ -971,7 +1019,7 @@ func (s *PostgresStore) ListActiveFacts(ctx context.Context, ownerID, topicID st
 		if err := rows.Scan(
 			&r.ID, &r.TopicID, &r.TopicName, &r.URL, &r.PageTitle,
 			&r.Claim, &r.About, &r.Quote, &r.Model, &r.Embedding, &sketchRaw,
-			&r.SameFactIDs, &r.CreatedAt,
+			&r.SameFactIDs, &r.Submitted, &r.CreatedAt,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -1016,6 +1064,10 @@ func (s *PostgresStore) GetTurn(ctx context.Context, ownerID, threadID, turnID s
 		rawTopicID    *string
 		sourcesRaw    []byte
 		conflictsRaw  []byte
+		verifyRaw     []byte
+		hopsRaw       []byte
+		stampRaw      []byte
+		ownModel      bool
 		suggestedTags []string
 		includeTags   []string
 	)
@@ -1032,6 +1084,12 @@ func (s *PostgresStore) GetTurn(ctx context.Context, ownerID, threadID, turnID s
 			rt.model,
 			rt.sources_json,
 			rt.conflicts_json,
+			rt.weak,
+			rt.abstained,
+			rt.verification_json,
+			rt.hops_json,
+			rt.epistemic_stamp,
+			EXISTS (SELECT 1 FROM user_endpoints ue WHERE ue.user_id = th.owner_id AND ue.model = rt.model),
 			coalesce(rt.suggested_tags, '{}'),
 			coalesce(th.include_tags, '{}'),
 			rt.created_at
@@ -1052,6 +1110,12 @@ func (s *PostgresStore) GetTurn(ctx context.Context, ownerID, threadID, turnID s
 		&rec.Model,
 		&sourcesRaw,
 		&conflictsRaw,
+		&rec.Weak,
+		&rec.Abstained,
+		&verifyRaw,
+		&hopsRaw,
+		&stampRaw,
+		&ownModel,
 		&suggestedTags,
 		&includeTags,
 		&rec.CreatedAt,
@@ -1068,13 +1132,19 @@ func (s *PostgresStore) GetTurn(ctx context.Context, ownerID, threadID, turnID s
 	}
 
 	var sources []struct {
+		N   int    `json:"n"`
 		URL string `json:"url"`
 	}
 	if len(sourcesRaw) > 0 {
 		_ = json.Unmarshal(sourcesRaw, &sources)
 	}
-	for _, src := range sources {
-		if u := strings.TrimSpace(src.URL); u != "" {
+	// A turn keeps every source it read; the answer rests on those it cites.
+	cited := cite.In(rec.AnswerText)
+	for i, src := range sources {
+		if src.N <= 0 {
+			src.N = i + 1
+		}
+		if u := strings.TrimSpace(src.URL); u != "" && slices.Contains(cited, src.N) {
 			rec.SourceURLs = append(rec.SourceURLs, u)
 		}
 	}
@@ -1086,8 +1156,50 @@ func (s *PostgresStore) GetTurn(ctx context.Context, ownerID, threadID, turnID s
 	}
 	rec.HasConflicts = len(conflicts) > 0
 
+	rec.Verified, rec.ByServer = turnTrust(verifyRaw, hopsRaw, stampRaw)
+	// Requests to a model of the user's own are stamped as the server's default.
+	rec.ByServer = rec.ByServer && !ownModel
 	rec.Tags = normalizeTags(append(suggestedTags, includeTags...))
 	return rec, nil
+}
+
+// turnTrust reads from a stored turn whether anything in it was verified and
+// whether the server's own model wrote it. The driver's name says neither: a
+// write-back, or a user's own driver, may be called anything.
+func turnTrust(verifyRaw, hopsRaw, stampRaw []byte) (verified, byServer bool) {
+	var stamp struct {
+		DriverID     string  `json:"driver_id"`
+		CitedSources int     `json:"cited_sources"`
+		GroundedRate float64 `json:"grounded_rate"`
+	}
+	_ = json.Unmarshal(stampRaw, &stamp)
+
+	var check struct {
+		Claims []struct {
+			Verdict string `json:"verdict"`
+		} `json:"claims"`
+		// Only the harness gate leaves its stamp here.
+		WriteBack json.RawMessage `json:"epistemic_stamp"`
+	}
+	_ = json.Unmarshal(verifyRaw, &check)
+
+	if check.WriteBack != nil {
+		return stamp.CitedSources > 0 && stamp.GroundedRate >= 1, false
+	}
+
+	for _, c := range check.Claims {
+		verified = verified || c.Verdict == "supported"
+	}
+
+	var hops []struct {
+		Supported int `json:"supported_count"`
+	}
+	_ = json.Unmarshal(hopsRaw, &hops)
+	for _, h := range hops {
+		verified = verified || h.Supported > 0
+	}
+
+	return verified, stamp.DriverID == serverDriverID
 }
 
 func (s *PostgresStore) VerifySources(ctx context.Context, ownerID string, sourceURLs, factIDs []string) (int, int, error) {
@@ -1096,19 +1208,7 @@ func (s *PostgresStore) VerifySources(ctx context.Context, ownerID string, sourc
 	urls := normalizeStrings(sourceURLs)
 	if len(urls) > 0 {
 		err := s.pool.QueryRow(ctx, `
-			WITH owner_urls AS (
-				SELECT DISTINCT p.url
-				FROM labs l
-				JOIN sources s ON s.lab_id = l.id
-				JOIN source_pages sp ON sp.source_id = s.id
-				JOIN pages p ON p.id = sp.page_id
-				WHERE l.owner_id = $2::uuid AND p.status BETWEEN 200 AND 299
-				UNION
-				SELECT DISTINCT tp.page_url AS url
-				FROM labs l
-				JOIN topic_pages tp ON tp.lab_id = l.id
-				WHERE l.owner_id = $2::uuid
-			)
+			WITH `+ownerPagesCTE+`
 			SELECT count(DISTINCT u)::int
 			FROM unnest($1::text[]) AS u
 			WHERE u IN (SELECT url FROM owner_urls)`,
@@ -1125,19 +1225,7 @@ func (s *PostgresStore) VerifySources(ctx context.Context, ownerID string, sourc
 	ids := validUUIDStrings(factIDs)
 	if len(ids) > 0 {
 		err := s.pool.QueryRow(ctx, `
-			WITH owner_urls AS (
-				SELECT DISTINCT p.url
-				FROM labs l
-				JOIN sources s ON s.lab_id = l.id
-				JOIN source_pages sp ON sp.source_id = s.id
-				JOIN pages p ON p.id = sp.page_id
-				WHERE l.owner_id = $2::uuid AND p.status BETWEEN 200 AND 299
-				UNION
-				SELECT DISTINCT tp.page_url AS url
-				FROM labs l
-				JOIN topic_pages tp ON tp.lab_id = l.id
-				WHERE l.owner_id = $2::uuid
-			)
+			WITH `+ownerPagesCTE+`
 			SELECT count(DISTINCT f.id)::int
 			FROM facts f
 			WHERE f.stale_at IS NULL
@@ -1154,6 +1242,31 @@ func (s *PostgresStore) VerifySources(ctx context.Context, ownerID string, sourc
 	}
 
 	return validURLs, validFacts, nil
+}
+
+func (s *PostgresStore) Sketches(ctx context.Context, urls []string) (map[string]copies.Sketch, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT url, sketch FROM page_reviews
+		WHERE url = ANY($1) AND length(sketch) > 0`, urls)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]copies.Sketch, len(urls))
+	for rows.Next() {
+		var (
+			u   string
+			raw []byte
+		)
+		if err := rows.Scan(&u, &raw); err != nil {
+			return nil, err
+		}
+		if sketch := copies.SketchFrom(raw); sketch != nil {
+			out[u] = sketch
+		}
+	}
+	return out, rows.Err()
 }
 
 func getConceptTx(ctx context.Context, tx pgx.Tx, ownerID, conceptID string) (Concept, error) {

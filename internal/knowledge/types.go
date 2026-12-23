@@ -125,37 +125,41 @@ type Concept struct {
 }
 
 type ConceptInput struct {
-	Slug             string   `json:"slug,omitempty"`
-	Title            string   `json:"title"`
-	Kind             string   `json:"kind,omitempty"`
-	Summary          string   `json:"summary,omitempty"`
-	BodyMarkdown     string   `json:"body_markdown,omitempty"`
-	Authorship       string   `json:"authorship,omitempty"`
-	EpistemicStatus  string   `json:"epistemic_status,omitempty"`
-	OpenQuestions    []string `json:"open_questions,omitempty"`
-	Tags             []string `json:"tags,omitempty"`
-	SourceURLs       []string `json:"source_urls,omitempty"`
-	FactIDs          []string `json:"fact_ids,omitempty"`
-	TopicIDs         []string `json:"topic_ids,omitempty"`
-	IndependentTexts int      `json:"independent_texts,omitempty"`
-	Contested        bool     `json:"contested,omitempty"`
-	DriverName       string   `json:"driver_name,omitempty"`
-	Model            string   `json:"model,omitempty"`
+	Slug            string   `json:"slug,omitempty"`
+	Title           string   `json:"title"`
+	Kind            string   `json:"kind,omitempty"`
+	Summary         string   `json:"summary,omitempty"`
+	BodyMarkdown    string   `json:"body_markdown,omitempty"`
+	Authorship      string   `json:"authorship,omitempty"`
+	EpistemicStatus string   `json:"epistemic_status,omitempty"`
+	OpenQuestions   []string `json:"open_questions,omitempty"`
+	Tags            []string `json:"tags,omitempty"`
+	SourceURLs      []string `json:"source_urls,omitempty"`
+	FactIDs         []string `json:"fact_ids,omitempty"`
+	TopicIDs        []string `json:"topic_ids,omitempty"`
+	// Ignored: the server counts independent texts itself.
+	IndependentTexts int    `json:"independent_texts,omitempty"`
+	Contested        bool   `json:"contested,omitempty"`
+	DriverName       string `json:"driver_name,omitempty"`
+	Model            string `json:"model,omitempty"`
 }
 
 type ConceptUpdate struct {
-	Title            *string   `json:"title,omitempty"`
-	Kind             *string   `json:"kind,omitempty"`
-	Summary          *string   `json:"summary,omitempty"`
-	BodyMarkdown     *string   `json:"body_markdown,omitempty"`
-	EpistemicStatus  *string   `json:"epistemic_status,omitempty"`
-	OpenQuestions    *[]string `json:"open_questions,omitempty"`
-	Tags             *[]string `json:"tags,omitempty"`
-	SourceURLs       *[]string `json:"source_urls,omitempty"`
-	FactIDs          *[]string `json:"fact_ids,omitempty"`
-	TopicIDs         *[]string `json:"topic_ids,omitempty"`
-	IndependentTexts *int      `json:"independent_texts,omitempty"`
-	Contested        *bool     `json:"contested,omitempty"`
+	Title           *string   `json:"title,omitempty"`
+	Kind            *string   `json:"kind,omitempty"`
+	Summary         *string   `json:"summary,omitempty"`
+	BodyMarkdown    *string   `json:"body_markdown,omitempty"`
+	EpistemicStatus *string   `json:"epistemic_status,omitempty"`
+	OpenQuestions   *[]string `json:"open_questions,omitempty"`
+	Tags            *[]string `json:"tags,omitempty"`
+	SourceURLs      *[]string `json:"source_urls,omitempty"`
+	FactIDs         *[]string `json:"fact_ids,omitempty"`
+	TopicIDs        *[]string `json:"topic_ids,omitempty"`
+	// Ignored: the server counts independent texts itself.
+	IndependentTexts *int  `json:"independent_texts,omitempty"`
+	Contested        *bool `json:"contested,omitempty"`
+	// The edit came from an agent rather than the user. Set by the transport.
+	ByAgent bool `json:"-"`
 }
 
 type Edge struct {
@@ -401,7 +405,9 @@ type FactRecord struct {
 	Embedding   []float32
 	Sketch      copies.Sketch
 	SameFactIDs []string
-	CreatedAt   time.Time
+	// The owner's agent handed it in; the digester did not draw it.
+	Submitted bool
+	CreatedAt time.Time
 }
 
 type FactContradiction struct {
@@ -420,19 +426,30 @@ type TurnRecord struct {
 	Model        string
 	SourceURLs   []string
 	HasConflicts bool
-	Tags         []string
-	CreatedAt    time.Time
+	Weak         bool
+	Abstained    bool
+	// At least one claim was confirmed against the sources, or every citation
+	// was when an outside agent handed the turn in.
+	Verified bool
+	// The server's own model wrote it, by the stamp only the server sets.
+	ByServer  bool
+	Tags      []string
+	CreatedAt time.Time
 }
 
 // KnowledgeStore abstracts concept, edge, and theme persistence so Postgres or
 // a dedicated graph store can back the engine interchangeably.
 type KnowledgeStore interface {
 	CreateConcept(ctx context.Context, c Concept) (Concept, error)
+	// UpsertConceptBySlug replaces only a concept of the same authorship:
+	// ErrConflict tells that someone made it their own meanwhile.
 	UpsertConceptBySlug(ctx context.Context, c Concept) (Concept, bool, error)
 	GetConcept(ctx context.Context, ownerID, conceptID string) (Concept, error)
 	GetConceptBySlug(ctx context.Context, ownerID, slug string) (Concept, error)
 	ListConcepts(ctx context.Context, ownerID string, filter ListFilter) ([]Concept, error)
-	UpdateConcept(ctx context.Context, c Concept) (Concept, error)
+	// UpdateConcept saves c if the concept is still as it was at readAt, else
+	// ErrConflict. A concept no longer verified takes its verified edges along.
+	UpdateConcept(ctx context.Context, c Concept, readAt time.Time) (Concept, error)
 	DeleteConcept(ctx context.Context, ownerID, conceptID string) error
 	UpsertEdge(ctx context.Context, e Edge) (Edge, bool, error)
 	ListEdges(ctx context.Context, ownerID string) ([]Edge, error)
@@ -455,6 +472,11 @@ type TurnSource interface {
 
 type PageVerifier interface {
 	VerifySources(ctx context.Context, ownerID string, sourceURLs, factIDs []string) (validURLs, validFacts int, err error)
+}
+
+// SketchSource gives the stored sketch of each page that has one.
+type SketchSource interface {
+	Sketches(ctx context.Context, urls []string) (map[string]copies.Sketch, error)
 }
 
 func Slugify(raw string) string {
