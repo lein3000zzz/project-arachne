@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -61,6 +62,10 @@ const defaultRelateTokens = 256
 
 // A judgement takes about a second; a model stalled this long is down.
 const relateTimeout = time.Minute
+
+// At temperature 0 a reply that cannot be read tends to come back the same:
+// a pair is asked about in this many sweeps, then left alone.
+const maxPairFailures = 3
 
 // RelateStore is where embeddings and the pairs compared are kept.
 type RelateStore interface {
@@ -140,6 +145,19 @@ type labWork struct {
 	upto  string
 	added time.Time
 	queue []pair
+	// Unreadable replies, by pair.
+	failures map[[2]string]int
+}
+
+// givenUp says whether a pair was left alone, so the lab is not all related.
+func (w *labWork) givenUp() bool {
+	for _, n := range w.failures {
+		if n >= maxPairFailures {
+			return true
+		}
+	}
+
+	return false
 }
 
 func NewRelater(logger *zap.SugaredLogger, store RelateStore, embedder embedding.Embedder, model llm.Client, sketches Sketches, cfg RelateConfig) *Relater {
@@ -187,26 +205,39 @@ func (r *Relater) Embed(ctx context.Context) error {
 }
 
 // Relate asks about the pairs worth asking about, lab by lab, as far as the
-// sweep's budget goes; a lab is done once none is left.
+// sweep's budget goes; a lab is done once none is left. A reply that cannot be
+// read costs its pair alone: the rest is asked about before it is reported.
 func (r *Relater) Relate(ctx context.Context) error {
 	labs, err := r.store.LabsToRelate(ctx, embedKey(r.embedder), r.stateKey())
 	if err != nil {
 		return err
 	}
 
+	maps.DeleteFunc(r.work, func(lab string, _ *labWork) bool {
+		_, ok := labs[lab]
+		return !ok
+	})
+
 	budget := r.cfg.PairsPerSweep
+
+	var unread error
 
 	for _, lab := range slices.Sorted(maps.Keys(labs)) {
 		signature := labs[lab]
 		done, asked, err := r.relateLab(ctx, lab, signature, budget)
-		if err != nil {
+
+		if errors.Is(err, ErrReply) {
+			unread = cmp.Or(unread, err)
+		} else if err != nil {
 			return err
 		}
 
 		budget -= asked
 
-		if done {
-			w := r.work[lab]
+		// With pairs given up the lab is not recorded as related, or a model set up
+		// wrong would write off whole labs for good: they are asked about again
+		// after a restart. Until then the work kept here has nothing left to ask.
+		if w := r.work[lab]; done && !w.givenUp() {
 			delete(r.work, lab)
 
 			if err := r.store.SetLabState(ctx, lab, signature, w.upto, w.added, w.state); err != nil {
@@ -215,11 +246,11 @@ func (r *Relater) Relate(ctx context.Context) error {
 		}
 
 		if budget <= 0 {
-			return nil
+			break
 		}
 	}
 
-	return nil
+	return unread
 }
 
 type pair struct {
@@ -234,7 +265,8 @@ const quotedModel = "same words"
 
 // relateLab asks about the lab's pairs worth asking about, a budget at a
 // time. Pairs are found once: when the lab's facts change, only the new facts
-// are compared with the rest, never every pair again.
+// are compared with the rest, never every pair again. An ErrReply comes back
+// with every other pair the budget covers asked about.
 func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget int) (done bool, asked int, err error) {
 	model, state := embedKey(r.embedder), r.stateKey()
 
@@ -249,7 +281,7 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 			upto, added = "", time.Time{}
 		}
 
-		w = &labWork{model: model, state: state, upto: upto, added: added}
+		w = &labWork{model: model, state: state, upto: upto, added: added, failures: map[[2]string]int{}}
 		r.work[lab] = w
 	}
 
@@ -263,9 +295,16 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 
 	judgeCtx := llm.WithUsageScope(llm.WithBackground(ctx), llm.ScopeRelate, lab)
 
+	var (
+		unread error
+		later  []pair
+	)
+
+	defer func() { w.queue = append(w.queue, later...) }()
+
 	for len(w.queue) > 0 {
 		if asked == budget {
-			return false, asked, nil
+			return false, asked, unread
 		}
 
 		p := w.queue[0]
@@ -281,6 +320,24 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 		}
 
 		relation, err := r.judge(judgeCtx, p.a, p.b)
+		if errors.Is(err, ErrReply) {
+			w.queue = w.queue[1:]
+			asked++
+
+			k := key(p.a.ID, p.b.ID)
+			w.failures[k]++
+
+			if w.failures[k] < maxPairFailures {
+				later = append(later, p)
+				unread = cmp.Or(unread, err)
+			} else {
+				r.logger.Warnw("Giving up on a pair of facts: the model's replies about it cannot be read",
+					"lab", lab, "a", k[0], "b", k[1], "attempts", w.failures[k], "error", err)
+			}
+
+			continue
+		}
+
 		if err != nil {
 			return false, asked, err
 		}
@@ -291,9 +348,11 @@ func (r *Relater) relateLab(ctx context.Context, lab, signature string, budget i
 		if err := r.store.SaveLink(ctx, p.a.ID, p.b.ID, relation, p.similarity, llm.ModelOf(ctx, r.model)); err != nil {
 			return false, asked, err
 		}
+
+		delete(w.failures, key(p.a.ID, p.b.ID))
 	}
 
-	return true, asked, nil
+	return len(later) == 0, asked, unread
 }
 
 // findPairs adds to the lab's queue the pairs between its facts new to it
@@ -366,7 +425,7 @@ func (r *Relater) findPairs(ctx context.Context, lab string, w *labWork) error {
 			}
 
 			k := key(a.ID, b.ID)
-			if compared[k] || queued[k] {
+			if compared[k] || queued[k] || w.failures[k] >= maxPairFailures {
 				continue
 			}
 
