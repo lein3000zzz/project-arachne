@@ -105,6 +105,52 @@ func TestAssessTermCoverageEnglishAndRussian(t *testing.T) {
 	}
 }
 
+func TestAssessAcrossScripts(t *testing.T) {
+	const (
+		ru = "Как лидер упорядочивает записи журнала?"
+		en = "The leader orders all log entries before replicating them."
+	)
+	supported, unsupported := []Claim{{Verdict: Supported}}, []Claim{{Verdict: Unsupported}, {Verdict: Unsupported}}
+	const code = "Настройка репликации требует двух команд. CREATE PUBLICATION orders_pub FOR TABLE orders, customers; " +
+		"CREATE SUBSCRIPTION orders_sub CONNECTION 'host=primary dbname=shop' PUBLICATION orders_pub;"
+
+	for _, tc := range []struct {
+		name     string
+		question string
+		shown    []string
+		cited    []int
+		weak     bool
+		claims   []Claim
+		cross    bool
+		reasons  []string
+	}{
+		{"russian over english", ru, []string{en}, []int{1}, false, supported, true, nil},
+		{"english over russian", "How does the leader order entries?", []string{"Лидер упорядочивает все записи журнала."}, []int{1}, false, supported, true, nil},
+		{"weak, but borne out", ru, []string{en}, []int{1}, true, supported, true, nil},
+		{"weak, nothing borne out", ru, []string{en}, []int{1}, true, nil, true, []string{"weak_retrieval"}},
+		{"unsupported claims still count", ru, []string{en}, []int{1}, false, unsupported, true, []string{"low_verification"}},
+		{"the one claim unsupported", ru, []string{en}, []int{1}, false, unsupported[:1], true, []string{"low_verification"}},
+		{"the one claim partly supported", ru, []string{en}, []int{1}, false, []Claim{{Verdict: Partly}}, true, nil},
+		{"weak, its claim unsupported", ru, []string{en}, []int{1}, true, unsupported[:1], true, []string{"weak_retrieval", "low_verification"}},
+		{"mostly code around russian", "Какая столица Австралии?", []string{code}, []int{1}, false, supported, false, []string{"low_term_coverage"}},
+		{"weak, covered by the readable one", "Как Raft выбирает лидера голосованием?", []string{"Raft выбирает лидера голосованием узлов.", en}, []int{1, 2}, true, []Claim{{Verdict: Partly}}, true, nil},
+		{"another alphabet", "كيف ينظم القائد السجلات؟", []string{en}, []int{1}, false, supported, true, nil},
+		{"a very short question", "ДНК?", []string{en}, []int{1}, false, supported, true, nil},
+		{"latin names in the question", "Что такое Raft consensus?", []string{en}, []int{1}, false, supported, true, nil},
+		{"cites the foreign one of two", ru, []string{"Погода в Париже солнечная.", en}, []int{2}, false, supported, true, nil},
+		{"cites the one it can read", ru, []string{"Погода в Париже солнечная.", en}, []int{1}, false, supported, false, []string{"low_term_coverage"}},
+	} {
+		sources := make([]Source, len(tc.shown))
+		for i := range sources {
+			sources[i].N = i + 1
+		}
+		got := Assess(Result{question: tc.question, shown: tc.shown, Sources: sources, Cited: tc.cited, Weak: tc.weak}, Verification{Claims: tc.claims})
+		if got.CrossScript != tc.cross || !slices.Equal(got.Reasons, tc.reasons) || got.Recommend != (len(tc.reasons) > 0) {
+			t.Errorf("%s: %+v, want reasons %v", tc.name, got, tc.reasons)
+		}
+	}
+}
+
 func TestAssessWeakRetrievalAndLowCoverage(t *testing.T) {
 	mid := Assess(Result{
 		Weak:     true,

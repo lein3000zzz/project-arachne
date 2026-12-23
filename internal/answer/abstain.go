@@ -23,13 +23,16 @@ type Abstain struct {
 	MaxAgree           int      `json:"max_agree,omitempty"`
 	UnresolvedConflict bool     `json:"unresolved_conflict,omitempty"`
 	Reasons            []string `json:"reasons,omitempty"`
+	// Sources the answer rests on are in another script than the question, where
+	// TermCoverage says nothing.
+	CrossScript bool `json:"cross_script,omitempty"`
 }
 
 // Assess evaluates evidence sufficiency from retrieval, read excerpts, claim
 // verdicts, and conflicts. VerifiedShare is 0 when no claims were checked;
 // TermCoverage is 0 when the question has no non-stopword terms.
 func Assess(res Result, v Verification) *Abstain {
-	var supported, checked int
+	var supported, partly, checked int
 	maxAgree := 0
 
 	for _, f := range res.facts {
@@ -43,6 +46,7 @@ func Assess(res Result, v Verification) *Abstain {
 			checked++
 			maxAgree = max(maxAgree, c.Agree)
 		case Partly:
+			partly++
 			checked++
 			maxAgree = max(maxAgree, c.Agree)
 		case Unsupported:
@@ -63,13 +67,30 @@ func Assess(res Result, v Verification) *Abstain {
 
 	unresolved := hasUnresolvedConflict(v.Conflicts, res.facts)
 
-	var reasons []string
-	if res.Weak && len(asked) > 0 && termCoverage < weakTermCoverage {
-		reasons = append(reasons, "weak_retrieval")
-	}
+	foreign := readAcrossScripts(res)
 
-	if len(asked) > 0 && termCoverage < minTermCoverage && maxAgree < 2 {
-		reasons = append(reasons, "low_term_coverage")
+	var reasons []string
+	switch {
+	case len(asked) == 0:
+	// Where one of the sources can be read and holds what was asked, it will do.
+	case foreign && termCoverage < weakTermCoverage:
+		// The reranker reads across languages, so its doubt stands unless a claim
+		// was borne out; and here even one claim that was not is all there is.
+		if res.Weak && supported == 0 {
+			reasons = append(reasons, "weak_retrieval")
+		}
+
+		if checked > 0 && checked < minCheckedClaims && supported+partly == 0 {
+			reasons = append(reasons, "low_verification")
+		}
+	default:
+		if res.Weak && termCoverage < weakTermCoverage {
+			reasons = append(reasons, "weak_retrieval")
+		}
+
+		if termCoverage < minTermCoverage && maxAgree < 2 {
+			reasons = append(reasons, "low_term_coverage")
+		}
 	}
 
 	if checked >= minCheckedClaims && verifiedShare < minVerifiedShare {
@@ -89,10 +110,24 @@ func Assess(res Result, v Verification) *Abstain {
 		Weak:               res.Weak,
 		VerifiedShare:      verifiedShare,
 		TermCoverage:       termCoverage,
+		CrossScript:        foreign,
 		MaxAgree:           maxAgree,
 		UnresolvedConflict: unresolved,
 		Reasons:            reasons,
 	}
+}
+
+// readAcrossScripts says whether any source the answer cites - any it read,
+// when it cites none - is in another script than the question.
+func readAcrossScripts(res Result) bool {
+	for i, text := range res.shown {
+		cited := len(res.Cited) == 0 || i < len(res.Sources) && slices.Contains(res.Cited, res.Sources[i].N)
+		if cited && CrossScript(res.question, text) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func hasUnresolvedConflict(conflicts []Conflict, read []readFact) bool {
