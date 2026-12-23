@@ -177,12 +177,16 @@ services:
 
   nats:
     image: nats:2.11-alpine
-    command: ["-js", "-sd", "/data", "-m", "8222"]
+    # The bootstrap writes NATS_TOKEN to main.env and Vault. Until it has, the
+    # broker is locked with a token nobody knows rather than left open.
+    command: ["sh", "-c", "exec nats-server -js -sd /data -m 8222 --auth \"$${NATS_TOKEN:-$$(head -c 32 /dev/urandom | base64 | tr -dc a-zA-Z0-9)}\""]
+    env_file:
+      - main.env
     volumes:
       - ./deployments/opt/nats:/data
     ports:
-      - "${NATS_PORT:-4222}:4222"
-      - "${NATS_MONITOR_PORT:-8222}:8222"
+      - "127.0.0.1:${NATS_PORT:-4222}:4222"
+      - "127.0.0.1:${NATS_MONITOR_PORT:-8222}:8222"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8222/healthz"]
       interval: 5s
