@@ -3,3 +3,9 @@ advertise-client-urls: http://0.0.0.0:2379
 quota-backend-bytes: 4294967296
 auto-compaction-mode: revision
 auto-compaction-retention: '1000'
+# There is no peer to fail over to; a 1s stall must not look like a lost leader.
+heartbeat-interval: 500
+election-timeout: 5000
+# etcd rejects writes while over 5000 entries await replay, which makes Milvus
+# panic with "leader changed" on start. Snapshots keep that backlog short.
+snapshot-count: 1000
