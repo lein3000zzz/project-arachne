@@ -32,3 +32,83 @@ jobs:
 
       - name: Test
         run: go test -race ./...
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        # Keep in step with docker-compose.yml.
+        image: postgres:18-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+        env:
+          POSTGRES_USER: arachne
+          POSTGRES_PASSWORD: arachne-postgres
+          POSTGRES_DB: arachne
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U arachne -d arachne"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      POSTGRES_DSN: postgres://arachne:arachne-postgres@localhost:5432/arachne?sslmode=disable
+      REDIS_ADDR: localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          # A key of its own: this job's smaller build cache must not be the one
+          # check restores.
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/ci.yml
+
+      # The packages come from the build tag, so a new integration test runs here
+      # without being listed. vectorstore is left out: it needs a Milvus.
+      - name: Integration tests
+        shell: bash
+        run: |
+          grep -rl '^//go:build integration' --include='*_test.go' internal |
+            grep -v '^internal/vectorstore/' > "$RUNNER_TEMP/files"
+          mapfile -t packages < <(xargs dirname < "$RUNNER_TEMP/files" | sort -u | sed 's|^|./|')
+
+          status=0
+          go test -tags integration -race -count=1 -json "${packages[@]}" > "$RUNNER_TEMP/events" || status=$?
+          # Packages run in parallel and their events interleave.
+          jq -rsj 'sort_by(.Package // .ImportPath)[] | .Output // empty' "$RUNNER_TEMP/events"
+          exit "$status"
+
+      # go test is green when a test skips or never runs, so check each one passed.
+      - name: Every integration test passed
+        shell: bash
+        run: |
+          xargs grep -HoP '^func \KTest\w+(?=\(\w+ \*testing\.T\))' < "$RUNNER_TEMP/files" |
+            sed 's|/[^/]*:| |' | sort -u > "$RUNNER_TEMP/want"
+          test -s "$RUNNER_TEMP/want"
+
+          # A test with a skipped subtest still reports a pass of its own.
+          jq -rs --arg module "$(go list -m)/" '
+            map(select(.Test)) | group_by([.Package, (.Test | split("/")[0])])[]
+            | select(any(.Action == "pass") and all(.Action != "skip" and .Action != "fail"))
+            | "\(.[0].Package | ltrimstr($module)) \(.[0].Test | split("/")[0])"
+          ' "$RUNNER_TEMP/events" | sort -u > "$RUNNER_TEMP/passed"
+
+          missing=$(comm -23 "$RUNNER_TEMP/want" "$RUNNER_TEMP/passed")
+          if [ -n "$missing" ]; then
+            echo "::error::Integration tests that did not run and pass:"
+            echo "$missing"
+            exit 1
+          fi
+          echo "$(wc -l < "$RUNNER_TEMP/want") integration tests passed"
