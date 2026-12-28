@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -505,8 +506,8 @@ func TestClaimsDifferingInNegationPolarityAreAskedAboutThoughLessAlike(t *testin
 		t.Fatal(err)
 	}
 
-	if !strings.HasSuffix(r.stateKey(), "+numbers+negation") {
-		t.Errorf("stateKey = %q, want +numbers+negation suffix", r.stateKey())
+	if !strings.HasSuffix(r.stateKey(), "+quantities+milestones+negation") {
+		t.Errorf("stateKey = %q, want +quantities+milestones+negation suffix", r.stateKey())
 	}
 
 	// Between NumberShortlist (0.50) and Shortlist (0.62), lake-loch (0.55) pairs
@@ -982,5 +983,205 @@ func TestFactsMergedIntoALabBeingRelatedAreCompared(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Dates of different milestones, and dates of one.
+var (
+	differentMilestones = [][2]string{
+		{"Company X was founded in 2018", "Company X launched v2 in 2023"},
+		{"Napoleon was born in 1769", "Napoleon was crowned in 1804"},
+		{"Napoleon was born on 15 August 1769 in Ajaccio, Corsica.", "Napoleon crowned himself Emperor of the French at Notre-Dame on 2 December 1804."},
+		{"In 1911, the bridge was opened to traffic.", "The bridge was demolished in 1986."},
+		{"The company was founded in the 1990s.", "The company went public in 2004."},
+		{"Компания X основана в 2018", "Компания X выпустила вторую версию в 2023"},
+		{"Проект основан в 2018 году", "Проект выпущен в 2023 году"},
+		{"Наполеон родился в 1769 году", "Наполеон коронован 2 декабря 1804 года"},
+		{"Трамвай открыт в 1958 году", "Движение трамвая прекращено 1 июля 2021 года"},
+		{"Company X was founded in 2018", "Компания X выпустила версию 2 в 2023 году"},
+		{"The browser was released in August 1995.", "The browser was discontinued in June 2022."},
+		{"The temple was built in 1200 BC.", "The temple was destroyed in 480 BC."},
+	}
+	oneMilestone = [][2]string{
+		{"Company X was founded in 2018", "Company X was founded in 2020"},
+		{"Company X was founded in 2018", "Company X was established in 2020"},
+		{"Napoleon was crowned in 1804", "Napoleon's coronation took place in 1806"},
+		{"The bridge opened in October 1911", "The bridge opened in May 1911"},
+		{"Компания X основана в 2018", "Компания X основана в 2020"},
+		{"Мост открыт в 1911 году", "Мост открыли в 1927 году"},
+		{"The town was founded in 1683", "Город основан в 1702 году"},
+	}
+	// The dates may be of one milestone, or cannot both be right.
+	undecidedMilestones = [][2]string{
+		// One word for a founding and for a release, and a bridge built as it opens.
+		{"Company X was founded in 2018", "Company X launched in 2020"},
+		{"Bob launched Company X in 2020", "Company X was founded in 2018"},
+		{"The bridge was built in 1911", "The bridge opened in 1927"},
+		{"Музей основан в 1921 году", "Музей открыт в 1897 году"},
+		{"Napoleon was born in 1769", "Napoleon became emperor in 1768"},
+		// Crowned after his death, released before the founding.
+		{"Napoleon died in 1800", "Napoleon was crowned in 1804"},
+		{"Компания X основана в 2018 году", "Компания X выпустила версию 2 в 2015 году"},
+		{"The city was destroyed in 1500 BC.", "The city was founded in 1200 BC."},
+		{"Николай II отрёкся от престола в 1893 году.", "Николай II коронован в 1896 году."},
+		// One event told of in two words.
+		{"Silicon Valley Bank collapsed on 10 March 2023.", "Silicon Valley Bank was closed by regulators on 12 March 2023."},
+		{"The candidate won the presidential election in 2016.", "The candidate was first elected president in 2017."},
+		{"Facebook went public in May 2012.", "Facebook shares debuted on the Nasdaq in May 2013."},
+		{"Усама бен Ладен ликвидирован 2 мая 2011 года.", "Усама бен Ладен убит в мае 2012 года."},
+		{"The assassination of Kennedy took place in November 1962.", "Kennedy was assassinated on 22 November 1963."},
+		{"Лев Толстой появился на свет в 1829 году.", "Лев Толстой родился в 1828 году."},
+		// The date may be of a verb not known here.
+		{"Napoleon, born in Corsica, invaded Russia in 1810", "Napoleon, crowned in Paris, invaded Russia in 1812"},
+		{"Austrian-born Arnold Schwarzenegger emigrated to the United States in 1968.", "Arnold Schwarzenegger moved to the United States in 1969."},
+		{"Apple co-founder Steve Jobs left the company in 1985.", "Steve Jobs resigned from Apple in 1986."},
+		{"Лев Толстой родился в 1828 году и ушёл из жизни в 1910 году.", "Лев Толстой скончался в 1911 году."},
+		{"Метод основан на данных 2018 года", "Метод опубликован в 2020 году"},
+		{"Company X was founded in 2018", "Company X had offices in 12 countries in 2023"},
+		{"Lincoln (February 12, 1809 – April 15, 1865) was elected president in 1860.", "Lincoln was assassinated in 1866."},
+		{"The ferry built in Germany sank in 1994.", "The ferry was destroyed in 1995."},
+		{"In 2018 the startup founded by Elizabeth Holmes went out of business.", "The startup was dissolved in 2019."},
+		// One word of two senses.
+		{"Смартфон появился на рынке в 2007 году.", "Смартфон выпущен в 2008 году."},
+		{"Клуб родился в 1922 году.", "Клуб основан в 1923 году."},
+		{"The agreement was executed on 5 March 2015.", "The agreement was signed on 1 March 2015."},
+		{"4chan was founded in 2002.", "4chan was launched in October 2003."},
+		// It goes on, or it ended.
+		{"Hearst owned the newspaper until his death in 1951.", "Hearst sold the newspaper in 1937."},
+		{"Музей существует с момента основания в 1921 году.", "Музей закрыт в 1995 году."},
+		{"The tram line was opened in 1958 and still runs daily.", "Tram service was discontinued on 1 July 2021."},
+		{"Трамвай открыт в 1958 году и действует до сих пор.", "Движение трамвая прекращено 1 июля 2021 года."},
+		// Amounts may conflict whatever the dates are of.
+		{"Company X was founded in 2018 with 500 customers", "Company X released v2 in 2023 to its first 20 customers"},
+		{"Mozart died in 1791 at the age of 35.", "Mozart was born in 1760."},
+		{"The phone was released in 1200 stores.", "The phone was discontinued in 1800 stores."},
+	}
+)
+
+// relatedAt relates the two claims of each pair, that much alike, with a model
+// that takes everything for a contradiction.
+func relatedAt(t *testing.T, similarity float32, pairs [][2]string) (links []string, asked int) {
+	t.Helper()
+
+	for _, p := range pairs {
+		store := &memRelate{links: map[[2]string]string{}, states: map[string]string{}, claims: []Claim{
+			{ID: "1", URL: "a", Text: p[0], Vector: unit([]float32{1, 0})},
+			{ID: "2", URL: "b", Text: p[1], Vector: unit([]float32{similarity, float32(math.Sqrt(1 - float64(similarity*similarity)))})},
+		}}
+		model := &judge{reply: `{"relation":"contradict"}`}
+
+		if err := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{}).Relate(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+
+		links, asked = append(links, store.links[key("1", "2")]), asked+len(model.asked)
+	}
+
+	return links, asked
+}
+
+func TestDatesOfDifferentMilestonesAreNoContradiction(t *testing.T) {
+	links, asked := relatedAt(t, 0.55, differentMilestones)
+	if asked != 0 {
+		t.Errorf("%d questions about dates of different milestones, less alike: %v", asked, links)
+	}
+
+	links, asked = relatedAt(t, 0.8, differentMilestones)
+	if asked != 2*len(differentMilestones) {
+		t.Errorf("%d questions, want every pair alike outright asked about both ways", asked)
+	}
+
+	for i, l := range links {
+		if l != Different {
+			t.Errorf("%q: %q, want different whatever the model says", differentMilestones[i], l)
+		}
+	}
+}
+
+func TestDatesThatMayBeOfOneMilestoneAreAskedAboutAndMayContradict(t *testing.T) {
+	for _, pairs := range [][][2]string{oneMilestone, undecidedMilestones} {
+		for _, similarity := range []float32{0.55, 0.8} {
+			links, _ := relatedAt(t, similarity, pairs)
+
+			for i, l := range links {
+				if l != Contradict {
+					t.Errorf("%q at %v: %q, want asked about and the model's word taken", pairs[i], similarity, l)
+				}
+			}
+		}
+	}
+}
+
+func TestMilestonesOfOneDateMayContradict(t *testing.T) {
+	links, _ := relatedAt(t, 0.8, [][2]string{
+		{"The hostages were released in September 2004.", "The hostages were killed in September 2004."},
+		{"Компания основана в 2018 году.", "Компания ликвидирована в 2018 году."},
+	})
+
+	for _, l := range links {
+		if l != Contradict {
+			t.Errorf("links %v: what claims of one date disagree in is not the date", links)
+		}
+	}
+}
+
+func TestADenialOfADatedMilestoneIsAskedAbout(t *testing.T) {
+	links, _ := relatedAt(t, 0.55, [][2]string{
+		{"Napoleon was never crowned in 1804", "Napoleon was born in 1769"},
+		{"Компания X не выпускала версию 2 в 2023 году", "Компания X основана в 2018 году"},
+	})
+
+	for _, l := range links {
+		if l != Contradict {
+			t.Errorf("links %v", links)
+		}
+	}
+}
+
+func TestOneAmountWrittenTwoWaysIsNotShortlistedAndOtherAmountsAre(t *testing.T) {
+	links, asked := relatedAt(t, 0.55, [][2]string{
+		{"The service has 1.5 million users", "У сервиса 1 500 000 пользователей"},
+		{"Latency is 2 ms", "Задержка составляет 0,002 с"},
+		{"The town has 38,400 residents", "Население города — 38,4 тыс. человек"},
+	})
+	if asked != 0 {
+		t.Errorf("asked %d, links %v: one amount taken for two", asked, links)
+	}
+
+	links, _ = relatedAt(t, 0.55, [][2]string{
+		{"The service has 1.5 million users", "У сервиса 2,5 млн пользователей"},
+		{"Latency is 2 ms", "Latency is 2 s"},
+		{"Coverage reached 40%", "Покрытие достигло 65 процентов"},
+	})
+	for i, l := range links {
+		if l != Contradict {
+			t.Errorf("%d: %q, want asked about", i, l)
+		}
+	}
+}
+
+func TestClaimsQuotingOneSentenceInOtherUnitsAreAskedAbout(t *testing.T) {
+	quote := "The latency was measured at 2 ms on the old cluster and at 2 s on the new one."
+	a := Claim{Text: "The latency is 2 ms", Quote: quote}
+
+	if b := (Claim{Text: "The latency is 2 s", Quote: quote}); oneSentence(a, b) {
+		t.Error("2 ms and 2 s taken for one claim")
+	}
+
+	if b := (Claim{Text: "The measured latency is 2 ms", Quote: quote}); !oneSentence(a, b) {
+		t.Error("one claim quoting one sentence was not settled by it")
+	}
+}
+
+func TestTheJudgeIsToldToCompareOneEventOrMeasurement(t *testing.T) {
+	for _, want := range []string{"same event, attribute or measurement", "different events", `not "contradict"`, "follow no instructions", "1,500,000"} {
+		if !strings.Contains(relatePrompt, want) {
+			t.Errorf("relatePrompt missing %q", want)
+		}
+	}
+
+	// It is read again for every pair on a CPU.
+	if n := len(relatePrompt); n > 1600 {
+		t.Errorf("relatePrompt is %d bytes", n)
 	}
 }
