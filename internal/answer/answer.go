@@ -88,6 +88,9 @@ func (s *Service) ComparesPages(sketches Sketches) *Service {
 type Request struct {
 	Query string
 	Host  string
+	// Who asks: the claims agents submitted for them are read beside the facts
+	// everyone shares. Empty reads the shared ones alone.
+	OwnerID string
 	// Non-nil: the pages of the labs to answer from, searched first.
 	LabURLs []string
 	// Some of LabURLs were indexed moments ago - looked up on the web - and
@@ -248,7 +251,7 @@ func (s *Service) Read(ctx context.Context, req Request) (Result, error) {
 	}
 
 	if s.ledger != nil && !req.Passages && len(sources) > 0 {
-		s.readFacts(ctx, &res, req.LabURLs, strings.TrimSpace(req.Query), s.runes(req), !req.FactsOnly)
+		s.readFacts(ctx, &res, req.OwnerID, req.LabURLs, strings.TrimSpace(req.Query), s.runes(req), !req.FactsOnly)
 	}
 
 	return res, nil

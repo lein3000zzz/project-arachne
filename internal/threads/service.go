@@ -398,6 +398,7 @@ func (s *Service) FetchAndAnswer(ctx context.Context, ownerID string, threadID u
 
 	res, err := s.answer.Answer(ctx, answer.Request{
 		Query:   question,
+		OwnerID: ownerID,
 		LabURLs: fetchedURLs,
 		LabOnly: true,
 		Fresh:   true,
@@ -551,6 +552,7 @@ func (s *Service) CompareTurn(ctx context.Context, ownerID string, threadID, tur
 
 	cmpRes, err := s.answer.Compare(ctx, answer.Request{
 		Query:   query,
+		OwnerID: ownerID,
 		LabURLs: scopedURLs(scope),
 		LabOnly: scope.Scoped,
 		Mode:    retrieval.ModeHybrid,

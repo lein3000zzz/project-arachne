@@ -857,6 +857,7 @@ func (t *mcpTools) prepareHarnessCall(ctx context.Context, user auth.User, rawLa
 
 	req := answer.Request{
 		Query:   question,
+		OwnerID: user.ID,
 		LabURLs: urls,
 		LabOnly: labOnly,
 		Mode:    retrieval.ModeHybrid,

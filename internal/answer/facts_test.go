@@ -2,6 +2,7 @@ package answer
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 type fakeLedger struct {
 	facts    []facts.LabFact
+	owners   []string
 	among    []string
 	wanted   []string
 	digested map[string]bool
@@ -29,7 +31,8 @@ func (f *fakeLedger) digest(r retrieval.Result) {
 	f.digested[facts.DigestedKey(r.URL, facts.TextHash(r.Title+"\n\n"+r.Snippet))] = true
 }
 
-func (f *fakeLedger) PageFacts(_ context.Context, urls, among []string) ([]facts.LabFact, error) {
+func (f *fakeLedger) PageFacts(_ context.Context, ownerID string, urls, among []string) ([]facts.LabFact, error) {
+	f.owners = append(f.owners, ownerID)
 	f.among = among
 
 	var out []facts.LabFact
@@ -67,7 +70,7 @@ func TestAnAnswerReadsFactsWhereTheLedgerHasThem(t *testing.T) {
 
 	labs := []string{"https://a.dev/", "https://b.dev/", "https://c.dev/", "https://x.dev/"}
 
-	res, err := s.Answer(context.Background(), Request{Query: "how do chiefs and the state relate", LabURLs: labs, LabOnly: true}, Events{})
+	res, err := s.Answer(context.Background(), Request{Query: "how do chiefs and the state relate", OwnerID: "lein", LabURLs: labs, LabOnly: true}, Events{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +81,10 @@ func TestAnAnswerReadsFactsWhereTheLedgerHasThem(t *testing.T) {
 
 	if !strings.Contains(res.shown[2], "not digested yet") || len(ledger.wanted) != 1 || ledger.wanted[0] != "https://c.dev/" {
 		t.Errorf("a passage without facts is read as an excerpt and asked for: %q, %v", res.shown[2], ledger.wanted)
+	}
+
+	if !slices.Equal(ledger.owners, []string{"lein"}) {
+		t.Errorf("the ledger was read as %q, want who asked", ledger.owners)
 	}
 
 	if res.Read == nil || res.Read.Facts != 3 || res.Read.Excerpts != 1 || len(ledger.among) != 4 {

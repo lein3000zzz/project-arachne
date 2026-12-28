@@ -10,22 +10,26 @@ import (
 // PageFacts is the live facts of the pages given, as an answer reads them:
 // each with how many independent texts among the pages `among` state it
 // (direct restatements, itself included, copies of one text once), which facts
-// there it is the same as, and which contradict it.
-func (s *PostgresStore) PageFacts(ctx context.Context, urls, among []string) ([]LabFact, error) {
+// there it is the same as, and which contradict it. A claim an agent submitted
+// is there for its submitter alone; with no ownerID, none is.
+func (s *PostgresStore) PageFacts(ctx context.Context, ownerID string, urls, among []string) ([]LabFact, error) {
 	rows, err := s.pool.Query(ctx, `
-		WITH mine AS (SELECT * FROM facts WHERE stale_at IS NULL AND url = ANY($1)),
+		WITH mine AS (
+			SELECT * FROM facts WHERE stale_at IS NULL AND url = ANY($1)
+			AND (submitted_by IS NULL OR submitted_by = nullif($3, '')::uuid)),
 		linked AS (
 			SELECT m.id AS fact, CASE WHEN l.a = m.id THEN l.b ELSE l.a END AS other, l.relation
 			FROM mine m JOIN fact_links l ON (l.a = m.id OR l.b = m.id) AND l.relation <> 'different'),
 		live AS (
 			SELECT k.fact, k.other, k.relation, o.url, o.quote FROM linked k JOIN facts o ON o.id = k.other
-			WHERE o.stale_at IS NULL AND o.url = ANY($2))
+			WHERE o.stale_at IS NULL AND o.url = ANY($2)
+			AND (o.submitted_by IS NULL OR o.submitted_by = nullif($3, '')::uuid))
 		SELECT m.id, m.claim, m.about, m.quote, m.url, m.ordinal,
 			coalesce((SELECT array_agg(v.url) FROM live v WHERE v.fact = m.id AND v.relation = 'same'), '{}'),
 			coalesce((SELECT array_agg(v.quote) FROM live v WHERE v.fact = m.id AND v.relation = 'same'), '{}'),
 			coalesce((SELECT array_agg(v.other::text) FROM live v WHERE v.fact = m.id AND v.relation = 'same'), '{}'),
 			coalesce((SELECT array_agg(v.other::text) FROM live v WHERE v.fact = m.id AND v.relation = 'contradict'), '{}')
-		FROM mine m ORDER BY m.url, m.ordinal, m.id`, urls, among)
+		FROM mine m ORDER BY m.url, m.ordinal, m.id`, urls, among, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +67,7 @@ func (s *PostgresStore) PageFacts(ctx context.Context, urls, among []string) ([]
 		}
 	}
 
-	t, err := s.textsOf(ctx, all)
+	t, err := s.textsOf(ctx, ownerID, all)
 	if err != nil {
 		return nil, err
 	}
@@ -130,8 +134,8 @@ func NewAnswerLedger(store *PostgresStore, digester *Digester) *AnswerLedger {
 	return &AnswerLedger{store: store, digester: digester}
 }
 
-func (l *AnswerLedger) PageFacts(ctx context.Context, urls, among []string) ([]LabFact, error) {
-	return l.store.PageFacts(ctx, urls, among)
+func (l *AnswerLedger) PageFacts(ctx context.Context, ownerID string, urls, among []string) ([]LabFact, error) {
+	return l.store.PageFacts(ctx, ownerID, urls, among)
 }
 
 func (l *AnswerLedger) DigestedTexts(ctx context.Context, urls []string) (map[string]bool, error) {

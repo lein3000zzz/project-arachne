@@ -3,6 +3,7 @@ package answer
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -111,6 +112,7 @@ func TestCompareBaselineDisablesLedgerAndHarnessRunsFullVerification(t *testing.
 
 	res, err := s.Compare(context.Background(), Request{
 		Query:   "How do chiefs relate to the state and how does Henn measure capacity?",
+		OwnerID: "lein",
 		LabURLs: []string{"https://a.dev/", "https://b.dev/"},
 		LabOnly: true,
 		Note:    `The labs hold little on "Capacity".`,
@@ -121,6 +123,10 @@ func TestCompareBaselineDisablesLedgerAndHarnessRunsFullVerification(t *testing.
 
 	if chat.maxActive.Load() != 1 {
 		t.Errorf("max concurrent LLM calls = %d, want 1 (sequential)", chat.maxActive.Load())
+	}
+
+	if !slices.Equal(ledger.owners, []string{"lein"}) {
+		t.Errorf("the ledger was read as %q, want who asked, by the harness alone", ledger.owners)
 	}
 
 	if len(chat.requests) != 2 {

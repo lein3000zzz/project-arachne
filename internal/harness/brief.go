@@ -115,7 +115,7 @@ type Searcher interface {
 // FactReader loads live verified facts and contradiction links for page URLs.
 // *facts.PostgresStore and *facts.AnswerLedger satisfy this interface directly.
 type FactReader interface {
-	PageFacts(ctx context.Context, urls, among []string) ([]facts.LabFact, error)
+	PageFacts(ctx context.Context, ownerID string, urls, among []string) ([]facts.LabFact, error)
 }
 
 // FactContradiction pairs a retrieved fact ID with an opposing live fact.
@@ -364,7 +364,7 @@ func (s *BriefService) BuildBrief(ctx context.Context, userID string, req BriefR
 			compareAmong = amongURLs
 		}
 
-		pageFacts, err := s.facts.PageFacts(ctx, snippetURLs, compareAmong)
+		pageFacts, err := s.facts.PageFacts(ctx, userID, snippetURLs, compareAmong)
 		if err != nil {
 			return Brief{}, err
 		}
@@ -432,7 +432,7 @@ func (s *BriefService) BuildBrief(ctx context.Context, userID string, req BriefR
 				}
 			}
 			if len(offSnippetURLs) > 0 {
-				extraFacts, err := s.facts.PageFacts(ctx, offSnippetURLs, compareAmong)
+				extraFacts, err := s.facts.PageFacts(ctx, userID, offSnippetURLs, compareAmong)
 				if err != nil {
 					return Brief{}, err
 				}

@@ -33,6 +33,7 @@ type fakeStore struct {
 	// Recorded calls for assertions.
 	lastTopicPageIDs []uuid.UUID
 	claimCountCalls  int
+	claimCountOwner  string
 }
 
 func newFakeStore() *fakeStore {
@@ -126,12 +127,13 @@ func (f *fakeStore) TopicPageURLs(_ context.Context, topicIDs []uuid.UUID) (map[
 	return out, nil
 }
 
-func (f *fakeStore) PageClaimCounts(_ context.Context, pageURLs []string) (map[string]int, error) {
+func (f *fakeStore) PageClaimCounts(_ context.Context, ownerID string, pageURLs []string) (map[string]int, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
 
 	f.claimCountCalls++
+	f.claimCountOwner = ownerID
 	out := make(map[string]int, len(pageURLs))
 	for _, u := range pageURLs {
 		if n, ok := f.claimCounts[u]; ok {
@@ -397,8 +399,8 @@ func TestServiceResolveOwnershipEnforcement(t *testing.T) {
 	if !res.Scoped || !slices.Equal(res.PageURLs, []string{"https://a1.example"}) {
 		t.Fatalf("unexpected resolution: %+v", res)
 	}
-	if res.ExcludedOverlapPages != 1 || res.MatchingClaims != 3 {
-		t.Fatalf("overlap=%d claims=%d, want 1 and 3", res.ExcludedOverlapPages, res.MatchingClaims)
+	if res.ExcludedOverlapPages != 1 || res.MatchingClaims != 3 || store.claimCountOwner != "alice" {
+		t.Fatalf("overlap=%d claims=%d counted for %q, want 1 and 3 for alice", res.ExcludedOverlapPages, res.MatchingClaims, store.claimCountOwner)
 	}
 
 	// User with no topics and empty filter succeeds with 0 pages and does not query claim counts.

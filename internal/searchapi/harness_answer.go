@@ -113,6 +113,7 @@ func (h *harnessAnswerHandler) run(w http.ResponseWriter, r *http.Request, op st
 
 	req := answer.Request{
 		Query:   question,
+		OwnerID: user.ID,
 		LabURLs: urls,
 		LabOnly: labOnly,
 		Mode:    retrieval.ModeHybrid,

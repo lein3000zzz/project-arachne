@@ -95,6 +95,7 @@ func (t *mcpTools) brainAsk(ctx context.Context, user auth.User, _ *mcp.CallTool
 
 	req := answer.Request{
 		Query:   question,
+		OwnerID: user.ID,
 		LabURLs: res.PageURLs,
 		LabOnly: res.Scoped,
 		Mode:    retrieval.ModeHybrid,

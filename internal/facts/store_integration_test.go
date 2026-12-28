@@ -262,13 +262,13 @@ func TestAgreementAndContestAreReadFromThePairsCompared(t *testing.T) {
 		t.Errorf("ledger %+v", ledger)
 	}
 
-	read, err := store.PageFacts(ctx, []string{"https://a.dev/"}, []string{"https://a.dev/", "https://b.dev/", "https://c.dev/"})
+	read, err := store.PageFacts(ctx, "", []string{"https://a.dev/"}, []string{"https://a.dev/", "https://b.dev/", "https://c.dev/"})
 	if err != nil || len(read) != 1 || read[0].Agree != 2 || !slices.Equal(read[0].Same, []string{b}) || !slices.Equal(read[0].Contested, []string{c}) {
 		t.Errorf("read for an answer: %+v, %v", read, err)
 	}
 
 	// Counted among the pages asked about alone.
-	if read, _ := store.PageFacts(ctx, []string{"https://a.dev/"}, []string{"https://a.dev/"}); len(read) != 1 || read[0].Agree != 1 || len(read[0].Contested) != 0 {
+	if read, _ := store.PageFacts(ctx, "", []string{"https://a.dev/"}, []string{"https://a.dev/"}); len(read) != 1 || read[0].Agree != 1 || len(read[0].Contested) != 0 {
 		t.Errorf("among a.dev alone: %+v", read)
 	}
 
@@ -285,7 +285,7 @@ func TestAgreementAndContestAreReadFromThePairsCompared(t *testing.T) {
 		t.Errorf("a page and its copy counted as agreeing: %+v", l)
 	}
 
-	if read, _ := store.PageFacts(ctx, []string{"https://a.dev/"}, []string{"https://a.dev/", "https://b.dev/"}); len(read) != 1 || read[0].Agree != 1 {
+	if read, _ := store.PageFacts(ctx, "", []string{"https://a.dev/"}, []string{"https://a.dev/", "https://b.dev/"}); len(read) != 1 || read[0].Agree != 1 {
 		t.Errorf("copies agree in an answer: %+v", read)
 	}
 
@@ -443,7 +443,7 @@ func TestAReprintAgreesWithNothingItPrints(t *testing.T) {
 
 	all := []string{"https://journal.dev/", "https://issue.dev/", "https://other.dev/"}
 
-	read, err := store.PageFacts(ctx, []string{"https://journal.dev/"}, all)
+	read, err := store.PageFacts(ctx, "", []string{"https://journal.dev/"}, all)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +465,7 @@ func TestAReprintAgreesWithNothingItPrints(t *testing.T) {
 
 	_, _ = pool.Exec(ctx, `UPDATE facts SET quote = $2 WHERE id = $1`, once, shared[0])
 
-	if r, err := store.reprints(ctx, all); err != nil || len(r) != 0 {
+	if r, err := store.reprints(ctx, "", all); err != nil || len(r) != 0 {
 		t.Errorf("one sentence quoted counted as a reprint: %v, %v", r, err)
 	}
 
@@ -482,7 +482,7 @@ func TestAReprintAgreesWithNothingItPrints(t *testing.T) {
 	// Two sentences in common are a quotation, not yet a reprint.
 	_, _ = pool.Exec(ctx, `DELETE FROM fact_links WHERE a = $1 OR b = $1`, id("https://journal.dev/", shared[0]))
 
-	read, _ = store.PageFacts(ctx, []string{"https://journal.dev/"}, all)
+	read, _ = store.PageFacts(ctx, "", []string{"https://journal.dev/"}, all)
 	if i := slices.IndexFunc(read, func(f LabFact) bool { return f.ID == morozov }); i < 0 || read[i].Agree != 3 {
 		t.Errorf("read %+v", read)
 	}

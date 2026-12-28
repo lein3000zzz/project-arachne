@@ -44,13 +44,15 @@ type fakeFactReader struct {
 	list     []facts.LabFact
 	byURL    map[string][]facts.LabFact
 	err      error
+	gotOwner string
 	gotURLs  []string
 	gotAmong []string
 	calls    int
 }
 
-func (f *fakeFactReader) PageFacts(_ context.Context, urls, among []string) ([]facts.LabFact, error) {
+func (f *fakeFactReader) PageFacts(_ context.Context, ownerID string, urls, among []string) ([]facts.LabFact, error) {
 	f.calls++
+	f.gotOwner = ownerID
 	f.gotURLs = urls
 	f.gotAmong = among
 	if f.err != nil {
@@ -164,8 +166,8 @@ func TestBuildBriefComposesScopeSearchFactsAndConflicts(t *testing.T) {
 		t.Fatalf("BuildBrief failed: %v", err)
 	}
 
-	if br.gotOwner != "user-1" {
-		t.Fatalf("expected owner user-1, got %q", br.gotOwner)
+	if br.gotOwner != "user-1" || fr.gotOwner != "user-1" {
+		t.Fatalf("expected owner user-1, got %q for the scope, %q for the facts", br.gotOwner, fr.gotOwner)
 	}
 	if len(br.gotScope.Include) != 1 || br.gotScope.Include[0] != labID {
 		t.Fatalf("expected lab include %s, got %v", labID, br.gotScope.Include)
@@ -341,6 +343,9 @@ func TestBuildBriefIncludesOffSnippetContradictions(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("BuildBrief failed: %v", err)
+		}
+		if fr.calls != 2 || fr.gotOwner != "user-1" {
+			t.Fatalf("expected the off-snippet facts read for user-1, got %d reads, the last for %q", fr.calls, fr.gotOwner)
 		}
 		if len(brief.Conflicts) != 1 {
 			t.Fatalf("expected 1 off-snippet conflict, got %+v", brief.Conflicts)

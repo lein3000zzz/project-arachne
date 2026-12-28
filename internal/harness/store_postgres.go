@@ -253,7 +253,7 @@ func (s *PostgresWritebackStore) IndependentTexts(ctx context.Context, urls []st
 
 // ContradictionsForFacts loads live opposing facts linked via 'contradict'
 // edges for factIDs, constrained to scopeURLs when scoped or to userID's
-// accessible pages when unscoped.
+// accessible pages when unscoped. What another user submitted stays theirs.
 func (s *PostgresWritebackStore) ContradictionsForFacts(ctx context.Context, userID string, factIDs, scopeURLs []string) ([]FactContradiction, error) {
 	if s.pool == nil {
 		return nil, ErrUnavailable
@@ -286,8 +286,9 @@ func (s *PostgresWritebackStore) ContradictionsForFacts(ctx context.Context, use
 			WHERE l.relation = 'contradict'
 			  AND (l.a = ANY($1::uuid[]) OR l.b = ANY($1::uuid[]))
 			  AND o.stale_at IS NULL
+			  AND (o.submitted_by IS NULL OR o.submitted_by = $3::uuid)
 			  AND o.url = ANY($2)`,
-			validIDs, scopeURLs,
+			validIDs, scopeURLs, userID,
 		)
 	} else {
 		rows, err = s.pool.Query(ctx, `
@@ -300,6 +301,7 @@ func (s *PostgresWritebackStore) ContradictionsForFacts(ctx context.Context, use
 			WHERE l.relation = 'contradict'
 			  AND (l.a = ANY($1::uuid[]) OR l.b = ANY($1::uuid[]))
 			  AND o.stale_at IS NULL
+			  AND (o.submitted_by IS NULL OR o.submitted_by = $2::uuid)
 			  AND (
 				EXISTS (
 					SELECT 1

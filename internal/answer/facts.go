@@ -14,7 +14,7 @@ import (
 // Ledger gives the facts of the pages an answer reads, and digests the
 // passages it read that have none yet.
 type Ledger interface {
-	PageFacts(ctx context.Context, urls, among []string) ([]facts.LabFact, error)
+	PageFacts(ctx context.Context, ownerID string, urls, among []string) ([]facts.LabFact, error)
 	// DigestedTexts is the chunk texts of the pages that were digested, by
 	// facts.DigestedKey.
 	DigestedTexts(ctx context.Context, urls []string) (map[string]bool, error)
@@ -52,8 +52,8 @@ type readFact struct {
 
 // readFacts swaps each passage of each source for its facts' sentences,
 // where it has facts. among is the pages agreement is counted over: the
-// labs', or the sources' own.
-func (s *Service) readFacts(ctx context.Context, res *Result, among []string, query string, runes int, selecting bool) {
+// labs', or the sources' own; ownerID is whose submitted claims count too.
+func (s *Service) readFacts(ctx context.Context, res *Result, ownerID string, among []string, query string, runes int, selecting bool) {
 	urls := make([]string, len(res.Sources))
 	for i, src := range res.Sources {
 		urls[i] = src.URL
@@ -63,7 +63,7 @@ func (s *Service) readFacts(ctx context.Context, res *Result, among []string, qu
 		among = urls
 	}
 
-	all, err := s.ledger.PageFacts(ctx, urls, among)
+	all, err := s.ledger.PageFacts(ctx, ownerID, urls, among)
 	if err != nil {
 		// The excerpts stand: an answer is not lost to the ledger failing.
 		return

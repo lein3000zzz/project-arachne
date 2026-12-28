@@ -353,7 +353,7 @@ func TestBrainAskModesAndZeroSourceShortCircuit(t *testing.T) {
 		if out.Mode != brainAskModeAnswer || out.Empty || out.Result.Answer != "Grounded answer [1]." {
 			t.Fatalf("unexpected ask response: %+v", out)
 		}
-		if ans.calls != 1 || !ans.gotReq.LabOnly || !slices.Equal(ans.gotReq.LabURLs, []string{"https://a.example", "https://b.example"}) {
+		if ans.calls != 1 || !ans.gotReq.LabOnly || ans.gotReq.OwnerID != testUser.ID || !slices.Equal(ans.gotReq.LabURLs, []string{"https://a.example", "https://b.example"}) {
 			t.Fatalf("answer request = %+v calls=%d", ans.gotReq, ans.calls)
 		}
 		if turns.held != 1 || turns.released != 1 {

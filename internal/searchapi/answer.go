@@ -79,8 +79,9 @@ func (h *answerHandler) request(r *http.Request) (answer.Request, error) {
 
 func answerRequest(r *http.Request) (answer.Request, error) {
 	q := r.URL.Query()
+	user, _ := auth.UserFrom(r.Context())
 
-	req := answer.Request{Query: q.Get("q"), Host: q.Get("host"), Mode: retrieval.ModeHybrid}
+	req := answer.Request{Query: q.Get("q"), Host: q.Get("host"), OwnerID: user.ID, Mode: retrieval.ModeHybrid}
 	if mode := q.Get("mode"); mode != "" {
 		req.Mode = retrieval.Mode(mode)
 	}

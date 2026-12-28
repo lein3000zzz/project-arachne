@@ -99,7 +99,7 @@ func (s *PostgresStore) LabSnapshot(ctx context.Context, ownerID, labID string) 
 			urls[i] = p.URL
 		}
 
-		if snap.Facts, err = s.loadFacts(ctx, urls); err != nil {
+		if snap.Facts, err = s.loadFacts(ctx, ownerID, urls); err != nil {
 			return LabSnapshot{}, err
 		}
 
@@ -168,13 +168,14 @@ func (s *PostgresStore) loadPages(ctx context.Context, labID string) ([]PageReco
 	})
 }
 
-func (s *PostgresStore) loadFacts(ctx context.Context, urls []string) ([]FactRecord, error) {
+func (s *PostgresStore) loadFacts(ctx context.Context, ownerID string, urls []string) ([]FactRecord, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT f.id, f.url, f.claim, f.about, f.quote, f.ordinal, f.created_at, f.stale_at IS NOT NULL
 		FROM facts f
 		WHERE f.url = ANY($1)
+		  AND (f.submitted_by IS NULL OR f.submitted_by = $3)
 		ORDER BY f.stale_at IS NOT NULL, f.url, f.ordinal, f.id
-		LIMIT $2`, urls, maxDiagnosticsFacts)
+		LIMIT $2`, urls, maxDiagnosticsFacts, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +277,9 @@ func (s *PostgresStore) FindOwnerLabs(ctx context.Context, ownerID string, q Pro
 	targetURL := pageURL
 	if factID != "" {
 		var factURL string
-		err := s.pool.QueryRow(ctx, `SELECT url FROM facts WHERE id = $1`, factID).Scan(&factURL)
+		err := s.pool.QueryRow(ctx, `
+			SELECT url FROM facts
+			WHERE id = $1 AND (submitted_by IS NULL OR submitted_by = $2)`, factID, ownerID).Scan(&factURL)
 		if errors.Is(err, pgx.ErrNoRows) || isInvalidUUID(err) {
 			return nil, ErrNotFound
 		}

@@ -225,9 +225,12 @@ func (s *PostgresStore) PRISMACounts(ctx context.Context, labID string) (digeste
 			JOIN pages p ON p.id = sp.page_id
 			WHERE s.lab_id = $1
 		)
-		SELECT
-			(SELECT count(DISTINCT f.url) FROM facts f JOIN lab_urls u ON u.url = f.url WHERE f.stale_at IS NULL),
-			(SELECT count(*) FROM facts f JOIN lab_urls u ON u.url = f.url WHERE f.stale_at IS NULL)`, labID).
+		SELECT count(DISTINCT f.url), count(*)
+		FROM facts f
+		JOIN lab_urls u ON u.url = f.url
+		JOIN labs l ON l.id = $1
+		WHERE f.stale_at IS NULL
+		  AND (f.submitted_by IS NULL OR f.submitted_by = l.owner_id)`, labID).
 		Scan(&digestedPages, &digestedClaims)
 	if err != nil {
 		return 0, 0, nil, err

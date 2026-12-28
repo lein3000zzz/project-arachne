@@ -219,7 +219,7 @@ func TestMCPAskAnswersAsTheTokensUserAndKeepsTheAnswer(t *testing.T) {
 		}
 	}
 
-	if !slices.Equal(answerer.got.LabURLs, []string{"https://go.dev/doc/"}) || labService.owner != testUser.ID || answerer.got.Fresh {
+	if !slices.Equal(answerer.got.LabURLs, []string{"https://go.dev/doc/"}) || labService.owner != testUser.ID || answerer.got.OwnerID != testUser.ID || answerer.got.Fresh {
 		t.Errorf("asked %+v, labs of user %s", answerer.got, labService.owner)
 	}
 

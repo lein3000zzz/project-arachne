@@ -258,8 +258,8 @@ func TestMCPBrainAskAndScopePreview(t *testing.T) {
 			t.Errorf("brain_ask missing %q:\n%s", want, text)
 		}
 	}
-	if ansSvc.calls != 1 || !ansSvc.gotReq.LabOnly || turns.held != 1 || turns.released != 1 {
-		t.Errorf("brain_ask state mismatch: calls=%d labOnly=%v held=%d released=%d", ansSvc.calls, ansSvc.gotReq.LabOnly, turns.held, turns.released)
+	if ansSvc.calls != 1 || !ansSvc.gotReq.LabOnly || ansSvc.gotReq.OwnerID != testUser.ID || turns.held != 1 || turns.released != 1 {
+		t.Errorf("brain_ask state mismatch: calls=%d labOnly=%v owner=%q held=%d released=%d", ansSvc.calls, ansSvc.gotReq.LabOnly, ansSvc.gotReq.OwnerID, turns.held, turns.released)
 	}
 
 	// 3. brain_ask in compare mode.

@@ -159,7 +159,7 @@ func (s *PostgresStore) hydrateSnapshot(ctx context.Context, snap *TopicSnapshot
 	}
 
 	if len(snap.PageURLs) > 0 {
-		facts, changed, err := s.loadFacts(ctx, snap.PageURLs, pageTitles)
+		facts, changed, err := s.loadFacts(ctx, snap.OwnerID, snap.PageURLs, pageTitles)
 		if err != nil {
 			return err
 		}
@@ -268,9 +268,9 @@ func (s *PostgresStore) descendantLabIDs(ctx context.Context, ownerID, labID str
 	return ids, latest, nil
 }
 
-// loadFacts reads the facts of the pages, and when one of them last went stale
-// or was linked to another.
-func (s *PostgresStore) loadFacts(ctx context.Context, urls []string, pageTitles map[string]string) ([]FactSnapshot, time.Time, error) {
+// loadFacts reads the facts of the pages that the owner may see, and when one
+// of them last went stale or was linked to another.
+func (s *PostgresStore) loadFacts(ctx context.Context, ownerID string, urls []string, pageTitles map[string]string) ([]FactSnapshot, time.Time, error) {
 	var changed time.Time
 	latest := func(t *time.Time) {
 		if t != nil && t.After(changed) {
@@ -282,8 +282,9 @@ func (s *PostgresStore) loadFacts(ctx context.Context, urls []string, pageTitles
 		SELECT f.id, f.claim, f.about, f.quote, f.url, f.created_at, f.stale_at
 		FROM facts f
 		WHERE f.url = ANY($1)
+		  AND (f.submitted_by IS NULL OR f.submitted_by = $3::uuid)
 		ORDER BY f.stale_at IS NOT NULL, f.url, f.ordinal, f.id
-		LIMIT $2`, urls, maxSnapshotFacts)
+		LIMIT $2`, urls, maxSnapshotFacts, ownerID)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -526,6 +527,7 @@ func (s *PostgresStore) loadSiblings(ctx context.Context, ownerID, labID string,
 			JOIN source_pages sp ON sp.source_id = s.id
 			JOIN pages p ON p.id = sp.page_id
 			JOIN facts f ON f.url = p.url AND f.stale_at IS NULL
+			  AND (f.submitted_by IS NULL OR f.submitted_by = l.owner_id)
 			WHERE l.owner_id = $1 AND l.id <> $2 AND lower(trim(f.about)) = ANY($3)
 			ORDER BY l.name`, ownerID, labID, subjects)
 		if err != nil {

@@ -42,14 +42,15 @@ func (s *LedgerService) Changes(ctx context.Context, ownerID, labID string, sinc
 			JOIN source_pages sp ON sp.page_id = p.id
 			JOIN sources s ON s.id = sp.source_id
 			WHERE s.lab_id = $1 GROUP BY p.url),
-		lf AS (SELECT f.id, f.created_at, f.stale_at, lp.added_at FROM facts f JOIN lp USING (url))
+		lf AS (SELECT f.id, f.created_at, f.stale_at, lp.added_at FROM facts f JOIN lp USING (url)
+			WHERE f.submitted_by IS NULL OR f.submitted_by = $3)
 		SELECT
 			(SELECT count(*) FROM page_reviews r JOIN lp USING (url) WHERE r.decision = 'index' AND (r.reviewed_at > $2 OR lp.added_at > $2)),
 			(SELECT count(*) FROM lf WHERE (created_at > $2 OR added_at > $2) AND stale_at IS NULL),
 			(SELECT count(*) FROM lf WHERE stale_at > $2),
 			(SELECT count(*) FROM fact_links l JOIN lf a ON a.id = l.a JOIN lf b ON b.id = l.b
 				WHERE l.relation = 'contradict' AND l.checked_at > $2 AND a.stale_at IS NULL AND b.stale_at IS NULL)`,
-		labID, since).Scan(&c.Pages, &c.Facts, &c.Gone, &c.Contested)
+		labID, since, ownerID).Scan(&c.Pages, &c.Facts, &c.Gone, &c.Contested)
 
 	return c, err
 }

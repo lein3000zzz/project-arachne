@@ -94,7 +94,7 @@ func TestAnswerJSON(t *testing.T) {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
 
-	if !reflect.DeepEqual(answerer.got, answer.Request{Query: "goroutines", Host: "go.dev", Mode: retrieval.ModeBM25}) {
+	if !reflect.DeepEqual(answerer.got, answer.Request{Query: "goroutines", Host: "go.dev", OwnerID: testUser.ID, Mode: retrieval.ModeBM25}) {
 		t.Errorf("request = %+v", answerer.got)
 	}
 
