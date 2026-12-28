@@ -60,7 +60,7 @@ type Store interface {
 	SetPageTags(ctx context.Context, ownerID string, pageURL string, tags []string) error
 	TopicTagEvidence(ctx context.Context, ownerID string, topicID uuid.UUID) (TopicTagEvidence, error)
 	RejectTopicTag(ctx context.Context, ownerID string, topicID uuid.UUID, tag string) ([]string, error)
-	PageClaimCounts(ctx context.Context, pageURLs []string) (map[string]int, error)
+	PageClaimCounts(ctx context.Context, ownerID string, pageURLs []string) (map[string]int, error)
 	TagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL, assignedBy string) error
 	UntagPage(ctx context.Context, ownerID string, topicID uuid.UUID, pageURL string) error
 	TopicsForPage(ctx context.Context, ownerID string, pageURL string) ([]TopicSummary, error)
@@ -241,7 +241,7 @@ func (s *Service) Resolve(ctx context.Context, ownerID string, filter ScopeFilte
 		}
 		slices.Sort(allURLs)
 
-		claimCounts, err = s.store.PageClaimCounts(ctx, allURLs)
+		claimCounts, err = s.store.PageClaimCounts(ctx, ownerID, allURLs)
 		if err != nil {
 			return ScopeResolution{}, err
 		}

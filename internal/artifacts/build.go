@@ -60,7 +60,7 @@ func (s *Service) build(ownerID, labID, artifactID string, v Version) {
 		v.Sections[i].State = StateWriting
 		save()
 
-		section, sources := s.section(ctx, v.Outline.Title, v.Sections[i], urls, func() {
+		section, sources := s.section(ctx, ownerID, v.Outline.Title, v.Sections[i], urls, func() {
 			v.Sections[i].State = StateChecking
 			save()
 		})
@@ -76,9 +76,9 @@ func (s *Service) build(ownerID, labID, artifactID string, v Version) {
 
 // section writes one section from what the lab holds on it, then has its
 // claims checked; checking is called when the writing is done.
-func (s *Service) section(ctx context.Context, title string, sec Section, urls []string, checking func()) (Section, []answer.Source) {
+func (s *Service) section(ctx context.Context, ownerID, title string, sec Section, urls []string, checking func()) (Section, []answer.Source) {
 	req := answer.Request{
-		Query: sec.Heading + " " + sec.Focus, LabURLs: urls, LabOnly: true, Mode: retrieval.ModeHybrid,
+		Query: sec.Heading + " " + sec.Focus, OwnerID: ownerID, LabURLs: urls, LabOnly: true, Mode: retrieval.ModeHybrid,
 		Writing: &answer.Writing{
 			System:    sectionPrompt,
 			Task:      fmt.Sprintf("Report: %s\nSection: %s\nIt covers: %s", title, sec.Heading, sec.Focus),

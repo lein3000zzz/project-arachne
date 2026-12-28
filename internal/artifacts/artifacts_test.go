@@ -265,8 +265,8 @@ func TestAReportIsBuiltSectionBySection(t *testing.T) {
 	}
 
 	for _, req := range answers.asked {
-		if !req.LabOnly || req.Writing == nil || !strings.Contains(req.Writing.Task, "Report: Residual networks") {
-			t.Errorf("a section reads its lab alone, as a section: %+v", req)
+		if !req.LabOnly || req.OwnerID != "user-1" || req.Writing == nil || !strings.Contains(req.Writing.Task, "Report: Residual networks") {
+			t.Errorf("a section reads its lab alone, as its owner, as a section: %+v", req)
 		}
 	}
 

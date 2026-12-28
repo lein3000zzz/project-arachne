@@ -742,9 +742,11 @@ func (s *PostgresStore) ListThemes(ctx context.Context, ownerID string) ([]Theme
 					WHERE (fl.a = f.id OR fl.b = f.id)
 					  AND fl.relation = 'contradict'
 					  AND f2.stale_at IS NULL
+					  AND (f2.submitted_by IS NULL OR f2.submitted_by = $1::uuid)
 				))::int AS contested_count
 			FROM facts f
 			WHERE f.stale_at IS NULL
+			  AND (f.submitted_by IS NULL OR f.submitted_by = $1::uuid)
 			  AND f.url IN (SELECT DISTINCT url FROM lab_urls)
 			GROUP BY f.url
 		),
@@ -880,7 +882,8 @@ func (s *PostgresStore) CorpusStats(ctx context.Context, ownerID string) (Corpus
 			(SELECT count(*)::int FROM user_labs),
 			(SELECT count(*)::int FROM lab_urls),
 			(SELECT count(*)::int FROM frontier_urls),
-			(SELECT count(*)::int FROM facts f WHERE f.stale_at IS NULL AND f.url IN (SELECT url FROM lab_urls))`,
+			(SELECT count(*)::int FROM facts f WHERE f.stale_at IS NULL AND f.url IN (SELECT url FROM lab_urls)
+				AND (f.submitted_by IS NULL OR f.submitted_by = $1::uuid))`,
 		ownerID,
 	).Scan(&stats.Topics, &stats.IndexedPages, &stats.FrontierWorks, &stats.Claims)
 	if isInvalidUUID(err) {
@@ -992,6 +995,7 @@ func (s *PostgresStore) ListActiveFacts(ctx context.Context, ownerID, topicID st
 			           WHERE (fl.a = f.id OR fl.b = f.id)
 			             AND fl.relation = 'same'
 			             AND f2.stale_at IS NULL
+			             AND (f2.submitted_by IS NULL OR f2.submitted_by = $1::uuid)
 			       ), '{}'),
 			       `+submittedFact+`, f.created_at
 			FROM lab_urls lu
@@ -1027,6 +1031,7 @@ func (s *PostgresStore) ListActiveFacts(ctx context.Context, ownerID, topicID st
 			           WHERE (fl.a = f.id OR fl.b = f.id)
 			             AND fl.relation = 'same'
 			             AND f2.stale_at IS NULL
+			             AND (f2.submitted_by IS NULL OR f2.submitted_by = $1::uuid)
 			       ), '{}'),
 			       `+submittedFact+`, f.created_at
 			FROM lab_urls lu

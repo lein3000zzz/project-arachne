@@ -50,14 +50,14 @@ func (t texts) independent(stated []statement) int {
 }
 
 // textsOf reads what tells the pages given apart: their stored sketches, and
-// the sentences their facts share with each other's.
-func (s *PostgresStore) textsOf(ctx context.Context, urls []string) (texts, error) {
+// the sentences their facts, as ownerID sees them, share with each other's.
+func (s *PostgresStore) textsOf(ctx context.Context, ownerID string, urls []string) (texts, error) {
 	sketches, err := s.sketches(ctx, urls)
 	if err != nil {
 		return texts{}, err
 	}
 
-	reprints, err := s.reprints(ctx, urls)
+	reprints, err := s.reprints(ctx, ownerID, urls)
 	if err != nil {
 		return texts{}, err
 	}
@@ -68,11 +68,13 @@ func (s *PostgresStore) textsOf(ctx context.Context, urls []string) (texts, erro
 // reprints finds the pairs of pages that share reprintSentences sentences or
 // more. Only pairs of facts that were compared are looked at: a sentence in
 // two places is a claim in two places, close enough to have been asked about.
-func (s *PostgresStore) reprints(ctx context.Context, urls []string) (map[[2]string]bool, error) {
+func (s *PostgresStore) reprints(ctx context.Context, ownerID string, urls []string) (map[[2]string]bool, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT fa.url, fa.quote, fb.url, fb.quote FROM fact_links l
 		JOIN facts fa ON fa.id = l.a JOIN facts fb ON fb.id = l.b
-		WHERE fa.url = ANY($1) AND fb.url = ANY($1) AND fa.url <> fb.url AND fa.stale_at IS NULL AND fb.stale_at IS NULL`, urls)
+		WHERE fa.url = ANY($1) AND fb.url = ANY($1) AND fa.url <> fb.url AND fa.stale_at IS NULL AND fb.stale_at IS NULL
+			AND (fa.submitted_by IS NULL OR fa.submitted_by = nullif($2, '')::uuid)
+			AND (fb.submitted_by IS NULL OR fb.submitted_by = nullif($2, '')::uuid)`, urls, ownerID)
 	if err != nil {
 		return nil, err
 	}

@@ -3,6 +3,7 @@ package answer
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -361,6 +362,7 @@ func TestDecomposeCapsAtFourSubquestionsAndDetectsContestedHop(t *testing.T) {
 
 	res, err := s.Decompose(context.Background(), Request{
 		Query:   "How does Henn measure capacity across metrics?",
+		OwnerID: "lein",
 		LabURLs: []string{"https://a.dev/", "https://b.dev/"},
 		LabOnly: true,
 	})
@@ -370,6 +372,10 @@ func TestDecomposeCapsAtFourSubquestionsAndDetectsContestedHop(t *testing.T) {
 
 	if len(res.Hops) != maxSubQuestions {
 		t.Fatalf("expected subquestions capped at %d, got %d", maxSubQuestions, len(res.Hops))
+	}
+
+	if !slices.Equal(slices.Compact(ledger.owners), []string{"lein"}) {
+		t.Errorf("the hops read the ledger as %q, want who asked", ledger.owners)
 	}
 
 	if res.Hops[0].Status != HopContested || res.Hops[0].ConflictCount != 1 {

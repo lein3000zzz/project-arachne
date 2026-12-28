@@ -59,7 +59,8 @@ const (
 	maxFoundFacts = 50000
 )
 
-// Ledger is the lab's facts, its owner's alone.
+// Ledger is the lab's facts, its owner's alone: a claim an agent submitted for
+// another user is not among them, though the page is the lab's too.
 func (s *PostgresStore) Ledger(ctx context.Context, ownerID, labID string) (Ledger, error) {
 	return s.ledger(ctx, ownerID, labID, maxLabFacts)
 }
@@ -89,8 +90,9 @@ func (s *PostgresStore) ledgerWithTexts(ctx context.Context, ownerID, labID stri
 		WITH lp AS (`+labPages+`)
 		SELECT f.id, f.claim, f.about, f.quote, f.url, lp.title, lp.published_at, f.ordinal, f.stale_at IS NOT NULL
 		FROM facts f JOIN lp ON lp.url = f.url
+		WHERE f.submitted_by IS NULL OR f.submitted_by = $3
 		ORDER BY f.stale_at IS NOT NULL, f.url, f.ordinal, f.id
-		LIMIT $2`, labID, limit)
+		LIMIT $2`, labID, limit, ownerID)
 	if err != nil {
 		return Ledger{}, texts{}, err
 	}
@@ -107,7 +109,7 @@ func (s *PostgresStore) ledgerWithTexts(ctx context.Context, ownerID, labID stri
 		return Ledger{}, texts{}, err
 	}
 
-	t, err := s.relateLedger(ctx, &l)
+	t, err := s.relateLedger(ctx, ownerID, &l)
 	if err != nil {
 		return Ledger{}, texts{}, err
 	}
@@ -144,7 +146,7 @@ type factLink struct {
 
 // relateLedger groups the live facts that say the same and marks those
 // something contradicts, from the pairs compared.
-func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) (texts, error) {
+func (s *PostgresStore) relateLedger(ctx context.Context, ownerID string, l *Ledger) (texts, error) {
 	var ids []string
 	for _, f := range l.Facts {
 		if !f.Stale {
@@ -179,7 +181,7 @@ func (s *PostgresStore) relateLedger(ctx context.Context, l *Ledger) (texts, err
 		}
 	}
 
-	t, err := s.textsOf(ctx, all)
+	t, err := s.textsOf(ctx, ownerID, all)
 	if err != nil {
 		return texts{}, err
 	}

@@ -433,6 +433,7 @@ func (h *brainHandler) ask(w http.ResponseWriter, r *http.Request) {
 
 	req := answer.Request{
 		Query:   question,
+		OwnerID: user.ID,
 		LabURLs: res.PageURLs,
 		LabOnly: res.Scoped,
 		Mode:    retrieval.ModeHybrid,

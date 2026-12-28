@@ -693,8 +693,8 @@ func TestAskAutoRouteFollowUpAndSearchOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Turn 1 Ask: %v", err)
 	}
-	if t1.RoutedMode != ModeAnswer || t1.NeedsWebLookup || chat.calls != 0 || ans.answerCalls != 1 {
-		t.Fatalf("Turn 1 unexpected: mode=%s needsWeb=%v chat=%d ans=%d", t1.RoutedMode, t1.NeedsWebLookup, chat.calls, ans.answerCalls)
+	if t1.RoutedMode != ModeAnswer || t1.NeedsWebLookup || chat.calls != 0 || ans.answerCalls != 1 || ans.lastReq.OwnerID != owner {
+		t.Fatalf("Turn 1 unexpected: mode=%s needsWeb=%v chat=%d ans=%d owner=%q", t1.RoutedMode, t1.NeedsWebLookup, chat.calls, ans.answerCalls, ans.lastReq.OwnerID)
 	}
 
 	// Turn 2: anaphoric follow-up -> ContextualizeQuery triggers 1 chat call.
@@ -711,8 +711,8 @@ func TestAskAutoRouteFollowUpAndSearchOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Turn 3 Ask: %v", err)
 	}
-	if t3.RoutedMode != ModeDecompose || len(t3.Hops) != 2 || ans.decomposeCalls != 1 {
-		t.Fatalf("Turn 3 decompose unexpected: mode=%s hops=%d calls=%d", t3.RoutedMode, len(t3.Hops), ans.decomposeCalls)
+	if t3.RoutedMode != ModeDecompose || len(t3.Hops) != 2 || ans.decomposeCalls != 1 || ans.lastReq.OwnerID != owner {
+		t.Fatalf("Turn 3 decompose unexpected: mode=%s hops=%d calls=%d owner=%q", t3.RoutedMode, len(t3.Hops), ans.decomposeCalls, ans.lastReq.OwnerID)
 	}
 
 	// Turn 4: SearchOnly -> KindSearch, ModeSearch, calls Searcher only.
@@ -807,8 +807,8 @@ func TestFetchChallengeCompareAndPromote(t *testing.T) {
 	if fetched.Turn.Kind != KindWebFetch || fetched.Turn.NeedsWebLookup {
 		t.Fatalf("unexpected fetch turn: %+v", fetched.Turn)
 	}
-	if !ans.lastReq.Fresh || !ans.lastReq.LabOnly || !slices.Equal(ans.lastReq.LabURLs, web.urls) {
-		t.Fatalf("expected Fresh=true LabOnly=true LabURLs=fetchedURLs, got %+v", ans.lastReq)
+	if !ans.lastReq.Fresh || !ans.lastReq.LabOnly || ans.lastReq.OwnerID != owner || !slices.Equal(ans.lastReq.LabURLs, web.urls) {
+		t.Fatalf("expected Fresh=true LabOnly=true OwnerID=owner LabURLs=fetchedURLs, got %+v", ans.lastReq)
 	}
 	if !slices.Equal(br.pageTags["https://fresh.example/a"], []string{"fresh", "new-tag"}) ||
 		!slices.Equal(br.pageTags["https://fresh.example/b"], []string{"fresh", "new-tag"}) {
@@ -832,8 +832,8 @@ func TestFetchChallengeCompareAndPromote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompareTurn: %v", err)
 	}
-	if cmpRes.Diff.VerifiedSupportRate != 1.0 || ans.compareCalls != 1 {
-		t.Fatalf("unexpected compare result: %+v", cmpRes)
+	if cmpRes.Diff.VerifiedSupportRate != 1.0 || ans.compareCalls != 1 || ans.lastReq.OwnerID != owner {
+		t.Fatalf("unexpected compare result: %+v, asked as %q", cmpRes, ans.lastReq.OwnerID)
 	}
 	storedTurn, err := store.GetTurn(ctx, th.ID, fetched.Turn.ID)
 	if err != nil || storedTurn.Compare == nil || storedTurn.Compare.Diff.Summary == "" {

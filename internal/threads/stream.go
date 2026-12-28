@@ -220,6 +220,7 @@ func (s *Service) ask(ctx context.Context, ownerID string, threadID uuid.UUID, r
 
 		ansReq := answer.Request{
 			Query:   resolvedQuery,
+			OwnerID: ownerID,
 			LabURLs: scopedURLs(scope),
 			LabOnly: scope.Scoped,
 			Mode:    retrieval.ModeHybrid,
@@ -260,6 +261,7 @@ func (s *Service) ask(ctx context.Context, ownerID string, threadID uuid.UUID, r
 
 		ansReq := answer.Request{
 			Query:   resolvedQuery,
+			OwnerID: ownerID,
 			LabURLs: scopedURLs(scope),
 			LabOnly: scope.Scoped,
 			Mode:    retrieval.ModeHybrid,

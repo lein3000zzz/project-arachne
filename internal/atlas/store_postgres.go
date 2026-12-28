@@ -107,7 +107,7 @@ func (s *PostgresStore) Snapshot(ctx context.Context, ownerID string) (AtlasSnap
 		factLinks []FactLinkRecord
 	)
 	if len(urls) > 0 {
-		factRows, err = s.loadFacts(ctx, urls)
+		factRows, err = s.loadFacts(ctx, ownerID, urls)
 		if err != nil {
 			return AtlasSnapshot{}, err
 		}
@@ -662,14 +662,15 @@ func (s *PostgresStore) loadPageLinks(ctx context.Context, pageIDs []string) ([]
 	return out, rows.Err()
 }
 
-func (s *PostgresStore) loadFacts(ctx context.Context, urls []string) ([]FactRecord, error) {
+func (s *PostgresStore) loadFacts(ctx context.Context, ownerID string, urls []string) ([]FactRecord, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, url, claim, about, quote, ordinal
 		FROM facts
 		WHERE url = ANY($1)
 		  AND stale_at IS NULL
+		  AND (submitted_by IS NULL OR submitted_by = $3::uuid)
 		ORDER BY url, ordinal, id
-		LIMIT $2`, urls, maxAtlasFacts)
+		LIMIT $2`, urls, maxAtlasFacts, ownerID)
 	if err != nil {
 		return nil, err
 	}

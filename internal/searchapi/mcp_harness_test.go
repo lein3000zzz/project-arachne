@@ -663,8 +663,8 @@ func TestMCPCompareAnswerAndDecomposeQuestion(t *testing.T) {
 			t.Errorf("compare_answer missing %q:\n%s", want, text)
 		}
 	}
-	if !harnessSvc.gotReq.LabOnly || harnessSvc.gotLabID != labID || harnessSvc.gotUser.ID != testUser.ID {
-		t.Errorf("compare context mismatch: labOnly=%v labID=%q user=%q", harnessSvc.gotReq.LabOnly, harnessSvc.gotLabID, harnessSvc.gotUser.ID)
+	if !harnessSvc.gotReq.LabOnly || harnessSvc.gotLabID != labID || harnessSvc.gotUser.ID != testUser.ID || harnessSvc.gotReq.OwnerID != testUser.ID {
+		t.Errorf("compare context mismatch: labOnly=%v labID=%q user=%q owner=%q", harnessSvc.gotReq.LabOnly, harnessSvc.gotLabID, harnessSvc.gotUser.ID, harnessSvc.gotReq.OwnerID)
 	}
 	if harnessSvc.gotReq.Note == "" {
 		t.Errorf("expected thin coverage note to be propagated")

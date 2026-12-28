@@ -57,9 +57,11 @@ const topicSummaryCTE = `
 				WHERE (fl.a = f.id OR fl.b = f.id)
 				  AND fl.relation = 'contradict'
 				  AND f2.stale_at IS NULL
+				  AND (f2.submitted_by IS NULL OR f2.submitted_by = $1)
 			))::int AS contested_count
 		FROM facts f
 		WHERE f.stale_at IS NULL
+		  AND (f.submitted_by IS NULL OR f.submitted_by = $1)
 		  AND f.url IN (SELECT DISTINCT url FROM lab_urls)
 		GROUP BY f.url
 	),
@@ -208,7 +210,7 @@ func (s *PostgresStore) TopicPageURLs(ctx context.Context, topicIDs []uuid.UUID)
 	return out, rows.Err()
 }
 
-func (s *PostgresStore) PageClaimCounts(ctx context.Context, pageURLs []string) (map[string]int, error) {
+func (s *PostgresStore) PageClaimCounts(ctx context.Context, ownerID string, pageURLs []string) (map[string]int, error) {
 	out := make(map[string]int, len(pageURLs))
 	if len(pageURLs) == 0 {
 		return out, nil
@@ -218,7 +220,8 @@ func (s *PostgresStore) PageClaimCounts(ctx context.Context, pageURLs []string) 
 		SELECT url, count(*)::int
 		FROM facts
 		WHERE stale_at IS NULL AND url = ANY($1::text[])
-		GROUP BY url`, pageURLs)
+		  AND (submitted_by IS NULL OR submitted_by = $2)
+		GROUP BY url`, pageURLs, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -486,8 +489,9 @@ func (s *PostgresStore) TopicTagEvidence(ctx context.Context, ownerID string, to
 		WHERE f.stale_at IS NULL
 		  AND f.about <> ''
 		  AND f.url IN (SELECT url FROM lab_urls)
+		  AND (f.submitted_by IS NULL OR f.submitted_by = $2)
 		ORDER BY f.created_at DESC
-		LIMIT 200`, topicID.String())
+		LIMIT 200`, topicID.String(), ownerID)
 	if err != nil {
 		return TopicTagEvidence{}, err
 	}

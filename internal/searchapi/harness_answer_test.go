@@ -142,7 +142,7 @@ func TestHarnessCompareSuccessAndContextPropagation(t *testing.T) {
 		t.Errorf("context propagation: user=%+v labID=%q", svc.gotUser, svc.gotLabID)
 	}
 
-	if svc.gotReq.Query != "How do goroutines work?" || !svc.gotReq.LabOnly || svc.gotReq.Mode != retrieval.ModeHybrid || len(svc.gotReq.LabURLs) != 1 {
+	if svc.gotReq.Query != "How do goroutines work?" || !svc.gotReq.LabOnly || svc.gotReq.OwnerID != testUser.ID || svc.gotReq.Mode != retrieval.ModeHybrid || len(svc.gotReq.LabURLs) != 1 {
 		t.Errorf("answer request = %+v", svc.gotReq)
 	}
 

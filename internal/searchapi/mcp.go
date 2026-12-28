@@ -417,7 +417,7 @@ func (t *mcpTools) ask(ctx context.Context, user auth.User, call *mcp.CallToolRe
 
 	progress := progressOf(ctx, call)
 
-	req := answer.Request{Query: strings.TrimSpace(in.Question), Mode: retrieval.ModeHybrid}
+	req := answer.Request{Query: strings.TrimSpace(in.Question), OwnerID: user.ID, Mode: retrieval.ModeHybrid}
 	if req.Query == "" {
 		return "", retrieval.ErrEmptyQuery
 	}
