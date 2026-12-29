@@ -11,6 +11,7 @@ import (
 	"web-crawler/internal/auth"
 	"web-crawler/internal/harness"
 	"web-crawler/internal/labs"
+	"web-crawler/internal/llm"
 	"web-crawler/internal/topicagent"
 
 	"go.uber.org/zap"
@@ -284,6 +285,21 @@ func (h *topicAgentHandler) writeError(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "topic agent request failed"})
 }
 
+func polishStatus(err error) int {
+	switch {
+	case errors.Is(err, llm.ErrNoModel):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, llm.ErrQuota):
+		return http.StatusPaymentRequired
+	case errors.Is(err, llm.ErrRateLimit):
+		return http.StatusTooManyRequests
+	case errors.Is(err, context.DeadlineExceeded):
+		return http.StatusGatewayTimeout
+	default:
+		return http.StatusBadGateway
+	}
+}
+
 func mapTopicAgentError(err error) error {
 	switch {
 	case errors.Is(err, labs.ErrNotFound), errors.Is(err, topicagent.ErrNotFound):
@@ -294,6 +310,8 @@ func mapTopicAgentError(err error) error {
 		return statusError{http.StatusConflict, err}
 	case errors.Is(err, topicagent.ErrUnavailable):
 		return statusError{http.StatusServiceUnavailable, err}
+	case errors.Is(err, topicagent.ErrPolish):
+		return statusError{polishStatus(err), err}
 	default:
 		return err
 	}

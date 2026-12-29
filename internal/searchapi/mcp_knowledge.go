@@ -109,6 +109,7 @@ func (t *mcpTools) knowledgeConcepts(ctx context.Context, user auth.User, _ *mcp
 			TopicIDs:      in.TopicIDs,
 			DriverName:    strings.TrimSpace(in.DriverName),
 			Model:         strings.TrimSpace(in.Model),
+			ByAgent:       true,
 		}
 		if in.Summary != nil {
 			ci.Summary = *in.Summary
@@ -329,6 +330,7 @@ func (t *mcpTools) knowledgeGraph(ctx context.Context, user auth.User, _ *mcp.Ca
 			Rationale:     strings.TrimSpace(in.Rationale),
 			Authorship:    strings.TrimSpace(in.Authorship),
 			Confidence:    in.Confidence,
+			ByAgent:       true,
 		}))
 		if err != nil {
 			return "", t.knowledgeFailed(err)

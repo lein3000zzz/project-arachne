@@ -137,7 +137,7 @@ func TestBriefKeepsLeadsApart(t *testing.T) {
 	ctx := context.Background()
 	lab := uuid.New()
 	leads := &fakeLeads{leads: knowledge.Leads{Notice: knowledge.LeadsNotice, Concepts: []knowledge.LeadConcept{{ID: "c1", Title: "Laser drift", SourceURLs: []string{"https://lead.example/"}}}}}
-	scope := &fakeBrainResolver{res: brain.ScopeResolution{Scoped: true, PageURLs: []string{"https://a.example/"}, MatchingPages: 1}}
+	scope := &fakeBrainResolver{res: brain.ScopeResolution{Scoped: true, PageURLs: []string{"https://a.example/"}, ExcludedURLs: []string{"https://old.example/"}, MatchingPages: 1}}
 	search := &fakeSearcher{}
 	svc := NewBriefService(search, WithBrain(scope), WithLeads(leads))
 
@@ -147,7 +147,7 @@ func TestBriefKeepsLeadsApart(t *testing.T) {
 		t.Fatalf("brief = %+v, %v", brief, err)
 	}
 	if g := leads.got; leads.owner != "u" || g.Query != "why drift" || !slices.Equal(g.TopicIDs, []string{lab.String()}) || !g.MatchAll ||
-		!slices.Equal(g.IncludeTags, req.IncludeTags) || !slices.Equal(g.ExcludeTags, req.ExcludeTags) || !slices.Equal(g.PageURLs, scope.res.PageURLs) {
+		!slices.Equal(g.IncludeTags, req.IncludeTags) || !slices.Equal(g.ExcludeTags, req.ExcludeTags) || !slices.Equal(g.PageURLs, scope.res.PageURLs) || !slices.Equal(g.ExcludedURLs, scope.res.ExcludedURLs) {
 		t.Errorf("leads asked for %+v", g)
 	}
 

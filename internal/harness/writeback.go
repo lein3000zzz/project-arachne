@@ -296,7 +296,7 @@ func (g *Gate) SubmitClaims(ctx context.Context, userID string, sub ClaimSubmiss
 
 	for i, c := range sub.Claims {
 		pageURL := strings.TrimSpace(c.URL)
-		claimText := strings.TrimSpace(c.Claim)
+		claimText := facts.CapClaim(c.Claim)
 		about := strings.TrimSpace(c.About)
 		quote := strings.TrimSpace(c.Quote)
 
@@ -371,8 +371,10 @@ func (g *Gate) SubmitClaims(ctx context.Context, userID string, sub ClaimSubmiss
 			Ordinal:   matchedChunk.Ordinal,
 			Claim:     claimText,
 			About:     about,
-			Quote:     matchedQuote,
-			Model:     formatModelTag(agentName, modelName),
+			// As facts are quoted: a line break kept would not be found in the next
+			// version of the page.
+			Quote: facts.Normalize(matchedQuote),
+			Model: formatModelTag(agentName, modelName),
 		})
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {

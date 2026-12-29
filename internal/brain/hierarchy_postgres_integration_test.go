@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"web-crawler/internal/database/dbtest"
 
@@ -160,6 +161,9 @@ func TestMergeThemesMovesAFullyPopulatedTopic(t *testing.T) {
 	f.exec(`INSERT INTO lab_hypotheses (lab_id, owner_id, statement) VALUES ($1, $2, 'h')`, source, f.owner)
 	f.exec(`INSERT INTO lab_matrices (lab_id, owner_id, title) VALUES ($1, $2, 'm')`, source, f.owner)
 	f.exec(`INSERT INTO lab_questions (lab_id, question, gap) VALUES ($1, 'both?', 'target gap'), ($2, 'both?', 'source gap'), ($2, 'source?', '')`, target, source)
+	f.exec(`INSERT INTO question_resolutions (owner_id, question_key, question, status, hidden_in) VALUES
+		($1, 'both', 'both?', 'resolved', ARRAY[$2, $3, $4]::uuid[]), ($1, 'source', 'source?', 'dismissed', ARRAY[$3]::uuid[]),
+		($1, 'other', 'other?', 'resolved', ARRAY[$4]::uuid[]), ($1, 'open', 'open?', 'open', '{}')`, f.owner, target, source, other)
 	f.exec(`INSERT INTO fact_lab_state (lab_id, signature) VALUES ($1, 's1'), ($2, 's2')`, target, source)
 	f.exec(`INSERT INTO topic_entries (lab_id, title, summary) VALUES ($1, 'Source Topic', 'kept')`, source)
 	f.exec(`INSERT INTO topic_pages (lab_id, page_url) VALUES ($1, 'https://t/both'), ($2, 'https://t/both'), ($2, 'https://t/source')`, target, source)
@@ -229,6 +233,11 @@ func TestMergeThemesMovesAFullyPopulatedTopic(t *testing.T) {
 	f.want("focused run", []string{doiDst + " " + sharedSubDst}, `SELECT focus_work || ' ' || focus_subtopic FROM research_runs WHERE id = $1`, focused)
 
 	f.want("questions", []string{"both? target gap", "source? "}, `SELECT question || ' ' || gap FROM lab_questions WHERE lab_id = $1 ORDER BY question`, target)
+	hidden := []string{target, other}
+	slices.Sort(hidden)
+	f.want("labs whose gaps a resolution hid", []string{"both " + strings.Join(hidden, ","), "open ", "other " + other, "source " + target}, `
+		SELECT question_key || ' ' || coalesce((SELECT string_agg(l::text, ',' ORDER BY l::text COLLATE "C") FROM unnest(hidden_in) l), '')
+		FROM question_resolutions ORDER BY question_key`)
 	f.want("relation watermark", []string{}, `SELECT signature FROM fact_lab_state`)
 	f.want("topic entry", []string{"Target Topic kept"}, `SELECT title || ' ' || summary FROM topic_entries WHERE lab_id = $1`, target)
 	f.want("topic pages", []string{"https://t/both", "https://t/source"}, `SELECT page_url FROM topic_pages WHERE lab_id = $1 ORDER BY page_url`, target)
@@ -267,6 +276,19 @@ func TestMergeThemesKeepsOneOfTwoBriefingsThatEndUpWithOneKey(t *testing.T) {
 	}
 
 	f.want("briefings", []string{"conflict:" + f.target.String()}, `SELECT dedupe_key FROM agent_briefings`)
+}
+
+func TestMergeThemesLeavesWhatCounterEvidenceQuotes(t *testing.T) {
+	f := newMergeFixture(t)
+	f.exec(`INSERT INTO agent_briefings (owner_id, lab_id, kind, title, body, action_prompt) VALUES
+		($1, $2, 'counter_evidence', 'On “Source Topic is slow”', 'https://a.dev/Source Topic', 'Research whether "Source Topic is slow" holds in Source Topic. Start from: https://a.dev/Source Topic')`, f.owner, f.source.String())
+
+	if _, err := NewPostgresStore(f.pool).MergeThemes(context.Background(), f.owner, f.target, f.source); err != nil {
+		t.Fatalf("MergeThemes: %v", err)
+	}
+
+	f.want("briefing", []string{`On “Source Topic is slow”|https://a.dev/Source Topic|Research whether "Source Topic is slow" holds in Target Topic. Start from: https://a.dev/Source Topic`},
+		`SELECT title || '|' || body || '|' || action_prompt FROM agent_briefings WHERE lab_id = $1`, f.target.String())
 }
 
 func TestMergeThemesOfAnotherOwnerChangesNothing(t *testing.T) {

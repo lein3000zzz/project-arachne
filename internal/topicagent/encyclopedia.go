@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -119,6 +120,8 @@ type TopicSnapshot struct {
 	Facts      []FactSnapshot
 	Works      []WorkSnapshot
 	Siblings   []SiblingTopic
+	// The themes nested in it, at any depth: their pages and facts are its own.
+	Nested     []string
 	Entry      *TopicEntry
 	LatestData time.Time
 }
@@ -189,7 +192,7 @@ func CompileDeterministic(snapshot TopicSnapshot) TopicEntry {
 		Wikilinks:    wikilinks,
 		Version:      1,
 		UpdatedAt:    time.Now().UTC(),
-		UpdatedBy:    "deterministic",
+		UpdatedBy:    updatedByCompiler,
 	}
 }
 
@@ -232,9 +235,25 @@ type synthesisJSON struct {
 	BodyMarkdown string `json:"body_markdown"`
 }
 
+// polishError is an ErrPolish. Users read its text, so what the provider said,
+// and where it is, stays in the cause.
+type polishError struct{ cause error }
+
+func (e *polishError) Error() string {
+	for _, known := range []error{llm.ErrNoModel, llm.ErrQuota, llm.ErrRateLimit, llm.ErrAuth, context.DeadlineExceeded} {
+		if errors.Is(e.cause, known) {
+			return ErrPolish.Error() + ": " + known.Error()
+		}
+	}
+	return ErrPolish.Error()
+}
+
+func (e *polishError) Unwrap() []error { return []error{ErrPolish, e.cause} }
+
 // SynthesizeEntry asks the chat model in one compact call to polish the Living
-// Encyclopedia overview while keeping strict [1]..[N] citations. If the model is
-// nil, fails, or returns empty content, it falls back cleanly to CompileDeterministic.
+// Encyclopedia overview while keeping strict [1]..[N] citations. Without a model
+// or evidence to polish it is CompileDeterministic; a model that fails, or returns
+// no article, is an error.
 func SynthesizeEntry(ctx context.Context, chat llm.Client, snapshot TopicSnapshot, intent Intent) (TopicEntry, error) {
 	base := CompileDeterministic(snapshot)
 	liveFacts := filterLiveFacts(snapshot.Facts)
@@ -259,12 +278,12 @@ func SynthesizeEntry(ctx context.Context, chat llm.Client, snapshot TopicSnapsho
 		JSON:        true,
 	}, nil)
 	if err != nil {
-		return base, nil
+		return TopicEntry{}, &polishError{err}
 	}
 
 	summary, body, ok := parseSynthesisResponse(resp.Text)
 	if !ok {
-		return base, nil
+		return TopicEntry{}, &polishError{errors.New("the reply holds no article")}
 	}
 
 	if summary == "" {
@@ -297,9 +316,9 @@ func SynthesizeEntry(ctx context.Context, chat llm.Client, snapshot TopicSnapsho
 	}
 
 	modelName := strings.TrimSpace(llm.ModelOf(scopedCtx, chat))
-	updatedBy := "llm"
+	updatedBy := updatedByPolish
 	if modelName != "" {
-		updatedBy = "llm:" + modelName
+		updatedBy += ":" + modelName
 	}
 
 	out := base

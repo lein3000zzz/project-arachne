@@ -354,11 +354,11 @@ func (s *Service) FetchAndAnswer(ctx context.Context, ownerID string, threadID u
 		return FetchResult{}, err
 	}
 
-	question, err := resolveFetchQuestion(req, existingTurns)
+	question, asked, err := resolveFetchQuestion(req, existingTurns)
 	if err != nil {
 		return FetchResult{}, err
 	}
-	leadsNote := s.leadsNote(ctx, ownerID, question, thread.liveTopics(), thread.IncludeTags, thread.ExcludeTags, brain.ScopeResolution{Match: thread.MatchMode})
+	leadsNote := s.fetchLeadsNote(ctx, ownerID, question, asked, thread)
 
 	tags := nonNilStrings(brain.NormalizeTags(req.Tags))
 	started := time.Now()
@@ -872,8 +872,8 @@ func (s *Service) autoTagFetchedPages(ctx context.Context, ownerID, query string
 // resolveScope finds the pages a thread's questions are answered from. Without
 // the topics it was scoped to, a thread has none, rather than all there are.
 func (s *Service) resolveScope(ctx context.Context, ownerID string, thread Thread, includeTags, excludeTags []string) (brain.ScopeResolution, error) {
-	matchMode, topicIDs := brain.NormalizeMatch(thread.MatchMode), thread.liveTopics()
-	if len(thread.MissingTopicIDs) > 0 && (matchMode == brain.MatchAll || len(topicIDs)+len(includeTags) == 0) {
+	matchMode := brain.NormalizeMatch(thread.MatchMode)
+	if thread.scopeDeleted(includeTags) {
 		return brain.ScopeResolution{Scoped: true, Match: matchMode, PageURLs: []string{}, Summary: "a deleted topic · 0 sources"}, nil
 	}
 	if s.brain == nil {
@@ -881,7 +881,7 @@ func (s *Service) resolveScope(ctx context.Context, ownerID string, thread Threa
 	}
 
 	return s.brain.Resolve(ctx, ownerID, brain.ScopeFilter{
-		Include:     topicIDs,
+		Include:     thread.liveTopics(),
 		IncludeTags: includeTags,
 		ExcludeTags: excludeTags,
 		Match:       matchMode,
@@ -925,6 +925,21 @@ func (s *Service) saveTurnAndTitle(ctx context.Context, ownerID string, thread T
 
 func (t Thread) liveTopics() []uuid.UUID {
 	return slices.DeleteFunc(slices.Clone(t.IncludeTopicIDs), func(id uuid.UUID) bool { return slices.Contains(t.MissingTopicIDs, id) })
+}
+
+// scopeDeleted says whether nothing is left of the scope for want of topics since
+// deleted.
+func (t Thread) scopeDeleted(includeTags []string) bool {
+	return len(t.MissingTopicIDs) > 0 &&
+		(brain.NormalizeMatch(t.MatchMode) == brain.MatchAll || len(t.liveTopics())+len(includeTags) == 0)
+}
+
+// scopeTags is the thread's own tags with those a question names inline.
+func (t Thread) scopeTags(question string) (include, exclude []string) {
+	_, inlineInclude, inlineExclude := ParseInlineTags(question)
+
+	return brain.NormalizeTags(append(slices.Clone(t.IncludeTags), inlineInclude...)),
+		brain.NormalizeTags(append(slices.Clone(t.ExcludeTags), inlineExclude...))
 }
 
 func cleanScopeTopics(ids []uuid.UUID) ([]uuid.UUID, error) {
@@ -978,39 +993,57 @@ func nextTurnSeq(turns []Turn) int {
 	return maxSeq + 1
 }
 
-func resolveFetchQuestion(req FetchRequest, turns []Turn) (string, error) {
+// resolveFetchQuestion is the question to look up, and the text it was asked in,
+// inline tags and all. A question given for a turn may come without the tags the
+// turn was asked with.
+func resolveFetchQuestion(req FetchRequest, turns []Turn) (question, asked string, err error) {
 	if q := strings.TrimSpace(req.Question); q != "" {
+		asked = q
+		if i := slices.IndexFunc(turns, func(t Turn) bool { return req.TurnID != nil && t.ID == *req.TurnID }); i >= 0 {
+			asked += " " + askedAs(turns, i)
+		}
 		clean, _, _ := ParseInlineTags(q)
 		if clean != "" {
-			return clean, nil
+			return clean, asked, nil
 		}
-		return q, nil
+		return q, asked, nil
 	}
 
 	if req.TurnID != nil && *req.TurnID != uuid.Nil {
-		for _, t := range turns {
+		for i, t := range turns {
 			if t.ID == *req.TurnID {
 				if q := strings.TrimSpace(t.ResolvedQuery); q != "" {
-					return q, nil
+					return q, askedAs(turns, i), nil
 				}
 				if q := strings.TrimSpace(t.Question); q != "" {
-					return q, nil
+					return q, q, nil
 				}
 			}
 		}
-		return "", ErrTurnNotFound
+		return "", "", ErrTurnNotFound
 	}
 
 	for i := len(turns) - 1; i >= 0; i-- {
 		if q := strings.TrimSpace(turns[i].ResolvedQuery); q != "" {
-			return q, nil
+			return q, askedAs(turns, i), nil
 		}
 		if q := strings.TrimSpace(turns[i].Question); q != "" {
-			return q, nil
+			return q, q, nil
 		}
 	}
 
-	return "", fmt.Errorf("%w: question or turn_id is required", ErrInvalid)
+	return "", "", fmt.Errorf("%w: question or turn_id is required", ErrInvalid)
+}
+
+// askedAs is the text turn i was asked in. A web lookup keeps it without its
+// tags, so that is the text of the turn it looked up.
+func askedAs(turns []Turn, i int) string {
+	for j := i; j >= 0; j-- {
+		if turns[j].Kind != KindWebFetch && turns[j].ResolvedQuery == turns[i].ResolvedQuery {
+			return turns[j].Question
+		}
+	}
+	return turns[i].Question
 }
 
 func resolveChallengeClaim(req ChallengeRequest, turns []Turn) (claim, contextText string, err error) {

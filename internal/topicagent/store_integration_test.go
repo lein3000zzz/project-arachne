@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 	"web-crawler/internal/database/dbtest"
 	"web-crawler/internal/labs"
 	"web-crawler/internal/weblookup"
@@ -98,18 +97,25 @@ func TestRefreshEntryYieldsToWhoeverWroteFirst(t *testing.T) {
 	lab := id(t, pool, `INSERT INTO labs (owner_id, name) VALUES ($1, 'Raft') RETURNING id::text`, owner)
 	store := NewPostgresStore(pool)
 
-	if _, err := store.UpsertEntry(ctx, owner, TopicEntry{LabID: lab, Title: "T", BodyMarkdown: "old"}); err != nil {
-		t.Fatal(err)
-	}
-	refresh := func(body string, version int) TopicEntry {
+	save := func(body, by string, version int) TopicEntry {
 		t.Helper()
-		got, err := store.RefreshEntry(ctx, owner, TopicEntry{LabID: lab, Title: "T", BodyMarkdown: body, UpdatedAt: time.Now()}, version)
+		got, err := store.RefreshEntry(ctx, owner, TopicEntry{LabID: lab, Title: "T", BodyMarkdown: body, UpdatedBy: by}, version)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return got
 	}
+	refresh := func(body string, version int) TopicEntry {
+		t.Helper()
+		return save(body, "", version)
+	}
 
+	if got := refresh("old", 0); got.Version != 1 || got.BodyMarkdown != "old" || got.UpdatedBy != updatedByCompiler {
+		t.Errorf("the first: %+v", got)
+	}
+	if got := refresh("late", 0); got.Version != 1 || got.BodyMarkdown != "old" {
+		t.Errorf("overtaken by the first: %+v", got)
+	}
 	if got := refresh("fresh", 1); got.Version != 2 || got.BodyMarkdown != "fresh" {
 		t.Errorf("unopposed: %+v", got)
 	}
@@ -117,13 +123,110 @@ func TestRefreshEntryYieldsToWhoeverWroteFirst(t *testing.T) {
 		t.Errorf("overtaken by another refresh: %+v", got)
 	}
 
-	if _, err := store.UpsertEntry(ctx, owner, TopicEntry{LabID: lab, Title: "T", BodyMarkdown: "agent's", UpdatedBy: "driver/m"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, version := range []int{2, 3} {
+	exec(t, pool, `UPDATE topic_entries SET body_markdown = 'agent''s', updated_by = 'driver/m', version = version + 1`)
+	for _, version := range []int{0, 2, 3} {
 		if got := refresh("late", version); got.Version != 3 || got.UpdatedBy != "driver/m" {
 			t.Errorf("an agent's entry was replaced from v%d: %+v", version, got)
 		}
+	}
+
+	if got := save("polished", "llm:m", 2); got.Version != 3 || got.UpdatedBy != "driver/m" {
+		t.Errorf("polished from an older one: %+v", got)
+	}
+	if got := save("polished", "llm:m", 3); got.Version != 4 || got.BodyMarkdown != "polished" || got.UpdatedBy != "llm:m" {
+		t.Errorf("polished: %+v", got)
+	}
+	if got := refresh("rebuilt", 4); got.Version != 5 || got.BodyMarkdown != "rebuilt" || got.UpdatedBy != updatedByCompiler {
+		t.Errorf("rebuilt over the server's own polish: %+v", got)
+	}
+}
+
+func TestARefreshedBriefingDismissesTheUnreadOnesOfItsTopicAndKind(t *testing.T) {
+	pool := dbtest.NewPool(t)
+	ctx := context.Background()
+	owner := id(t, pool, `INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id::text`)
+	other := id(t, pool, `INSERT INTO users (username, password_hash) VALUES ('bob', 'x') RETURNING id::text`)
+	lab := id(t, pool, `INSERT INTO labs (owner_id, name) VALUES ($1, 'Raft') RETURNING id::text`, owner)
+	second := id(t, pool, `INSERT INTO labs (owner_id, name) VALUES ($1, 'Paxos') RETURNING id::text`, owner)
+	store := NewPostgresStore(pool)
+
+	save := func(owner, lab, kind, key string) string {
+		t.Helper()
+		saved, err := store.SaveBriefings(ctx, []Briefing{{OwnerID: owner, LabID: lab, Kind: kind, Title: key, Body: "B", DedupeKey: key}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(saved) == 0 {
+			return ""
+		}
+		return saved[0].ID
+	}
+
+	read := save(owner, lab, BriefingConflictFound, "c0")
+	if _, err := store.SetBriefingStatus(ctx, owner, read, BriefingRead); err != nil {
+		t.Fatal(err)
+	}
+	save(owner, lab, BriefingConflictFound, "c1")
+	save(owner, lab, BriefingFrontierUpdate, "f1")
+	save(owner, lab, BriefingCounterEvidence, "e1")
+	save(owner, second, BriefingConflictFound, "s1")
+	save(other, "", BriefingConflictFound, "b1")
+	save(owner, lab, BriefingConflictFound, "c2")
+	save(owner, lab, BriefingFrontierUpdate, "f2")
+	save(owner, lab, BriefingCounterEvidence, "e2")
+	unread := func(when, want string) {
+		t.Helper()
+		if got := id(t, pool, `SELECT string_agg(title, ' ' ORDER BY title) FROM agent_briefings WHERE status = 'unread'`); got != want {
+			t.Errorf("%s: unread %q, want %q", when, got, want)
+		}
+	}
+	unread("each topic's last", "b1 c2 e1 e2 f2 s1")
+
+	if again := save(owner, lab, BriefingConflictFound, "c2"); again != "" {
+		t.Errorf("saved twice: %s", again)
+	}
+	unread("nothing new", "b1 c2 e1 e2 f2 s1")
+
+	back := save(owner, lab, BriefingConflictFound, "c1")
+	unread("the topic as it stood before", "b1 c1 e1 e2 f2 s1")
+
+	// What the user has seen is not told again, and what is out of date goes.
+	if _, err := store.SetBriefingStatus(ctx, owner, back, BriefingDismissed); err != nil {
+		t.Fatal(err)
+	}
+	save(owner, lab, BriefingConflictFound, "c2")
+	save(owner, lab, BriefingConflictFound, "c1")
+	unread("dismissed by the user", "b1 e1 e2 f2 s1")
+	save(owner, lab, BriefingConflictFound, "c2")
+	save(owner, lab, BriefingConflictFound, "c0")
+	unread("read by the user", "b1 e1 e2 f2 s1")
+}
+
+func TestNestedThemesAreNoBridge(t *testing.T) {
+	pool := dbtest.NewPool(t)
+	ctx := context.Background()
+	owner := id(t, pool, `INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id::text`)
+	exec(t, pool, `INSERT INTO pages (url, host, status) VALUES ('https://a.example/', 'a.example', 200)`)
+	labs := map[string]string{}
+	for _, name := range []string{"root", "child", "leaf", "other"} {
+		labs[name] = id(t, pool, `INSERT INTO labs (owner_id, name) VALUES ($1, $2) RETURNING id::text`, owner, name)
+		exec(t, pool, `INSERT INTO topic_pages (lab_id, page_url) VALUES ($1, 'https://a.example/')`, labs[name])
+	}
+	for parent, child := range map[string]string{"root": "child", "child": "leaf"} {
+		exec(t, pool, `INSERT INTO theme_relations (parent_id, child_id, owner_id, relation) VALUES ($1, $2, $3, 'contains')`, labs[parent], labs[child], owner)
+	}
+
+	saved, err := NewService(NewPostgresStore(pool)).ScanAndSaveBriefings(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range saved {
+		if b.Kind == BriefingCrossTopicBridge && !strings.Contains(b.Title, "[[other]]") {
+			t.Errorf("bridges a topic to its own: %s", b.Title)
+		}
+	}
+	if len(saved) != 3 {
+		t.Errorf("%d briefings, want other's three bridges: %+v", len(saved), saved)
 	}
 }
 

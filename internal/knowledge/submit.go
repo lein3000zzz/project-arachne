@@ -11,12 +11,14 @@ import (
 // SubmitConcept stores a concept an outside agent hands in, and says whether it
 // is new. It is agent_verified and rests on facts of the owner's ledger alone:
 // their pages are its sources, and what counts for independent texts. An agent
-// may bring its own concept up to date, never anyone else's.
+// may bring its own concept up to date, never anyone else's, and asks no
+// question the owner closed.
 func (s *Service) SubmitConcept(ctx context.Context, ownerID string, in ConceptInput) (Concept, bool, error) {
 	ownerID = strings.TrimSpace(ownerID)
 	in.Kind = cmp.Or(strings.ToLower(strings.TrimSpace(in.Kind)), KindConcept)
 	in.Authorship = AuthorshipAgentVerified
 	in.EpistemicStatus = ""
+	in.ByAgent = true
 	for i, id := range in.FactIDs {
 		in.FactIDs[i] = strings.ToLower(id)
 	}

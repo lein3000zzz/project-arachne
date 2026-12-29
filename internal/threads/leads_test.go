@@ -143,6 +143,67 @@ func TestThreadsAskForLeadsInTheirScope(t *testing.T) {
 	}
 }
 
+func TestAWebLookupAsksForLeadsInTheScopeOfItsQuestion(t *testing.T) {
+	ctx := context.Background()
+	owner := uuid.NewString()
+	gone, live := uuid.New(), uuid.New()
+	scope := newFakeBrain(brain.ScopeResolution{Scoped: true, MatchingPages: 1, PageURLs: []string{"https://a.example/"}, ExcludedURLs: []string{"https://x.example/"}})
+	store := newMemStore()
+	leads := &fakeLeads{leads: someLeads()}
+	ans := &fakeAnswer{res: answer.Result{Answer: "x [1]", Sources: []answer.Source{{N: 1}}}}
+	svc := NewService(Deps{Store: store, Brain: scope, Answer: ans, Leads: leads, WebLookup: &fakeWebLookup{urls: []string{"https://w.example/"}}})
+
+	thread, err := svc.Create(ctx, owner, CreateRequest{IncludeTags: []string{"own"}, IncludeTopicIDs: []uuid.UUID{live}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, err := svc.Ask(ctx, owner, thread.ID, AskRequest{Question: "Why drift? #physics -#draft"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fetch := func(id uuid.UUID, req FetchRequest) {
+		t.Helper()
+		leads.got = knowledge.LeadsRequest{}
+		if _, err := svc.FetchAndAnswer(ctx, owner, id, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, req := range map[string]FetchRequest{
+		"a turn":                  {TurnID: &asked.ID},
+		"its text":                {Question: "Why drift? #physics -#draft"},
+		"a turn, its tags lifted": {Question: "Why drift?", TurnID: &asked.ID},
+	} {
+		fetch(thread.ID, req)
+		if g := leads.got; g.Query != "Why drift?" || !slices.Equal(g.TopicIDs, []string{live.String()}) || !slices.Equal(g.IncludeTags, []string{"own", "physics"}) ||
+			!slices.Equal(g.ExcludeTags, []string{"draft"}) || !slices.Equal(g.PageURLs, scope.resolution.PageURLs) || !slices.Equal(g.ExcludedURLs, scope.resolution.ExcludedURLs) {
+			t.Errorf("looked up by %s, leads asked for %+v", name, g)
+		}
+	}
+
+	// The last turn is a web lookup now, which keeps the question without its tags.
+	if fetch(thread.ID, FetchRequest{}); !slices.Equal(leads.got.ExcludeTags, []string{"draft"}) {
+		t.Errorf("looked up again, leads asked for %+v", leads.got)
+	}
+
+	orphan, err := svc.Create(ctx, owner, CreateRequest{IncludeTopicIDs: []uuid.UUID{gone}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	lost := store.threads[orphan.ID]
+	lost.MissingTopicIDs = []uuid.UUID{gone}
+	store.threads[orphan.ID] = lost
+	store.mu.Unlock()
+
+	if fetch(orphan.ID, FetchRequest{Question: "Why drift?"}); leads.got.Query != "" || ans.lastReq.Note != "" {
+		t.Errorf("scoped to a deleted topic, leads asked for %+v", leads.got)
+	}
+	if fetch(orphan.ID, FetchRequest{Question: "Why drift? #physics"}); !slices.Equal(leads.got.IncludeTags, []string{"physics"}) {
+		t.Errorf("with a tag beside it, leads asked for %+v", leads.got)
+	}
+}
+
 func TestADeletedTopicNeverWidensAScope(t *testing.T) {
 	gone, live := uuid.New(), uuid.New()
 	everything := newFakeBrain(brain.ScopeResolution{MatchingPages: 9})

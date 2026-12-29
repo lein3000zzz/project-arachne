@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 	"web-crawler/internal/answer"
+	"web-crawler/internal/facts"
 	"web-crawler/internal/retrieval"
 )
 
@@ -481,6 +482,31 @@ func TestSubmitClaimsRejectsUnsupportedAndUnauthorizedClaims(t *testing.T) {
 	}
 	if resB.Accepted != 0 || resB.Rejected != 1 || resB.Decisions[0].Reason != "source not accessible to user" {
 		t.Fatalf("expected ownership rejection for user-b, got %+v", resB)
+	}
+}
+
+func TestSubmittedClaimsAreKeptAsExtractedOnesAre(t *testing.T) {
+	store := newMemWritebackStore()
+	text := "Latency dropped from 120ms\nto 34ms after index quanti-\nzation. " + strings.Repeat("Latency dropped again. ", 40)
+	store.chunks["https://paper.example/1"] = []IndexedChunk{{IndexHash: "h", Text: text}}
+
+	res, err := NewGate(store, store, store, store).SubmitClaims(context.Background(), "u", ClaimSubmission{Claims: []ClaimInput{
+		{URL: "https://paper.example/1", Claim: "Latency dropped from 120ms\n to 34ms.", Quote: "latency dropped from 120ms to 34ms after index"},
+		{URL: "https://paper.example/1", Claim: strings.Repeat("latency dropped again ", 40), Quote: "Latency dropped again."},
+	}})
+	if err != nil || res.Accepted != 2 {
+		t.Fatalf("%+v, %v", res, err)
+	}
+
+	broken, long := store.written[0], store.written[1]
+	if broken.Quote != "Latency dropped from 120ms to 34ms after index" || !strings.Contains(facts.Normalize(text), broken.Quote) || broken.Claim != "Latency dropped from 120ms to 34ms." {
+		t.Errorf("a quote over a line break: %+v", broken)
+	}
+	if q := res.Decisions[0].VerifiedQuote; q != "Latency dropped from 120ms\nto 34ms after index" {
+		t.Errorf("told of the quote %q, not in the page's words", q)
+	}
+	if n := len([]rune(long.Claim)); n != 400 || res.Decisions[1].Claim != long.Claim {
+		t.Errorf("a claim of %d runes was kept, and told of as %d", n, len([]rune(res.Decisions[1].Claim)))
 	}
 }
 

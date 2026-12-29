@@ -36,8 +36,9 @@ type LeadsRequest struct {
 	IncludeTags []string
 	ExcludeTags []string
 	MatchAll    bool
-	// The pages the scope resolved to.
-	PageURLs []string
+	// The pages the scope resolved to, and those it leaves out.
+	PageURLs     []string
+	ExcludedURLs []string
 	// Leave out what is in scope but has nothing to do with the query.
 	MatchedOnly bool
 	// Zero takes the default.
@@ -143,12 +144,17 @@ func (s *Service) Leads(ctx context.Context, ownerID string, req LeadsRequest) (
 		degree[e.ToConceptID]++
 	}
 
+	pages, err := s.pagesOf(ctx, ownerID, concepts, req)
+	if err != nil {
+		return Leads{}, err
+	}
+
 	match := newMatcher(req.Query, concepts)
 	near := make(map[string]float64)
 	excluded := make(map[string]bool)
 	var picked []Concept
 	for _, c := range concepts {
-		if scope.excludes(c.TopicIDs, c.Tags) {
+		if scope.excludes(c.TopicIDs, c.Tags, pages(c)) {
 			excluded[c.ID] = true
 			continue
 		}
@@ -190,7 +196,10 @@ func (s *Service) Leads(ctx context.Context, ownerID string, req LeadsRequest) (
 	var open []scored
 	asked := QuestionKey(req.Query)
 	for _, q := range buildLedger(input) {
-		if q.Status != QuestionOpen || q.key == asked || scope.excludes(q.topicIDs, q.tags) || !scope.includes(q.topicIDs, q.tags, nil) {
+		if q.Status != QuestionOpen || q.key == asked || scope.excludes(q.topicIDs, q.tags, nil) || !scope.includes(q.topicIDs, q.tags, nil) {
+			continue
+		}
+		if slices.ContainsFunc(q.Origins, func(o QuestionOrigin) bool { return excluded[o.ConceptID] }) {
 			continue
 		}
 		score := match.score(q.Question, "", "")
@@ -205,6 +214,35 @@ func (s *Service) Leads(ctx context.Context, ownerID string, req LeadsRequest) (
 	}
 
 	return leads, nil
+}
+
+// pagesOf gives the pages a concept rests on, by itself and through its facts.
+// The facts are looked up only when some page is excluded.
+func (s *Service) pagesOf(ctx context.Context, ownerID string, concepts []Concept, req LeadsRequest) (func(Concept) []string, error) {
+	urlOf := make(map[string]string)
+	if len(req.ExcludedURLs) > 0 {
+		var factIDs []string
+		for _, c := range concepts {
+			factIDs = append(factIDs, c.FactIDs...)
+		}
+		_, facts, err := s.liveEvidence(ctx, ownerID, nil, factIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range facts {
+			urlOf[f.ID] = f.URL
+		}
+	}
+
+	return func(c Concept) []string {
+		pages := slices.Clone(c.SourceURLs)
+		for _, id := range c.FactIDs {
+			if u, ok := urlOf[id]; ok {
+				pages = append(pages, u)
+			}
+		}
+		return pages
+	}, nil
 }
 
 // leadConcepts drops pointers that went stale. A note gets none: nobody checked
@@ -342,12 +380,17 @@ type leadScope struct {
 	exclude []string
 	tagsOf  map[string][]string
 	pages   map[string]struct{}
+	without map[string]struct{}
 }
 
 func (s *Service) leadScope(ctx context.Context, ownerID string, req LeadsRequest, themes []ThemeRecord) (leadScope, error) {
 	scope := leadScope{
 		matchAll: req.MatchAll, include: normalizeTags(req.IncludeTags), exclude: normalizeTags(req.ExcludeTags),
 		tagsOf: make(map[string][]string, len(themes)), pages: make(map[string]struct{}, len(req.PageURLs)),
+		without: make(map[string]struct{}, len(req.ExcludedURLs)),
+	}
+	for _, u := range req.ExcludedURLs {
+		scope.without[u] = struct{}{}
 	}
 	for _, t := range themes {
 		scope.tagsOf[t.ID] = normalizeTags(t.Tags)
@@ -390,8 +433,8 @@ func (sc leadScope) includes(topicIDs, tags, pages []string) bool {
 	return hits > 0
 }
 
-func (sc leadScope) excludes(topicIDs, tags []string) bool {
-	return slices.ContainsFunc(sc.exclude, func(tag string) bool { return sc.tagged(tag, topicIDs, tags) })
+func (sc leadScope) excludes(topicIDs, tags, pages []string) bool {
+	return holdsAny(sc.without, pages) || slices.ContainsFunc(sc.exclude, func(tag string) bool { return sc.tagged(tag, topicIDs, tags) })
 }
 
 func (sc leadScope) tagged(tag string, topicIDs, tags []string) bool {

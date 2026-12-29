@@ -42,7 +42,7 @@ func TestOneNumberWrittenTwoWaysIsOne(t *testing.T) {
 			{"2½ years", "2.5 years"}, {"at 10am", "at 10 a.m."}, {"300 л.с.", "300 hp"}, {"12 nautical miles", "12 морских миль"},
 		},
 		"percentages": {{"50%", "50 percent"}, {"50 %", "50 процентов"}, {"50 per cent", "50%"}, {"50% of users", "0.5 of users"}, {"12,5%", "0.125"}},
-		"money": {{"$5 million", "5 million dollars"}, {"$5m", "5 млн долларов"}, {"3 млрд руб.", "₽3 billion"}, {"USD 5", "$5"}, {"EUR300 million", "€300 million"}, {"US$5", "5 US dollars"}, {"$20 per month", "20 долларов в месяц"},
+		"money": {{"$5 million", "5 million dollars"}, {"$5m", "5 млн долларов"}, {"3 млрд руб.", "₽3 billion"}, {"USD 5", "$5"}, {"EUR300 million", "€300 million"}, {"US$5", "5 US dollars"}, {"≈$5", "$5"}, {"≈US$5", "$5"}, {"cost≈$5 million", "cost $5 million"}, {"$20 per month", "20 долларов в месяц"},
 			{"$20/mo", "$20 monthly"}, {"500 руб./мес.", "500 рублей в месяц"}, {"£5 million", "5 million pounds"}, {"€5–7 million", "5 to 7 million euros"}},
 		"dates": {
 			{"10 September 2024", "2024-09-10"}, {"September 10, 2024", "10.09.2024"}, {"10 сентября 2024 года", "10 September 2024"}, {"the 3rd of April 2017", "3 апреля 2017 г."},

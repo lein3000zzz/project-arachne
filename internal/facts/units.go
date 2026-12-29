@@ -181,7 +181,7 @@ func currencyBefore(text, word string) (measure, bool) {
 	for _, sign := range currencySigns {
 		if of, ok := strings.CutSuffix(text, sign); ok {
 			// "A$5" is not "$5", "US$5" is.
-			country := of[strings.LastIndexFunc(of, func(r rune) bool { return r < 'A' || r > 'Z' })+1:]
+			country := of[len(strings.TrimRightFunc(of, func(r rune) bool { return 'A' <= r && r <= 'Z' })):]
 			if country != "" && country != "US" {
 				return measure{country + sign, 1}, true
 			}

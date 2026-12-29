@@ -209,6 +209,9 @@ func TestMCPKnowledgeAndThemeHierarchyTools(t *testing.T) {
 			t.Fatalf("knowledge_graph %s failed: err=%v text=%s", tc.name, res.IsError, text)
 		}
 	}
+	if !kSvc.lastEdgeInput.ByAgent || !kSvc.lastInput.ByAgent {
+		t.Errorf("an edge or a concept from an agent passed for the user's: %+v, %+v", kSvc.lastEdgeInput, kSvc.lastInput)
+	}
 
 	// 3. theme_hierarchy actions
 	for _, tc := range []struct {

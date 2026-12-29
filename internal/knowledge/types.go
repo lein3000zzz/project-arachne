@@ -145,6 +145,8 @@ type ConceptInput struct {
 	Contested        bool   `json:"contested,omitempty"`
 	DriverName       string `json:"driver_name,omitempty"`
 	Model            string `json:"model,omitempty"`
+	// An agent wrote it rather than the user. Set by the transport.
+	ByAgent bool `json:"-"`
 }
 
 type ConceptUpdate struct {
@@ -184,6 +186,8 @@ type EdgeInput struct {
 	Rationale     string  `json:"rationale,omitempty"`
 	Authorship    string  `json:"authorship,omitempty"`
 	Confidence    float32 `json:"confidence,omitempty"`
+	// An agent draws it rather than the user. Set by the transport.
+	ByAgent bool `json:"-"`
 }
 
 type ConceptSummary struct {

@@ -46,13 +46,31 @@ func (s *Service) leadsNote(ctx context.Context, ownerID, query string, topicIDs
 	}
 	leads, err := s.leads.Leads(ctx, ownerID, knowledge.LeadsRequest{
 		Query: query, TopicIDs: ids, IncludeTags: includeTags, ExcludeTags: excludeTags,
-		MatchAll: scope.Match == brain.MatchAll, PageURLs: scopedURLs(scope), MatchedOnly: true,
+		MatchAll: scope.Match == brain.MatchAll, PageURLs: scopedURLs(scope), ExcludedURLs: scope.ExcludedURLs, MatchedOnly: true,
 		MaxConcepts: noteConcepts, MaxBridges: noteBridges, MaxQuestions: noteQuestions,
 	})
 	if err != nil || leads.Empty() {
 		return ""
 	}
 	return renderLeads(leads)
+}
+
+// fetchLeadsNote is the leads for a web lookup of what was asked, in the scope
+// Ask would answer it in. The lookup goes ahead without them.
+func (s *Service) fetchLeadsNote(ctx context.Context, ownerID, question, asked string, thread Thread) string {
+	if s.leads == nil {
+		return ""
+	}
+
+	include, exclude := thread.scopeTags(asked)
+	if thread.scopeDeleted(include) {
+		return ""
+	}
+	scope, err := s.resolveScope(ctx, ownerID, thread, include, exclude)
+	if err != nil {
+		return ""
+	}
+	return s.leadsNote(ctx, ownerID, question, thread.liveTopics(), include, exclude, scope)
 }
 
 func renderLeads(leads knowledge.Leads) string {

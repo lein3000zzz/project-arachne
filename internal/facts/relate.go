@@ -85,7 +85,9 @@ type RelateStore interface {
 	// LabState is how far relating got: every pair with a fact up to upto,
 	// or of a page added to the lab by added, was asked about, by state.
 	LabState(ctx context.Context, labID string) (upto string, added time.Time, state string, err error)
-	SetLabState(ctx context.Context, labID, signature, upto string, added time.Time, state string) error
+	// SetLabState changes nothing when the lab's facts embedded by model no
+	// longer stand as signature says: a merge meanwhile starts relating over.
+	SetLabState(ctx context.Context, labID, model, signature, upto string, added time.Time, state string) error
 }
 
 // TopicStore finds the topics whose facts are compared with one another's.
@@ -168,6 +170,10 @@ type Relater struct {
 	// Labs the last sweep left with pairs to ask about, and those with pairs
 	// settled since they were last taken.
 	open, news map[string]bool
+
+	// Turns at the budget taken so far, and by lab the last it took.
+	turns    int
+	lastTurn map[string]int
 }
 
 type labWork struct {
@@ -222,7 +228,7 @@ func NewRelater(logger *zap.SugaredLogger, store RelateStore, embedder embedding
 
 	return &Relater{logger: logger, store: store, embedder: embedder, model: model, sketches: sketches, cfg: cfg,
 		work: map[string]*labWork{}, across: map[[2]string]*labWork{}, firstSeen: map[string]map[string]int{},
-		open: map[string]bool{}, news: map[string]bool{}}
+		open: map[string]bool{}, news: map[string]bool{}, lastTurn: map[string]int{}}
 }
 
 // AcrossTopics has facts compared across an owner's topics too, under a budget
@@ -242,7 +248,8 @@ func (r *Relater) Embed(ctx context.Context) error {
 
 		texts := make([]string, len(claims))
 		for i, c := range claims {
-			texts[i] = c.Text
+			// One claim the embedder refuses would hold up every other.
+			texts[i] = CapClaim(c.Text)
 		}
 
 		vectors, err := r.embedder.Embed(ctx, texts)
@@ -277,6 +284,10 @@ func (r *Relater) Relate(ctx context.Context) error {
 	return cmp.Or(r.relateTopics(ctx), err)
 }
 
+// While others wait, a lab asks about one part in this many of a sweep's pairs
+// at a time.
+const sharesPerSweep = 4
+
 func (r *Relater) relateLabs(ctx context.Context) error {
 	labs, err := r.store.LabsToRelate(ctx, embedKey(r.embedder), r.stateKey())
 	if err != nil {
@@ -293,13 +304,32 @@ func (r *Relater) relateLabs(ctx context.Context) error {
 		r.open[lab] = true
 	}
 
+	// First those that waited longest: the budget goes to a few labs a sweep.
+	waiting := slices.SortedFunc(maps.Keys(labs), func(a, b string) int {
+		return cmp.Or(cmp.Compare(r.lastTurn[a], r.lastTurn[b]), cmp.Compare(a, b))
+	})
+
 	budget := r.cfg.PairsPerSweep
+	share := (budget + sharesPerSweep - 1) / sharesPerSweep
 
 	var unread error
 
-	for _, lab := range slices.Sorted(maps.Keys(labs)) {
-		signature := labs[lab]
-		done, asked, err := r.relateLab(ctx, lab, signature, budget)
+	for len(waiting) > 0 {
+		lab, signature := waiting[0], labs[waiting[0]]
+		waiting = waiting[1:]
+
+		most := budget
+		if len(waiting) > 0 {
+			most = min(budget, share)
+		}
+
+		done, asked, err := r.relateLab(ctx, lab, signature, most)
+
+		// One that failed had its turn too, or it would keep the rest waiting.
+		if asked > 0 || err != nil {
+			r.turns++
+			r.lastTurn[lab] = r.turns
+		}
 
 		// Told of whatever the pairs came to: which were found before a restart is
 		// not known after it.
@@ -322,12 +352,17 @@ func (r *Relater) relateLabs(ctx context.Context) error {
 		// With pairs given up the lab is not recorded as related, or a model set up
 		// wrong would write off whole labs for good: they are asked about again
 		// after a restart. Until then the work kept here has nothing left to ask.
+		// It is kept until the lab is listed no more: only it tells the facts a
+		// merge brought in meanwhile from those looked at.
 		if w := r.work[lab]; done && !w.givenUp() {
-			delete(r.work, lab)
-
-			if err := r.store.SetLabState(ctx, lab, signature, w.upto, w.added, w.state); err != nil {
+			if err := r.store.SetLabState(ctx, lab, w.model, signature, w.upto, w.added, w.state); err != nil {
 				return err
 			}
+		}
+
+		// Stopped by its share alone, it goes on with what the others leave.
+		if !done && err == nil {
+			waiting = append(waiting, lab)
 		}
 
 		if budget <= 0 {

@@ -68,6 +68,12 @@ type BriefingFilter struct {
 	Limit  int
 }
 
+// supersedes says whether a briefing of the kind makes the other unread ones on
+// its topic out of date: it tells how the topic stands now.
+func supersedes(kind string) bool {
+	return kind == BriefingConflictFound || kind == BriefingFrontierUpdate
+}
+
 // ValidBriefingStatus reports whether status is a supported briefing state.
 func ValidBriefingStatus(status string) bool {
 	switch status {
@@ -105,6 +111,18 @@ func ScanBriefings(ownerID string, topics []TopicSnapshot) []Briefing {
 			b.CreatedAt = now
 		}
 		out = append(out, b)
+	}
+
+	// A topic holds what its nested themes hold: that is no bridge between them.
+	nested := make(map[string]struct{})
+	for _, snap := range topics {
+		for _, id := range snap.Nested {
+			nested[canonicalPair(snap.LabID, id)] = struct{}{}
+		}
+	}
+	oneInOther := func(a, b string) bool {
+		_, ok := nested[canonicalPair(a, b)]
+		return ok
 	}
 
 	for _, snap := range topics {
@@ -210,7 +228,7 @@ func ScanBriefings(ownerID string, topics []TopicSnapshot) []Briefing {
 
 		// 4a. Cross-topic bridges already attached via Siblings.
 		for _, sib := range snap.Siblings {
-			if sib.LabID == "" || sib.LabID == snap.LabID {
+			if sib.LabID == "" || sib.LabID == snap.LabID || oneInOther(snap.LabID, sib.LabID) {
 				continue
 			}
 			if len(sib.SharedURLs) == 0 && len(sib.SharedSubjects) == 0 {
@@ -228,7 +246,7 @@ func ScanBriefings(ownerID string, topics []TopicSnapshot) []Briefing {
 	for i := 0; i < len(topics); i++ {
 		for j := i + 1; j < len(topics); j++ {
 			a, b := topics[i], topics[j]
-			if a.LabID == "" || b.LabID == "" || a.LabID == b.LabID {
+			if a.LabID == "" || b.LabID == "" || a.LabID == b.LabID || oneInOther(a.LabID, b.LabID) {
 				continue
 			}
 			sharedURLs := countSharedURLs(a, b)

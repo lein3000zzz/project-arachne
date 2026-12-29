@@ -164,6 +164,12 @@ func (s *Service) newConcept(ctx context.Context, ownerID string, in ConceptInpu
 		return Concept{}, fmt.Errorf("%w: title must contain alphanumeric characters", ErrInvalid)
 	}
 
+	if in.ByAgent && kind == KindQuestion {
+		if err := s.enforceNotClosed(ctx, ownerID, title); err != nil {
+			return Concept{}, err
+		}
+	}
+
 	now := s.now()
 	return Concept{
 		OwnerID:          ownerID,
@@ -255,6 +261,12 @@ func (s *Service) applyUpdate(ctx context.Context, ownerID, conceptID string, up
 	}
 	if before.Contested && !after.Contested {
 		if after.Contested, err = s.contradicted(ctx, ownerID, after.FactIDs); err != nil {
+			return Concept{}, err
+		}
+	}
+
+	if upd.ByAgent && after.Kind == KindQuestion && (before.Kind != KindQuestion || QuestionKey(before.Title) != QuestionKey(after.Title)) {
+		if err := s.enforceNotClosed(ctx, ownerID, after.Title); err != nil {
 			return Concept{}, err
 		}
 	}
@@ -574,8 +586,21 @@ func (s *Service) CreateEdge(ctx context.Context, ownerID string, in EdgeInput) 
 	if err != nil {
 		return Edge{}, err
 	}
+	// As stored: a UUID may be written several ways.
+	fromID, toID = from.ID, to.ID
 	if !edgeHolds(from, to, rel) {
 		authorship = AuthorshipUserNote
+	}
+	if in.ByAgent {
+		existing, err := s.existingEdge(ctx, ownerID, fromID, toID, rel)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return Edge{}, err
+		}
+		if err == nil {
+			if agreed, err := s.agreedEdge(ctx, ownerID, existing); err != nil || agreed {
+				return existing, err
+			}
+		}
 	}
 
 	edge, _, err := s.store.UpsertEdge(ctx, Edge{

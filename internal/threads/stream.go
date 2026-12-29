@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,7 +70,7 @@ func (s *Service) ask(ctx context.Context, ownerID string, threadID uuid.UUID, r
 		return Turn{}, fmt.Errorf("%w: question must be at most %d characters", ErrInvalid, maxQuestionRunes)
 	}
 
-	cleanQuestion, inlineInc, inlineExc := ParseInlineTags(rawQuestion)
+	cleanQuestion, _, _ := ParseInlineTags(rawQuestion)
 	if cleanQuestion == "" {
 		return Turn{}, fmt.Errorf("%w: question is required", ErrInvalid)
 	}
@@ -90,8 +89,7 @@ func (s *Service) ask(ctx context.Context, ownerID string, threadID uuid.UUID, r
 		return Turn{}, err
 	}
 
-	effInc := brain.NormalizeTags(append(slices.Clone(thread.IncludeTags), inlineInc...))
-	effExc := brain.NormalizeTags(append(slices.Clone(thread.ExcludeTags), inlineExc...))
+	effInc, effExc := thread.scopeTags(rawQuestion)
 
 	scope, err := s.resolveScope(ctx, ownerID, thread, effInc, effExc)
 	if err != nil {

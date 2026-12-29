@@ -139,6 +139,17 @@ func TestALabIsAnnouncedAfterItsFactsAreRelated(t *testing.T) {
 	}
 }
 
+func TestANewLabIsAnnouncedWhileABusyOneIsBeingRelated(t *testing.T) {
+	d, pages, _, out := digestingOne(t, replies{byText: map[string]string{"Henn": `{"facts":[]}`}})
+	pages.due = nil
+	store := busyLabs(map[string]int{"a-busy": 12, "lab": 2})
+	d.WithRelater(NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, &mumblingJudge{}, noSketches{}, RelateConfig{PairsPerSweep: 4}))
+
+	if err := d.round(context.Background()); err != nil || !slices.Equal(out.take(), []string{digestedLab}) {
+		t.Errorf("held back by the lab before it, %v", err)
+	}
+}
+
 // What was digested before a restart is known by nothing but its lab being
 // related at last; so is a page digested for another lab.
 func TestALabRelatedAfterARestartIsAnnounced(t *testing.T) {

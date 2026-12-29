@@ -191,8 +191,11 @@ func (s *PostgresStore) Version(ctx context.Context, url, reviewHash, indexHash 
 		for _, o := range olds {
 			at := -1
 
+			// Submitted claims were once kept with the page's own line breaks.
+			normal := Normalize(o.quote)
+
 			for i := range chunks {
-				if strings.Contains(texts[i], o.quote) {
+				if strings.Contains(texts[i], o.quote) || strings.Contains(texts[i], normal) {
 					at = chunks[i].Ordinal
 					break
 				}

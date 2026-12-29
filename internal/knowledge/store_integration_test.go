@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"web-crawler/internal/database/dbtest"
@@ -108,6 +109,21 @@ func TestGetTurnKeepsWhatTheAnswerCites(t *testing.T) {
 		got, err := NewPostgresStore(pool).GetTurn(context.Background(), owner, thread, turn)
 		if err != nil || !slices.Equal(got.SourceURLs, []string{"https://b.example/"}) || got.ByServer != (model == "server-model") {
 			t.Errorf("%s: cites %v, by server %v, %v", model, got.SourceURLs, got.ByServer, err)
+		}
+	}
+}
+
+func TestGetTurnNamesAFollowUpByWhatItAsked(t *testing.T) {
+	pool := dbtest.NewPool(t)
+	owner := id(t, pool, `INSERT INTO users (username, password_hash) VALUES ('lein', 'x') RETURNING id::text`)
+	thread := id(t, pool, `INSERT INTO research_threads (id, owner_id) VALUES (gen_random_uuid(), $1) RETURNING id::text`, owner)
+
+	for i, tc := range []struct{ resolved, want string }{{"Why are Raft logs ordered?", "Why are Raft logs ordered?"}, {"  ", "Why?"}, {"", "Why?"}} {
+		turn := id(t, pool, `
+			INSERT INTO research_turns (id, thread_id, seq, question, resolved_query, answer_text)
+			VALUES (gen_random_uuid(), $1, $2, 'Why?', $3, 'a') RETURNING id::text`, thread, i+1, tc.resolved)
+		if got, err := NewPostgresStore(pool).GetTurn(context.Background(), owner, thread, turn); err != nil || got.Question != tc.want {
+			t.Errorf("resolved to %q: %q, %v", tc.resolved, got.Question, err)
 		}
 	}
 }
@@ -355,5 +371,30 @@ func TestResolutionsLiveAndDieWithTheirAnswer(t *testing.T) {
 	}
 	if byTag, err := svc.Leads(ctx, owner, LeadsRequest{Query: "anything", IncludeTags: []string{"light"}}); err != nil || len(byTag.Concepts) != 1 {
 		t.Errorf("leads by the topic's tag = %+v, %v", byTag, err)
+	}
+}
+
+func TestAnAgreedEdgeIsKnownByItsIDsHoweverWritten(t *testing.T) {
+	pool, owner, _, _, fact := ledgerPool(t)
+	ctx := context.Background()
+	store := NewPostgresStore(pool)
+	svc := NewService(store)
+
+	var ends [2]string
+	for i, title := range []string{"Thermal drift", "Mirror heat"} {
+		c, _, err := svc.SubmitConcept(ctx, owner, ConceptInput{Title: title, FactIDs: []string{fact}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ends[i] = c.ID
+	}
+	drawn, _, err := store.UpsertEdge(ctx, Edge{OwnerID: owner, FromConceptID: ends[0], ToConceptID: ends[1], Relation: RelCauses, Rationale: "from facts", Authorship: AuthorshipVerified, Confidence: 0.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.CreateEdge(ctx, owner, EdgeInput{FromConceptID: strings.ToUpper(ends[0]), ToConceptID: strings.ReplaceAll(ends[1], "-", ""), Relation: RelCauses, Rationale: "rewritten", ByAgent: true})
+	if err != nil || got.ID != drawn.ID || got.Rationale != "from facts" || got.Authorship != AuthorshipVerified {
+		t.Errorf("a verified edge became %+v, %v", got, err)
 	}
 }

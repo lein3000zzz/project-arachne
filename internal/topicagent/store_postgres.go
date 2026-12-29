@@ -111,6 +111,7 @@ func (s *PostgresStore) hydrateSnapshot(ctx context.Context, snap *TopicSnapshot
 	if relLatest.After(snap.LatestData) {
 		snap.LatestData = relLatest
 	}
+	snap.Nested = slices.DeleteFunc(slices.Clone(labIDs), func(id string) bool { return id == snap.LabID })
 
 	pageRows, err := s.pool.Query(ctx, `
 		SELECT DISTINCT p.url, coalesce(p.title, '')
@@ -637,7 +638,7 @@ func entryArgs(entry TopicEntry) ([]any, error) {
 	return []any{entry.LabID, entry.Title, entry.Summary, entry.BodyMarkdown, rawFrontier, rawConflicts, wikilinks}, nil
 }
 
-func (s *PostgresStore) UpsertEntry(ctx context.Context, ownerID string, entry TopicEntry) (TopicEntry, error) {
+func (s *PostgresStore) RefreshEntry(ctx context.Context, ownerID string, entry TopicEntry, version int) (TopicEntry, error) {
 	if err := s.ensureLabOwned(ctx, ownerID, entry.LabID); err != nil {
 		return TopicEntry{}, err
 	}
@@ -651,47 +652,34 @@ func (s *PostgresStore) UpsertEntry(ctx context.Context, ownerID string, entry T
 	if updatedBy == "" {
 		updatedBy = updatedByCompiler
 	}
+	args = append(args, updatedBy)
 
-	return scanEntry(s.pool.QueryRow(ctx, `
-		INSERT INTO topic_entries (lab_id, title, summary, body_markdown, frontier_json, conflicts_json, wikilinks, version, updated_at, updated_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), $9)
-		ON CONFLICT (lab_id) DO UPDATE SET
-			title = EXCLUDED.title,
-			summary = EXCLUDED.summary,
-			body_markdown = EXCLUDED.body_markdown,
-			frontier_json = EXCLUDED.frontier_json,
-			conflicts_json = EXCLUDED.conflicts_json,
-			wikilinks = EXCLUDED.wikilinks,
-			version = topic_entries.version + 1,
-			updated_at = now(),
-			updated_by = EXCLUDED.updated_by
-		RETURNING `+entryCols, append(args, max(entry.Version, 1), updatedBy)...))
-}
-
-func (s *PostgresStore) RefreshEntry(ctx context.Context, ownerID string, entry TopicEntry, version int) (TopicEntry, error) {
-	if err := s.ensureLabOwned(ctx, ownerID, entry.LabID); err != nil {
-		return TopicEntry{}, err
+	var row pgx.Row
+	if version == 0 {
+		row = s.pool.QueryRow(ctx, `
+			INSERT INTO topic_entries (lab_id, title, summary, body_markdown, frontier_json, conflicts_json, wikilinks, version, updated_at, updated_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, 1, now(), $8)
+			ON CONFLICT (lab_id) DO NOTHING
+			RETURNING `+entryCols, args...)
+	} else {
+		row = s.pool.QueryRow(ctx, `
+			UPDATE topic_entries SET
+				title = $2,
+				summary = $3,
+				body_markdown = $4,
+				frontier_json = $5,
+				conflicts_json = $6,
+				wikilinks = $7,
+				version = version + ((title, summary, body_markdown, frontier_json, conflicts_json, wikilinks)
+					IS DISTINCT FROM ($2, $3, $4, $5::jsonb, $6::jsonb, $7::text[]))::int,
+				updated_at = now(),
+				updated_by = $8
+			WHERE lab_id = $1 AND version = $9
+			  AND ($8 <> $10 OR btrim(updated_by) IN ('', $10, $11) OR starts_with(btrim(updated_by), $11 || ':'))
+			RETURNING `+entryCols, append(args, version, updatedByCompiler, updatedByPolish)...)
 	}
 
-	args, err := entryArgs(entry)
-	if err != nil {
-		return TopicEntry{}, err
-	}
-
-	saved, err := scanEntry(s.pool.QueryRow(ctx, `
-		UPDATE topic_entries SET
-			title = $2,
-			summary = $3,
-			body_markdown = $4,
-			frontier_json = $5,
-			conflicts_json = $6,
-			wikilinks = $7,
-			version = version + ((title, summary, body_markdown, frontier_json, conflicts_json, wikilinks)
-				IS DISTINCT FROM ($2, $3, $4, $5::jsonb, $6::jsonb, $7::text[]))::int,
-			updated_at = now(),
-			updated_by = $9
-		WHERE lab_id = $1 AND version = $8 AND btrim(updated_by) IN ('', $9)
-		RETURNING `+entryCols, append(args, version, updatedByCompiler)...))
+	saved, err := scanEntry(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s.readEntryRow(ctx, entry.LabID)
 	}
@@ -869,11 +857,18 @@ func (s *PostgresStore) SaveBriefings(ctx context.Context, briefings []Briefing)
 		}
 
 		out, err := scanBriefing(s.pool.QueryRow(ctx, `
-			INSERT INTO agent_briefings (id, owner_id, lab_id, kind, severity, title, body, action_prompt, action_json, status, dedupe_key, created_at)
-			VALUES ($1, $2, nullif($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-			ON CONFLICT (owner_id, dedupe_key) WHERE dedupe_key <> '' DO NOTHING
-			RETURNING `+briefingCols,
-			b.ID, b.OwnerID, b.LabID, b.Kind, b.Severity, b.Title, b.Body, b.ActionPrompt, rawAction, b.Status, b.DedupeKey, b.CreatedAt,
+			WITH saved AS (
+				INSERT INTO agent_briefings (id, owner_id, lab_id, kind, severity, title, body, action_prompt, action_json, status, dedupe_key, created_at)
+				VALUES ($1, $2, nullif($3, '')::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+				ON CONFLICT (owner_id, dedupe_key) WHERE dedupe_key <> '' DO NOTHING
+				RETURNING *
+			), superseded AS (
+				-- Not by the user, whose dismissal keeps the key and with it the briefing away.
+				UPDATE agent_briefings SET status = 'dismissed', dedupe_key = ''
+				WHERE $13 AND owner_id = $2 AND lab_id = nullif($3, '')::uuid AND kind = $4 AND status = 'unread' AND dedupe_key <> $11
+			)
+			SELECT `+briefingCols+` FROM saved`,
+			b.ID, b.OwnerID, b.LabID, b.Kind, b.Severity, b.Title, b.Body, b.ActionPrompt, rawAction, b.Status, b.DedupeKey, b.CreatedAt, supersedes(b.Kind),
 		))
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Deduplicated against an existing briefing; skip cleanly.

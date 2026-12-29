@@ -547,6 +547,43 @@ func TestCrystallizingAgainKeepsEditsAndOtherConcepts(t *testing.T) {
 	}
 }
 
+func TestAShortTitleAloneDoesNotMakeTwoTurnsOneConcept(t *testing.T) {
+	ctx := context.Background()
+	store := newMemoryStore()
+	turn := func(id, driver, answer string, urls ...string) {
+		store.turns["th:"+id] = TurnRecord{ID: id, ThreadID: "th", Question: "Why?", AnswerText: answer, DriverName: driver, SourceURLs: urls, Verified: true}
+	}
+	turn("raft", "ann", "Logs are ordered [1].", "https://raft.example/", "https://logs.example/")
+	turn("sleep", "ann", "Ripples replay [1].", "https://sleep.example/")
+	turn("bob", "bob", "Bob on logs [1].", "https://raft.example/")
+	turn("again", "ann", "Logs are ordered, still [1].", "https://logs.example/", "https://new.example/")
+	svc := NewService(store)
+
+	crystallize := func(id string) Concept {
+		t.Helper()
+		c, err := svc.CrystallizeTurn(ctx, "o", "th", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	raft := crystallize("raft")
+	sleep, bob := crystallize("sleep"), crystallize("bob")
+	if sleep.ID == raft.ID || bob.ID == raft.ID || sleep.ID == bob.ID || sleep.Slug == raft.Slug || bob.Slug == sleep.Slug {
+		t.Errorf("one title, one concept: %s %s, %s %s, %s %s", raft.ID, raft.Slug, sleep.ID, sleep.Slug, bob.ID, bob.Slug)
+	}
+	if kept, _ := store.GetConcept(ctx, "o", raft.ID); kept.BodyMarkdown != "Logs are ordered [1]." {
+		t.Errorf("overwritten with %q", kept.BodyMarkdown)
+	}
+	if again := crystallize("again"); again.ID != raft.ID || again.BodyMarkdown != "Logs are ordered, still [1]." {
+		t.Errorf("asked again of a source they share: %+v", again)
+	}
+	if again := crystallize("sleep"); again.ID != sleep.ID {
+		t.Error("the same turn made two concepts")
+	}
+}
+
 func TestEdgesFollowADemotedConcept(t *testing.T) {
 	ctx := context.Background()
 	store := newMemoryStore()

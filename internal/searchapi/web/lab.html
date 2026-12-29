@@ -1554,7 +1554,7 @@
       entryData = await send("POST", `${topicBase}/entry/refresh`, payload);
       renderEntry();
       updateHeaderStats();
-      $("topicGlobalStatus").textContent = `Encyclopedia updated (v${entryData.version || 1})`;
+      $("topicGlobalStatus").textContent = `Encyclopedia is at v${entryData.version || 1}, by ${entryData.updated_by}`;
       if (useLLM) loadUsage();
       setTimeout(() => { $("topicGlobalStatus").textContent = ""; }, 3500);
     } catch (err) {

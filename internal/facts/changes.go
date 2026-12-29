@@ -38,10 +38,8 @@ func (s *LedgerService) Changes(ctx context.Context, ownerID, labID string, sinc
 
 	err := s.store.pool.QueryRow(ctx, `
 		WITH lp AS (
-			SELECT p.url, min(sp.added_at) AS added_at FROM pages p
-			JOIN source_pages sp ON sp.page_id = p.id
-			JOIN sources s ON s.id = sp.source_id
-			WHERE s.lab_id = $1 GROUP BY p.url),
+			SELECT url, min(added_at) AS added_at FROM (`+heldPages+`) h
+			WHERE lab_id = $1 GROUP BY url),
 		lf AS (SELECT f.id, f.created_at, f.stale_at, lp.added_at FROM facts f JOIN lp USING (url)
 			WHERE f.submitted_by IS NULL OR f.submitted_by = $3)
 		SELECT

@@ -148,11 +148,11 @@ func (s *ctxStore) UpdateMission(ctx context.Context, m Mission) error {
 	return s.memStore.UpdateMission(ctx, m)
 }
 
-func (s *ctxStore) UpsertEntry(ctx context.Context, owner string, e TopicEntry) (TopicEntry, error) {
+func (s *ctxStore) RefreshEntry(ctx context.Context, owner string, e TopicEntry, version int) (TopicEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return TopicEntry{}, err
 	}
-	return s.memStore.UpsertEntry(ctx, owner, e)
+	return s.memStore.RefreshEntry(ctx, owner, e, version)
 }
 
 func cmpErr(errs ...error) error {

@@ -82,9 +82,8 @@ func (s *PostgresStore) ledgerWithTexts(ctx context.Context, ownerID, labID stri
 
 	const labPages = `
 		SELECT DISTINCT p.url, coalesce(p.title, '') AS title, p.published_at FROM pages p
-		JOIN source_pages sp ON sp.page_id = p.id
-		JOIN sources s ON s.id = sp.source_id
-		WHERE s.lab_id = $1`
+		JOIN (` + heldPages + `) h ON h.url = p.url
+		WHERE h.lab_id = $1`
 
 	rows, err := s.pool.Query(ctx, `
 		WITH lp AS (`+labPages+`)
@@ -118,7 +117,10 @@ func (s *PostgresStore) ledgerWithTexts(ctx context.Context, ownerID, labID stri
 
 	err = s.pool.QueryRow(ctx, `
 		WITH lp AS (`+labPages+`),
-		kept AS (SELECT lp.url FROM lp JOIN page_reviews r ON r.url = lp.url AND r.decision = 'index'),
+		-- Those that may come due, as duePages has it.
+		kept AS (
+			SELECT lp.url FROM lp JOIN page_reviews r ON r.url = lp.url AND r.decision = 'index' JOIN pages p ON p.url = lp.url
+			WHERE p.status BETWEEN 200 AND 299 OR EXISTS (SELECT 1 FROM source_pages sp WHERE sp.page_id = p.id)),
 		done AS (
 			SELECT f.url FROM fact_pages f JOIN kept USING (url) JOIN page_reviews r ON r.url = f.url AND r.content_hash = f.review_hash
 			WHERE f.planned <@ coalesce((SELECT array_agg(c.ordinal) FROM fact_chunks c WHERE c.url = f.url AND c.index_hash = f.index_hash), '{}')),
