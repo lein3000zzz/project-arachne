@@ -1,5 +1,7 @@
 .git
 .idea
-main.env
+.env
+**/*.env
 deployments/opt
+local
 output
