@@ -90,7 +90,7 @@ func (m *memRelate) SaveLink(_ context.Context, a, b, relation string, _ float64
 	return nil
 }
 
-func (m *memRelate) SetLabState(_ context.Context, lab, signature, upto string, added time.Time, state string) error {
+func (m *memRelate) SetLabState(_ context.Context, lab, _, signature, upto string, added time.Time, state string) error {
 	m.states[lab] = signature
 
 	if m.uptos == nil {
@@ -984,6 +984,157 @@ func TestFactsMergedIntoALabBeingRelatedAreCompared(t *testing.T) {
 			}
 		})
 	}
+}
+
+// mergingJudge has a merge land while it is asked for the first time.
+type mergingJudge struct {
+	mumblingJudge
+	merge func()
+}
+
+func (j *mergingJudge) Stream(ctx context.Context, req llm.Request, emit func(string) error) (llm.Response, error) {
+	if j.merge != nil {
+		j.merge()
+		j.merge = nil
+	}
+
+	return j.mumblingJudge.Stream(ctx, req, emit)
+}
+
+// The state saved at the end of that sweep takes the merged fact for an old one.
+func TestFactsMergedDuringALabsLastSweepAreCompared(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	store := newLabsRelate(map[string][]Claim{"lab": {
+		{ID: "8", URL: "a", Text: "plain a", Added: day}, {ID: "9", URL: "b", Text: "plain b", Added: day},
+	}})
+	model := &mergingJudge{merge: func() {
+		store.labs["lab"] = append(store.labs["lab"], Claim{ID: "2", URL: "merged", Text: "plain merged", Added: day.Add(-time.Hour), Vector: []float32{1, 0, 0}})
+	}}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{})
+
+	for range 2 {
+		if err := r.Relate(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if len(store.links) != 3 || store.states["lab"] != store.signature("lab") {
+		t.Errorf("links %v, states %v: the merged fact was not compared", store.links, store.states)
+	}
+
+	if err := r.Relate(context.Background()); err != nil || len(r.work) != 0 {
+		t.Errorf("work kept for labs all related: %v, %v", r.work, err)
+	}
+}
+
+// busyLabs has labs with that many facts each, every two of them worth asking about.
+func busyLabs(facts map[string]int) *labsRelate {
+	labs, next := map[string][]Claim{}, 100
+	for _, lab := range slices.Sorted(maps.Keys(facts)) {
+		for range facts[lab] {
+			labs[lab] = append(labs[lab], claimsOf(lab, fmt.Sprint(next))...)
+			next++
+		}
+	}
+
+	return newLabsRelate(labs)
+}
+
+func (m *labsRelate) linksIn(lab string) int {
+	n := 0
+	for k := range m.links {
+		if slices.ContainsFunc(m.labs[lab], func(c Claim) bool { return c.ID == k[0] }) {
+			n++
+		}
+	}
+
+	return n
+}
+
+func TestABusyLabTakesOnlyWhatOthersLeave(t *testing.T) {
+	store := busyLabs(map[string]int{"a-busy": 12, "b": 2, "c": 2})
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, &mumblingJudge{}, noSketches{}, RelateConfig{PairsPerSweep: 8})
+	ctx := context.Background()
+
+	if err := r.Relate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if store.linksIn("b") != 1 || store.linksIn("c") != 1 || r.busy("b") || r.busy("c") || !r.busy("a-busy") {
+		t.Errorf("links %v: the labs behind the busy one were not reached", store.links)
+	}
+	if n := store.linksIn("a-busy"); n != 6 {
+		t.Errorf("the busy lab asked about %d pairs, want the 6 the others left", n)
+	}
+
+	// Alone, it has the whole budget.
+	if err := r.Relate(ctx); err != nil || store.linksIn("a-busy") != 6+8 {
+		t.Errorf("alone it asked about %d pairs more, %v", store.linksIn("a-busy")-6, err)
+	}
+}
+
+func TestBusyLabsTakeTurns(t *testing.T) {
+	names := map[string]int{}
+	for i := range 6 {
+		names[fmt.Sprint("lab-", i)] = 12
+	}
+	store := busyLabs(names)
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, &mumblingJudge{}, noSketches{}, RelateConfig{PairsPerSweep: 4})
+
+	// Three sweeps of four turns are two rounds of six labs.
+	for sweep, want := range [][]int{{1, 1, 1, 1, 0, 0}, {2, 2, 1, 1, 1, 1}, {2, 2, 2, 2, 2, 2}} {
+		if err := r.Relate(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+
+		got := make([]int, len(want))
+		for i := range got {
+			got[i] = store.linksIn(fmt.Sprint("lab-", i))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("sweep %d: pairs asked about by lab %v, want %v", sweep+1, got, want)
+		}
+	}
+}
+
+func TestALabGivingWayLosesNoMoreThanItsTurn(t *testing.T) {
+	store := busyLabs(map[string]int{"a": 4, "b": 4})
+	model := &judge{err: llm.ErrYielded}
+	r := NewRelater(zap.NewNop().Sugar(), store, &wordEmbedder{}, model, noSketches{}, RelateConfig{PairsPerSweep: 1})
+	ctx := context.Background()
+
+	if err := r.Relate(ctx); !errors.Is(err, llm.ErrYielded) {
+		t.Fatal(err)
+	}
+
+	model.err = nil
+	if err := r.Relate(ctx); err != nil || store.linksIn("b") != 1 {
+		t.Errorf("links %v, %v: the lab that waited was not next", store.links, err)
+	}
+	if err := r.Relate(ctx); err != nil || store.linksIn("a") != 1 {
+		t.Errorf("links %v, %v: the lab that gave way was not next", store.links, err)
+	}
+}
+
+func TestAClaimTooLongIsEmbeddedByItsStart(t *testing.T) {
+	embedded := &recordingEmbedder{}
+	store := &memRelate{claims: []Claim{{ID: "1", URL: "a", Text: strings.Repeat("я", 5*maxClaimRunes)}}}
+
+	if err := NewRelater(zap.NewNop().Sugar(), store, embedded, &judge{}, noSketches{}, RelateConfig{}).Embed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(embedded.texts) != 1 || len([]rune(embedded.texts[0])) != maxClaimRunes {
+		t.Errorf("embedded %d texts, want one of %d runes", len(embedded.texts), maxClaimRunes)
+	}
+}
+
+type recordingEmbedder struct {
+	wordEmbedder
+	texts []string
+}
+
+func (e *recordingEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	e.texts = append(e.texts, texts...)
+	return e.wordEmbedder.Embed(ctx, texts)
 }
 
 // Dates of different milestones, and dates of one.

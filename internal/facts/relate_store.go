@@ -177,11 +177,21 @@ func (s *PostgresStore) SaveLink(ctx context.Context, a, b, relation string, sim
 	return err
 }
 
-func (s *PostgresStore) SetLabState(ctx context.Context, labID, signature, upto string, added time.Time, state string) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO fact_lab_state (lab_id, signature, related_upto, related_at, embed_model) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (lab_id) DO UPDATE SET signature = $2, related_upto = $3, related_at = $4, embed_model = $5`,
-		labID, signature, upto, added, state)
+func (s *PostgresStore) SetLabState(ctx context.Context, labID, model, signature, upto string, added time.Time, state string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// A merge holds the lab until it commits: only then is it seen below.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM labs WHERE id = $1 FOR KEY SHARE`, labID); err != nil {
+			return err
+		}
 
-	return err
+		_, err := tx.Exec(ctx, `
+		WITH now AS (`+labSignatures+`)
+		INSERT INTO fact_lab_state (lab_id, signature, related_upto, related_at, embed_model)
+		SELECT lab_id, signature, $4::text, $5::timestamptz, $6::text FROM now WHERE lab_id = $2 AND signature = $3
+		ON CONFLICT (lab_id) DO UPDATE SET signature = EXCLUDED.signature, related_upto = EXCLUDED.related_upto,
+			related_at = EXCLUDED.related_at, embed_model = EXCLUDED.embed_model`,
+			model, labID, signature, upto, added, state)
+
+		return err
+	})
 }

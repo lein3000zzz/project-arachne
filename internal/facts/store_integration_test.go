@@ -216,7 +216,7 @@ func TestAgreementAndContestAreReadFromThePairsCompared(t *testing.T) {
 		t.Errorf("before any relating: %q %v %q %v", upto, added, model, err)
 	}
 
-	if err := store.SetLabState(ctx, lab, labs[lab], c, got[2].Added, "e+x"); err != nil {
+	if err := store.SetLabState(ctx, lab, "e", labs[lab], c, got[2].Added, "e+x"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -817,6 +817,167 @@ func TestFactsOfAssignedPagesAreRelatedInTheirLab(t *testing.T) {
 	if claims, _ := g.store.LabClaims(ctx, lab, embedKey(&wordEmbedder{})); len(claims) != 2 || claims[0].Added.IsZero() || claims[1].Added.IsZero() {
 		t.Errorf("claims %+v", claims)
 	}
+}
+
+func TestALabMergedIntoSinceIsNotRecordedAsRelated(t *testing.T) {
+	g := newGround(t)
+	ctx := context.Background()
+	lab, model := g.lab(g.user("lein"), "chiefs"), embedKey(&wordEmbedder{})
+	r := NewRelater(zap.NewNop().Sugar(), g.store, &wordEmbedder{}, &judge{}, noSketches{}, RelateConfig{})
+
+	add := func(url string) string {
+		t.Helper()
+		g.assign(lab, url)
+		g.fact(url, "chiefs compete with the state")
+		if err := r.Embed(ctx); err != nil {
+			t.Fatal(err)
+		}
+		due, err := g.store.LabsToRelate(ctx, model, "s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return due[lab]
+	}
+	state := func(signature string) string {
+		t.Helper()
+		if err := g.store.SetLabState(ctx, lab, model, signature, "upto", time.Now(), "s"); err != nil {
+			t.Fatal(err)
+		}
+		_, _, state, err := g.store.LabState(ctx, lab)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+
+	before := add("https://a.dev/")
+	after := add("https://b.dev/")
+	if got := state(before); got != "" {
+		t.Errorf("recorded as related by %q, with facts nobody compared", got)
+	}
+	if got := state(after); got != "s" {
+		t.Errorf("not recorded as related: %q", got)
+	}
+}
+
+// The state a relater saves while a merge is under way must not outlive it.
+func TestAStateSavedDuringAMergeWaitsForIt(t *testing.T) {
+	g := newGround(t)
+	ctx := context.Background()
+	lab, model := g.lab(g.user("lein"), "chiefs"), embedKey(&wordEmbedder{})
+	g.assign(lab, "https://a.dev/")
+	g.fact("https://a.dev/", "chiefs compete with the state")
+	g.fact("https://b.dev/", "chiefs rival the state")
+	g.exec(`INSERT INTO pages (url, host, status) VALUES ('https://b.dev/', 'h', 200)`)
+	if err := NewRelater(zap.NewNop().Sugar(), g.store, &wordEmbedder{}, &judge{}, noSketches{}, RelateConfig{}).Embed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	due, err := g.store.LabsToRelate(ctx, model, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	merge, err := g.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = merge.Rollback(ctx) }()
+	for _, sql := range []string{`SELECT 1 FROM labs WHERE id = $1 FOR UPDATE`, `DELETE FROM fact_lab_state WHERE lab_id = $1`,
+		`INSERT INTO topic_pages (lab_id, page_url) VALUES ($1, 'https://b.dev/')`} {
+		if _, err := merge.Exec(ctx, sql, lab); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	saved := make(chan error, 1)
+	go func() { saved <- g.store.SetLabState(ctx, lab, model, due[lab], "upto", time.Now(), "s") }()
+	for waiting := ""; waiting != "t"; time.Sleep(5 * time.Millisecond) {
+		waiting = g.id(`SELECT left(EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database())::text, 1)`)
+	}
+	if err := merge.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-saved; err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, state, err := g.store.LabState(ctx, lab); err != nil || state != "" {
+		t.Errorf("recorded as related by %q though the merge brought facts in, %v", state, err)
+	}
+}
+
+func TestAPageThatWillNeverBeDigestedIsNotWaitedFor(t *testing.T) {
+	g := newGround(t)
+	owner := g.user("lein")
+	lab := g.lab(owner, "chiefs")
+	g.source(lab, "https://sourced.dev/")
+	g.assign(lab, "https://fetched.dev/")
+	g.assign(lab, "https://gone.dev/")
+	g.exec(`UPDATE pages SET status = 404 WHERE url <> 'https://fetched.dev/'`)
+	g.exec(`INSERT INTO page_reviews (url, content_hash, decision, model, tool_calls, seconds) SELECT url, 'r', 'index', 'm', 0, 1 FROM pages`)
+
+	due, err := g.store.Due(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, err := g.store.Ledger(context.Background(), owner, lab); err != nil || l.Pages != 2 || len(due) != l.Pages {
+		t.Errorf("the ledger waits for %d pages, %d are due, %v", l.Pages, len(due), err)
+	}
+}
+
+func TestFactsOfAssignedPagesAreInTheLedgerAndItsChanges(t *testing.T) {
+	g := newGround(t)
+	ctx := context.Background()
+	owner := g.user("lein")
+	lab := g.lab(owner, "chiefs")
+	g.source(lab, "https://a.dev/")
+	// Held both ways, a page is one page.
+	g.assign(lab, "https://a.dev/")
+	g.assign(lab, "https://b.dev/")
+	g.assign(g.lab(owner, "other"), "https://c.dev/")
+	for _, u := range []string{"https://a.dev/", "https://b.dev/", "https://c.dev/"} {
+		g.fact(u, "chiefs compete at "+u)
+	}
+
+	ledger := NewLedgerService(g.store)
+	l, err := ledger.Ledger(ctx, owner, lab)
+	if err != nil || len(l.Facts) != 2 || l.Facts[0].URL != "https://a.dev/" || l.Facts[1].URL != "https://b.dev/" {
+		t.Errorf("ledger %+v, %v", l.Facts, err)
+	}
+	if found, err := ledger.Find(ctx, owner, lab, FactQuery{Text: "b.dev chiefs"}); err != nil || found.Matched != 2 {
+		t.Errorf("found %+v, %v", found.Groups, err)
+	}
+	if c, err := ledger.Changes(ctx, owner, lab, time.Now().Add(-time.Hour)); err != nil || c.Facts != 2 {
+		t.Errorf("changes %+v, %v", c, err)
+	}
+}
+
+func TestAQuoteKeptWithItsLineBreaksCarriesOver(t *testing.T) {
+	g := newGround(t)
+	ctx := context.Background()
+	g.source(g.lab(g.user("lein"), "chiefs"), "https://a.dev/")
+	g.fact("https://a.dev/", "Chiefs compete.")
+	if _, err := g.pool.Exec(ctx, `UPDATE facts SET quote = E'Chiefs compete\nwith the state', index_hash = 'old'`); err != nil {
+		t.Fatal(err)
+	}
+
+	carried := func(index, text string) {
+		t.Helper()
+		if err := g.store.Version(ctx, "https://a.dev/", "r", index, []int{0}, []ChunkText{{0, text}}); err != nil {
+			t.Fatal(err)
+		}
+		if hash := g.id(`SELECT coalesce(max(index_hash), 'stale') FROM facts WHERE stale_at IS NULL`); hash != index {
+			t.Errorf("%q left at %q", text, hash)
+		}
+	}
+	carried("new", "Chiefs compete\nwith the state.")
+
+	// A quote normalized already may change when it is again.
+	const stammer = "He told them: w- w- wait for the state."
+	if _, err := g.pool.Exec(ctx, `UPDATE facts SET quote = $1`, Normalize(stammer)); err != nil {
+		t.Fatal(err)
+	}
+	carried("newer", stammer)
 }
 
 func TestTopicsArePairedNearestFirstWithinAnOwner(t *testing.T) {

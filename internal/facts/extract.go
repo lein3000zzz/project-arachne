@@ -153,7 +153,7 @@ func (e *Extractor) Extract(ctx context.Context, title, passage string) (Result,
 	seen := map[string]bool{}
 
 	for _, f := range offered {
-		f.Claim, f.About = oneLine(f.Claim, maxClaimRunes), oneLine(f.About, maxAboutRunes)
+		f.Claim, f.About = CapClaim(f.Claim), oneLine(f.About, maxAboutRunes)
 		reject := func(why string) { res.Rejected = append(res.Rejected, Rejected{Claim: f.Claim, Why: why}) }
 
 		cited := cleanCited(f.Sentences, len(sentences))
@@ -357,6 +357,10 @@ func parse(text string) ([]Fact, error) {
 
 	return facts, nil
 }
+
+// CapClaim is a claim as the ledger keeps it: on one line, and no longer than
+// what embeds it takes.
+func CapClaim(claim string) string { return oneLine(claim, maxClaimRunes) }
 
 func oneLine(s string, most int) string {
 	s = strings.Join(strings.Fields(s), " ")
