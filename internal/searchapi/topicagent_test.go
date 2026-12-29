@@ -3,6 +3,8 @@ package searchapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"time"
 	"web-crawler/internal/harness"
 	"web-crawler/internal/labs"
+	"web-crawler/internal/llm"
 	"web-crawler/internal/topicagent"
 
 	"go.uber.org/zap"
@@ -158,6 +161,20 @@ func TestTopicEntryAndRefreshEndpoints(t *testing.T) {
 	h.ServeHTTP(rec, signedIn(httptest.NewRequest(http.MethodPost, "/api/topics/"+labID+"/entry/refresh", nil)))
 	if rec.Code != http.StatusOK || fakeTA.useLLM {
 		t.Errorf("empty body refresh: code=%d useLLM=%v", rec.Code, fakeTA.useLLM)
+	}
+}
+
+func TestAPolishThatFailsSaysWhy(t *testing.T) {
+	for cause, want := range map[error]int{
+		llm.ErrNoModel: http.StatusServiceUnavailable, llm.ErrQuota: http.StatusPaymentRequired, llm.ErrRateLimit: http.StatusTooManyRequests,
+		context.DeadlineExceeded: http.StatusGatewayTimeout, errors.New("connection refused"): http.StatusBadGateway,
+	} {
+		h := newTopicAgentMux(&fakeTopicAgent{err: fmt.Errorf("%w: %w", topicagent.ErrPolish, cause)}, &fakeLabs{})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, signedIn(httptest.NewRequest(http.MethodPost, "/api/topics/"+tid(21)+"/entry/refresh", strings.NewReader(`{"use_llm":true}`))))
+		if rec.Code != want || !strings.Contains(rec.Body.String(), topicagent.ErrPolish.Error()) {
+			t.Errorf("%v: status %d, want %d: %s", cause, rec.Code, want, rec.Body)
+		}
 	}
 }
 

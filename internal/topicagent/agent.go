@@ -41,8 +41,10 @@ const (
 	maxBriefingsLimit     = 200
 	maxInstructionRunes   = 1000
 
-	// Who CompileDeterministic signs entries as.
+	// Who CompileDeterministic signs entries as, and SynthesizeEntry, which adds
+	// ":" and the model's name.
 	updatedByCompiler = "deterministic"
+	updatedByPolish   = "llm"
 )
 
 // MissionStep records one stage of an asynchronous topic agent mission.
@@ -103,15 +105,18 @@ type Store interface {
 	TopicSnapshot(ctx context.Context, ownerID, labID string) (TopicSnapshot, error)
 	ListTopicSnapshots(ctx context.Context, ownerID string) ([]TopicSnapshot, error)
 	GetEntry(ctx context.Context, ownerID, labID string) (TopicEntry, error)
-	UpsertEntry(ctx context.Context, ownerID string, entry TopicEntry) (TopicEntry, error)
-	// RefreshEntry replaces a deterministic entry only while it is still the one
-	// at version; otherwise it changes nothing and returns what is there now. The
-	// version moves only if the content does.
+	// RefreshEntry replaces the entry only while it is still the one at version,
+	// 0 when there is none yet, and never an outside agent's with a deterministic
+	// one; otherwise it changes nothing and returns what is there now. The version
+	// moves only if the content does.
 	RefreshEntry(ctx context.Context, ownerID string, entry TopicEntry, version int) (TopicEntry, error)
 	SetIntent(ctx context.Context, ownerID, labID string, intent Intent) (Intent, error)
 	CreateMission(ctx context.Context, mission Mission) (Mission, error)
 	UpdateMission(ctx context.Context, mission Mission) error
 	ListMissions(ctx context.Context, ownerID, labID string, limit int) ([]Mission, error)
+	// SaveBriefings keeps the briefings not kept before, and returns those. One of a
+	// kind that only tells how a topic stands now dismisses the unread ones that
+	// tell otherwise; they may be kept again when the topic stands so again.
 	SaveBriefings(ctx context.Context, briefings []Briefing) ([]Briefing, error)
 	ListBriefings(ctx context.Context, ownerID string, filter BriefingFilter) ([]Briefing, error)
 	SetBriefingStatus(ctx context.Context, ownerID, briefingID, status string) (Briefing, error)
@@ -255,6 +260,13 @@ func isDeterministic(entry TopicEntry) bool {
 	return by == "" || by == updatedByCompiler
 }
 
+// isServers says whether the server wrote the entry, compiled or polished: an
+// outside agent cannot sign as either.
+func isServers(entry TopicEntry) bool {
+	by := strings.TrimSpace(entry.UpdatedBy)
+	return isDeterministic(entry) || by == updatedByPolish || strings.HasPrefix(by, updatedByPolish+":")
+}
+
 // contentDiffers catches what leaves no newer timestamp behind: a page taken
 // out of the topic, a link or a fact deleted, a work judged.
 func contentDiffers(entry, fresh TopicEntry) bool {
@@ -264,7 +276,8 @@ func contentDiffers(entry, fresh TopicEntry) bool {
 }
 
 // RefreshEntry compiles (deterministically or with optional LLM polish) and persists
-// the topic's Living Encyclopedia entry.
+// the topic's Living Encyclopedia entry. An outside agent's entry gives way to a
+// polished one alone, and is returned as it is otherwise.
 func (s *Service) RefreshEntry(ctx context.Context, ownerID, labID string, useLLM bool) (TopicEntry, error) {
 	if s.store == nil {
 		return TopicEntry{}, ErrUnavailable
@@ -273,7 +286,11 @@ func (s *Service) RefreshEntry(ctx context.Context, ownerID, labID string, useLL
 	if err != nil {
 		return TopicEntry{}, err
 	}
-	return s.compileAndSaveEntry(ctx, ownerID, snap, snap.Intent, useLLM)
+	saved, err := s.compileAndSaveEntry(ctx, ownerID, snap, snap.Intent, useLLM, !useLLM)
+	if err == nil {
+		err = saved.unpolished()
+	}
+	return saved.TopicEntry, err
 }
 
 // Suggestions returns 4-6 deterministic state-aware prompt suggestions for a topic.
@@ -589,10 +606,23 @@ func (s *Service) runMission(m Mission, initialSnap TopicSnapshot, intent Intent
 	// Reload snapshot so encyclopedia reflects any updates made during the mission.
 	latestSnap, err := s.store.TopicSnapshot(ctx, m.OwnerID, m.LabID)
 	if err != nil {
-		latestSnap = initialSnap
+		latestSnap, err = initialSnap, nil
 	}
 
-	entry, err := s.compileAndSaveEntry(ctx, m.OwnerID, latestSnap, intent, useLLM)
+	var entry savedEntry
+	if stored := latestSnap.Entry; action != ActionCurate && stored != nil && !isServers(*stored) {
+		// Nobody asked for the entry to be written anew.
+		entry = savedEntry{TopicEntry: *stored}
+	} else {
+		entry, err = s.compileAndSaveEntry(ctx, m.OwnerID, latestSnap, intent, useLLM, false)
+	}
+	if entry.polishErr != nil {
+		recordStep("polish", StepFailed, entry.polishErr.Error())
+	}
+	// Curating is the polish; another mission did its work without.
+	if err == nil && action == ActionCurate {
+		err = entry.unpolished()
+	}
 	if err != nil {
 		recordStep("refresh_encyclopedia", StepFailed, err.Error())
 		finished := time.Now().UTC()
@@ -604,27 +634,33 @@ func (s *Service) runMission(m Mission, initialSnap TopicSnapshot, intent Intent
 		return
 	}
 
-	entryDetail := fmt.Sprintf("Living Encyclopedia v%d updated (%s)", entry.Version, entry.UpdatedBy)
-	recordStep("refresh_encyclopedia", StepDone, entryDetail)
+	status, done := StepSkipped, "kept"
+	if entry.changed {
+		status, done = StepDone, "updated"
+	}
+	entryDetail := fmt.Sprintf("Living Encyclopedia v%d %s (%s)", entry.Version, done, entry.UpdatedBy)
+	recordStep("refresh_encyclopedia", status, entryDetail)
 	summaryParts = append(summaryParts, entryDetail)
 
-	_, err = s.store.SaveBriefings(ctx, []Briefing{{
-		ID:           newUUID(),
-		OwnerID:      m.OwnerID,
-		LabID:        m.LabID,
-		Kind:         BriefingEntryUpdated,
-		Severity:     SeverityInfo,
-		Title:        fmt.Sprintf("Living Encyclopedia updated for %s (v%d)", entry.Title, entry.Version),
-		Body:         entry.Summary,
-		ActionPrompt: fmt.Sprintf("Review the updated Living Encyclopedia entry for %s.", entry.Title),
-		Status:       BriefingUnread,
-		DedupeKey:    fmt.Sprintf("%s:%s:v%d", BriefingEntryUpdated, m.LabID, entry.Version),
-		CreatedAt:    time.Now().UTC(),
-	}})
-	if err != nil {
-		recordStep("emit_briefing", StepFailed, err.Error())
-	} else {
-		recordStep("emit_briefing", StepDone, "emitted entry_updated briefing")
+	if entry.changed {
+		_, err = s.store.SaveBriefings(ctx, []Briefing{{
+			ID:           newUUID(),
+			OwnerID:      m.OwnerID,
+			LabID:        m.LabID,
+			Kind:         BriefingEntryUpdated,
+			Severity:     SeverityInfo,
+			Title:        fmt.Sprintf("Living Encyclopedia updated for %s (v%d)", entry.Title, entry.Version),
+			Body:         entry.Summary,
+			ActionPrompt: fmt.Sprintf("Review the updated Living Encyclopedia entry for %s.", entry.Title),
+			Status:       BriefingUnread,
+			DedupeKey:    fmt.Sprintf("%s:%s:v%d", BriefingEntryUpdated, m.LabID, entry.Version),
+			CreatedAt:    time.Now().UTC(),
+		}})
+		if err != nil {
+			recordStep("emit_briefing", StepFailed, err.Error())
+		} else {
+			recordStep("emit_briefing", StepDone, "emitted entry_updated briefing")
+		}
 	}
 
 	finished := time.Now().UTC()
@@ -634,27 +670,52 @@ func (s *Service) runMission(m Mission, initialSnap TopicSnapshot, intent Intent
 	update()
 }
 
-func (s *Service) compileAndSaveEntry(ctx context.Context, ownerID string, snap TopicSnapshot, intent Intent, useLLM bool) (TopicEntry, error) {
-	var (
-		entry TopicEntry
-		err   error
-	)
+// savedEntry is the entry stored after a refresh.
+type savedEntry struct {
+	TopicEntry
+	// The refresh wrote it.
+	changed bool
+	// Why it is not polished though it was to be.
+	polishErr error
+}
+
+// unpolished is the failure to polish, unless a compiled entry stands in.
+func (e savedEntry) unpolished() error {
+	if isDeterministic(e.TopicEntry) {
+		return nil
+	}
+	return e.polishErr
+}
+
+// compileAndSaveEntry writes the entry over the one in snap, unless someone wrote
+// another meanwhile. A deterministic one replaces no authored one, but the
+// server's own polish when a rebuild was asked for.
+func (s *Service) compileAndSaveEntry(ctx context.Context, ownerID string, snap TopicSnapshot, intent Intent, useLLM, rebuild bool) (savedEntry, error) {
+	var stored TopicEntry
+	if snap.Entry != nil {
+		stored = *snap.Entry
+	}
+
+	entry := CompileDeterministic(snap)
+	var polishErr error
 	if useLLM && s.chat != nil {
-		entry, err = SynthesizeEntry(ctx, s.chat, snap, intent)
-		if err != nil {
-			entry = CompileDeterministic(snap)
+		var polished TopicEntry
+		if polished, polishErr = SynthesizeEntry(ctx, s.chat, snap, intent); polishErr == nil {
+			entry = polished
+		} else {
+			var failure *polishError
+			errors.As(polishErr, &failure)
+			s.logger.Warnw("Topic agent could not polish an entry", "lab", snap.LabID, "error", failure.cause)
 		}
-	} else {
-		entry = CompileDeterministic(snap)
 	}
 
-	if snap.Entry != nil && snap.Entry.Version > 0 {
-		entry.Version = snap.Entry.Version + 1
-	} else {
-		entry.Version = 1
+	if isDeterministic(entry) && !isDeterministic(stored) && !(rebuild && isServers(stored)) {
+		return savedEntry{TopicEntry: stored, polishErr: polishErr}, nil
 	}
 
-	return s.store.UpsertEntry(ctx, ownerID, entry)
+	saved, err := s.store.RefreshEntry(ctx, ownerID, entry, stored.Version)
+	changed := saved.Version == stored.Version+1 && saved.UpdatedBy == entry.UpdatedBy && !contentDiffers(saved, entry)
+	return savedEntry{TopicEntry: saved, changed: changed, polishErr: polishErr}, err
 }
 
 func classifyAction(action, instruction string, intent Intent) (string, error) {

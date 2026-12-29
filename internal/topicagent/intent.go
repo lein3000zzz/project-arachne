@@ -12,6 +12,7 @@ var (
 	ErrNotFound       = errors.New("topic agent record not found")
 	ErrMissionRunning = errors.New("a mission is already running for this topic")
 	ErrUnavailable    = errors.New("topic agent service unavailable")
+	ErrPolish         = errors.New("the model could not polish the encyclopedia entry")
 )
 
 const maxCustomIntentRunes = 1000

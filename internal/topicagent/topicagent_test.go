@@ -3,6 +3,7 @@ package topicagent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -82,6 +83,7 @@ func (m *memStore) GetEntry(_ context.Context, ownerID, labID string) (TopicEntr
 	return e, nil
 }
 
+// UpsertEntry writes whatever is there, as an agent handing an entry in does.
 func (m *memStore) UpsertEntry(_ context.Context, ownerID string, entry TopicEntry) (TopicEntry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -103,14 +105,14 @@ func (m *memStore) RefreshEntry(ctx context.Context, ownerID string, entry Topic
 	m.mu.Lock()
 	current, ok := m.entries[entry.LabID]
 	m.mu.Unlock()
-	if !ok {
+	if !ok && version > 0 {
 		return TopicEntry{}, ErrNotFound
 	}
-	if current.Version != version || !isDeterministic(current) {
+	if current.Version != version || isDeterministic(entry) && !isServers(current) {
 		return current, nil
 	}
 	saved, err := m.UpsertEntry(ctx, ownerID, entry)
-	if err == nil && !contentDiffers(current, entry) {
+	if err == nil && ok && !contentDiffers(current, entry) {
 		saved.Version = version
 		m.mu.Lock()
 		m.entries[entry.LabID] = saved
@@ -179,6 +181,12 @@ func (m *memStore) SaveBriefings(_ context.Context, briefings []Briefing) ([]Bri
 	defer m.mu.Unlock()
 	var saved []Briefing
 	for _, b := range briefings {
+		for i, old := range m.briefings {
+			if supersedes(b.Kind) && old.OwnerID == b.OwnerID && old.LabID == b.LabID && old.Kind == b.Kind && old.Status == BriefingUnread && old.DedupeKey != b.DedupeKey {
+				delete(m.dedupe, old.OwnerID+"|"+old.DedupeKey)
+				m.briefings[i].Status, m.briefings[i].DedupeKey = BriefingDismissed, ""
+			}
+		}
 		if b.DedupeKey != "" {
 			key := b.OwnerID + "|" + b.DedupeKey
 			if _, exists := m.dedupe[key]; exists {
@@ -547,7 +555,7 @@ func TestCompileDeterministicEncyclopedia(t *testing.T) {
 	}
 }
 
-func TestSynthesizeEntryWithLLMAndFallback(t *testing.T) {
+func TestSynthesizeEntryWithLLM(t *testing.T) {
 	snap := TopicSnapshot{
 		LabID: "lab-llm",
 		Name:  "Speculative Decoding",
@@ -598,17 +606,190 @@ func TestSynthesizeEntryWithLLMAndFallback(t *testing.T) {
 		t.Errorf("synthesized markdown missing citation or wikilink:\n%s", entry.BodyMarkdown)
 	}
 
-	// 2. Model failure falls back cleanly to deterministic compiler.
-	failing := &fakeChat{err: errors.New("provider 503")}
-	fallback, err := SynthesizeEntry(context.Background(), failing, snap, Intent{Preset: IntentDefault})
-	if err != nil {
-		t.Fatalf("SynthesizeEntry fallback error: %v", err)
+	// 2. A model that fails, or writes no article, is told of.
+	down := errors.New("provider 503")
+	if _, err := SynthesizeEntry(context.Background(), &fakeChat{err: down}, snap, Intent{Preset: IntentDefault}); !errors.Is(err, down) {
+		t.Errorf("a model that is down: %v", err)
 	}
-	if fallback.UpdatedBy != "deterministic" {
-		t.Errorf("fallback UpdatedBy = %q, want deterministic", fallback.UpdatedBy)
+	if _, err := SynthesizeEntry(context.Background(), &fakeChat{reply: "{}"}, snap, Intent{Preset: IntentDefault}); err == nil {
+		t.Error("a reply without an article passed for one")
 	}
-	if !strings.Contains(fallback.BodyMarkdown, "#:~:text=") {
-		t.Errorf("fallback should preserve deterministic quote-anchored links")
+
+	// 3. Nothing to polish is no failure.
+	silent := &fakeChat{err: down}
+	if entry, err := SynthesizeEntry(context.Background(), silent, TopicSnapshot{LabID: "empty"}, Intent{Preset: IntentDefault}); err != nil || !isDeterministic(entry) || silent.called != 0 {
+		t.Errorf("an empty topic: %+v, %v, %d calls", entry, err, silent.called)
+	}
+}
+
+// agentWrites has an agent hand its entry in while the model polishes one.
+type agentWrites struct {
+	fakeChat
+	write func()
+}
+
+func (a *agentWrites) Stream(ctx context.Context, req llm.Request, emit func(string) error) (llm.Response, error) {
+	a.write()
+	return a.fakeChat.Stream(ctx, req, emit)
+}
+
+func TestAnAuthoredEntryIsReplacedOnlyByAPolishAskedFor(t *testing.T) {
+	const article = `{"summary":"S [1].","body_markdown":"## Overview\n\nPolished anew [1]."}`
+	ctx := context.Background()
+
+	for name, tc := range map[string]struct {
+		by     string
+		action string
+		useLLM bool
+		chat   *fakeChat
+		// Who signs the entry in the end, and how the mission did.
+		wantBy     string
+		wantStatus string
+	}{
+		"research":                              {"driver/m", ActionResearch, false, nil, "driver/m", MissionDone},
+		"research to be polished":               {"driver/m", ActionResearch, true, &fakeChat{reply: article}, "driver/m", MissionDone},
+		"briefings":                             {"driver/m", ActionScanBriefings, false, nil, "driver/m", MissionDone},
+		"curating without a model":              {"driver/m", ActionCurate, false, nil, "driver/m", MissionDone},
+		"curating, the model down":              {"driver/m", ActionCurate, true, &fakeChat{err: errors.New("provider 503")}, "driver/m", MissionFailed},
+		"curating":                              {"driver/m", ActionCurate, true, &fakeChat{reply: article}, "llm:fake-small-model", MissionDone},
+		"research over a polished one":          {"llm:old", ActionResearch, false, nil, "llm:old", MissionDone},
+		"polished research over a polished one": {"llm:old", ActionResearch, true, &fakeChat{reply: article}, "llm:fake-small-model", MissionDone},
+		"research, the model down":              {"llm:old", ActionResearch, true, &fakeChat{err: errors.New("provider 503")}, "llm:old", MissionDone},
+		"curating a polished one, model down":   {"llm:old", ActionCurate, true, &fakeChat{err: errors.New("provider 503")}, "llm:old", MissionFailed},
+		"the model down over a compiled one":    {updatedByCompiler, ActionCurate, true, &fakeChat{err: errors.New("provider 503")}, updatedByCompiler, MissionDone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newMemStore()
+			store.putSnapshot(TopicSnapshot{LabID: "lab", OwnerID: "o", Name: "Raft",
+				Facts: []FactSnapshot{{ID: "f1", Claim: "Entries are ordered.", URL: "https://a.example/", Agree: 1}}})
+			if _, err := store.UpsertEntry(ctx, "o", TopicEntry{LabID: "lab", BodyMarkdown: "as it was", UpdatedBy: tc.by}); err != nil {
+				t.Fatal(err)
+			}
+
+			opts := []Option{WithResearch(&blockingResearch{})}
+			if tc.chat != nil {
+				opts = append(opts, WithChat(tc.chat))
+			}
+			svc := NewService(store, opts...)
+			if _, err := svc.Dispatch(ctx, "o", "lab", DispatchRequest{Action: tc.action, UseLLM: tc.useLLM}); err != nil {
+				t.Fatal(err)
+			}
+			svc.Wait()
+
+			entry, mission := store.entries["lab"], store.missions["lab"][0]
+			kept := tc.wantBy == tc.by && tc.by != updatedByCompiler
+			if entry.UpdatedBy != tc.wantBy || (entry.BodyMarkdown == "as it was") != kept || (entry.Version == 1) != kept {
+				t.Errorf("entry v%d by %q: %q", entry.Version, entry.UpdatedBy, entry.BodyMarkdown)
+			}
+			if mission.Status != tc.wantStatus {
+				t.Errorf("mission %q: %+v", mission.Status, mission.Steps)
+			}
+
+			told := slices.ContainsFunc(store.briefings, func(b Briefing) bool { return b.Kind == BriefingEntryUpdated })
+			if told == kept {
+				t.Errorf("told of an update: %v, though the entry was kept: %v", told, kept)
+			}
+			failed := slices.ContainsFunc(mission.Steps, func(s MissionStep) bool { return s.Name == "polish" && s.Status == StepFailed })
+			if want := tc.chat != nil && tc.chat.err != nil; failed != want {
+				t.Errorf("steps %+v: polish failed %v, want %v", mission.Steps, failed, want)
+			}
+		})
+	}
+}
+
+func TestAPolishThatFailedIsToldOfWhenTheEntryIsAuthored(t *testing.T) {
+	ctx := context.Background()
+	store := newMemStore()
+	store.putSnapshot(TopicSnapshot{LabID: "lab", OwnerID: "o", Name: "Raft",
+		Facts: []FactSnapshot{{ID: "f1", Claim: "Entries are ordered.", URL: "https://a.example/", Agree: 1}}})
+	down := errors.New("provider 503")
+	svc := NewService(store, WithChat(&fakeChat{err: down}))
+
+	if entry, err := svc.RefreshEntry(ctx, "o", "lab", true); err != nil || entry.Version != 1 || !isDeterministic(entry) {
+		t.Errorf("with nothing written yet: %+v, %v", entry, err)
+	}
+
+	_, _ = store.UpsertEntry(ctx, "o", TopicEntry{LabID: "lab", BodyMarkdown: "agent's", UpdatedBy: "driver/m"})
+	if _, err := svc.RefreshEntry(ctx, "o", "lab", true); !errors.Is(err, down) || !errors.Is(err, ErrPolish) || strings.Contains(err.Error(), "503") {
+		t.Errorf("the failure is not told of, or tells what the provider said: %v", err)
+	}
+	if entry, err := svc.RefreshEntry(ctx, "o", "lab", false); err != nil || entry.BodyMarkdown != "agent's" || entry.Version != 2 {
+		t.Errorf("an agent's, rebuilt: %+v, %v", entry, err)
+	}
+
+	_, _ = store.UpsertEntry(ctx, "o", TopicEntry{LabID: "lab", BodyMarkdown: "polished", UpdatedBy: "llm:m"})
+	if _, err := svc.RefreshEntry(ctx, "o", "lab", true); !errors.Is(err, down) || store.entries["lab"].BodyMarkdown != "polished" {
+		t.Errorf("the server's own polish gave way to a failed one: %+v, %v", store.entries["lab"], err)
+	}
+	if entry, err := svc.RefreshEntry(ctx, "o", "lab", false); err != nil || !isDeterministic(entry) || entry.Version != 4 {
+		t.Errorf("the server's own polish, rebuilt: %+v, %v", entry, err)
+	}
+}
+
+// lostSnapshot reads a topic when its mission starts, and fails after.
+type lostSnapshot struct {
+	*memStore
+	reads int
+}
+
+func (s *lostSnapshot) TopicSnapshot(ctx context.Context, ownerID, labID string) (TopicSnapshot, error) {
+	if s.reads++; s.reads > 1 {
+		return TopicSnapshot{}, errors.New("connection reset")
+	}
+	return s.memStore.TopicSnapshot(ctx, ownerID, labID)
+}
+
+func TestAMissionThatKeptTheEntryDoesNotFailForItsEvidence(t *testing.T) {
+	ctx := context.Background()
+	store := newMemStore()
+	store.putSnapshot(TopicSnapshot{LabID: "lab", OwnerID: "o", Name: "Raft"})
+	_, _ = store.UpsertEntry(ctx, "o", TopicEntry{LabID: "lab", BodyMarkdown: "agent's", UpdatedBy: "driver/m"})
+
+	svc := NewService(&lostSnapshot{memStore: store}, WithResearch(&blockingResearch{}))
+	if _, err := svc.Dispatch(ctx, "o", "lab", DispatchRequest{Action: ActionResearch}); err != nil {
+		t.Fatal(err)
+	}
+	svc.Wait()
+	if m := store.missions["lab"][0]; m.Status != MissionDone || store.entries["lab"].BodyMarkdown != "agent's" {
+		t.Errorf("mission %q: %s", m.Status, m.Error)
+	}
+}
+
+func TestAMissionTellsOnlyOfItsOwnUpdate(t *testing.T) {
+	ctx := context.Background()
+	store := newMemStore()
+	store.putSnapshot(TopicSnapshot{LabID: "lab", OwnerID: "o", Name: "Raft",
+		Facts: []FactSnapshot{{ID: "f1", Claim: "Entries are ordered.", URL: "https://a.example/", Agree: 1}}})
+	chat := &agentWrites{fakeChat: fakeChat{reply: `{"summary":"S","body_markdown":"## Overview\n\nThe mission's [1]."}`}, write: func() {
+		_, _ = store.UpsertEntry(ctx, "o", TopicEntry{LabID: "lab", BodyMarkdown: "polished on the page", UpdatedBy: "llm:fake-small-model"})
+	}}
+	svc := NewService(store, WithChat(chat))
+	if _, err := svc.Dispatch(ctx, "o", "lab", DispatchRequest{Action: ActionCurate, UseLLM: true}); err != nil {
+		t.Fatal(err)
+	}
+	svc.Wait()
+	if m := store.missions["lab"][0]; m.Status != MissionDone || !strings.Contains(m.Summary, "kept") || len(store.briefings) != 0 {
+		t.Errorf("mission %q: %q, %d briefings", m.Status, m.Summary, len(store.briefings))
+	}
+}
+
+func TestAnEntryWrittenDuringAPolishStays(t *testing.T) {
+	ctx := context.Background()
+	for _, stored := range []bool{false, true} {
+		store := newMemStore()
+		store.putSnapshot(TopicSnapshot{LabID: "lab", OwnerID: "o", Name: "Raft",
+			Facts: []FactSnapshot{{ID: "f1", Claim: "Entries are ordered.", URL: "https://a.example/", Agree: 1}}})
+		if stored {
+			_, _ = store.UpsertEntry(ctx, "o", TopicEntry{LabID: "lab", BodyMarkdown: "old"})
+		}
+
+		chat := &agentWrites{fakeChat: fakeChat{reply: `{"summary":"S","body_markdown":"## Overview\n\nPolished [1]."}`}, write: func() {
+			_, _ = store.UpsertEntry(ctx, "o", TopicEntry{LabID: "lab", BodyMarkdown: "agent's", UpdatedBy: "driver/m"})
+		}}
+		entry, err := NewService(store, WithChat(chat)).RefreshEntry(ctx, "o", "lab", true)
+		if err != nil || entry.BodyMarkdown != "agent's" || store.entries["lab"].BodyMarkdown != "agent's" {
+			t.Errorf("an entry there before: %v: returned %q, stored %q, %v", stored, entry.BodyMarkdown, store.entries["lab"].BodyMarkdown, err)
+		}
 	}
 }
 
@@ -695,6 +876,79 @@ func TestScanBriefingsAndDeduplication(t *testing.T) {
 	}
 	if listed[0].Status != BriefingUnread || listed[len(listed)-1].Status != BriefingRead {
 		t.Errorf("expected unread briefings sorted before read briefings: first=%q last=%q", listed[0].Status, listed[len(listed)-1].Status)
+	}
+}
+
+func TestARefreshedBriefingTakesThePlaceOfTheUnreadOne(t *testing.T) {
+	ctx := context.Background()
+	store := newMemStore()
+	svc := NewService(store)
+	facts := []FactSnapshot{
+		{ID: "1", Claim: "Up.", URL: "https://a.dev/", Agree: 1, Contested: []string{"2"}}, {ID: "2", Claim: "Down.", URL: "https://b.dev/", Agree: 1, Contested: []string{"1"}},
+		{ID: "3", Claim: "Left.", URL: "https://c.dev/", Agree: 1, Contested: []string{"4"}}, {ID: "4", Claim: "Right.", URL: "https://d.dev/", Agree: 1, Contested: []string{"3"}},
+	}
+	scan := func(lab string, n int) string {
+		t.Helper()
+		store.putSnapshot(TopicSnapshot{LabID: lab, OwnerID: "o", Name: lab, Facts: facts[:n], Works: []WorkSnapshot{
+			{ID: fmt.Sprint("w", n), Title: "New", URL: "https://w.dev/", Year: time.Now().Year(), Verdict: "keep"}}})
+		saved, err := svc.ScanAndSaveBriefings(ctx, "o")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved[0].ID
+	}
+	unread := func() []string {
+		t.Helper()
+		list, err := svc.ListBriefings(ctx, "o", BriefingFilter{Status: BriefingUnread})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, b := range list {
+			if b.Kind != BriefingFragileClaim {
+				out = append(out, b.LabID+" "+b.Kind+" "+b.Title)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	first := scan("one", 2)
+	if _, err := svc.SetBriefingStatus(ctx, "o", first, BriefingRead); err != nil {
+		t.Fatal(err)
+	}
+	scan("one", 4)
+	scan("one", 0)
+	want := []string{"one conflict_found Contested claims in one (2)", "one frontier_update Unread frontier works in one (1)"}
+	if got := unread(); !slices.Equal(got, want) {
+		t.Errorf("unread %q, want the last of each kind", got)
+	}
+	if i := slices.IndexFunc(store.briefings, func(b Briefing) bool { return b.ID == first }); store.briefings[i].Status != BriefingRead {
+		t.Error("a briefing read before was dismissed")
+	}
+}
+
+func TestATopicIsNoBridgeToWhatIsNestedInIt(t *testing.T) {
+	topic := func(id string, nested, siblings []string) TopicSnapshot {
+		s := TopicSnapshot{LabID: id, OwnerID: "o", Name: id, Nested: nested, PageURLs: []string{"https://shared.example/"}}
+		for _, sib := range siblings {
+			s.Siblings = append(s.Siblings, SiblingTopic{LabID: sib, Name: sib, SharedURLs: s.PageURLs})
+		}
+		return s
+	}
+
+	var got []string
+	for _, b := range ScanBriefings("o", []TopicSnapshot{
+		topic("child", []string{"leaf"}, []string{"root", "other"}),
+		topic("leaf", nil, []string{"root", "child"}),
+		topic("other", nil, nil),
+		topic("root", []string{"child", "leaf"}, []string{"child"}),
+	}) {
+		got = append(got, strings.TrimPrefix(b.DedupeKey, BriefingCrossTopicBridge+":"))
+	}
+	slices.Sort(got)
+	if want := []string{"child:other", "leaf:other", "other:root"}; !slices.Equal(got, want) {
+		t.Errorf("bridges %q, want %q", got, want)
 	}
 }
 
@@ -793,7 +1047,14 @@ func TestParallelMissionsAndPerTopicLock(t *testing.T) {
 		t.Errorf("entry_updated briefings = %d, want 2", updatedCount)
 	}
 
-	// After completion, a new mission on lab-1 succeeds and bumps encyclopedia version to v2.
+	// After completion, a new mission on lab-1 with new evidence bumps the
+	// encyclopedia version to v2.
+	store.putSnapshot(TopicSnapshot{
+		LabID:   "lab-1",
+		OwnerID: owner,
+		Name:    "Topic One",
+		Facts:   []FactSnapshot{{ID: "f1", Claim: "Fact 1, corrected", URL: "https://one.dev/1", Agree: 1}},
+	})
 	m3, err := svc.Dispatch(context.Background(), owner, "lab-1", DispatchRequest{Action: ActionCurate})
 	if err != nil {
 		t.Fatalf("follow-up dispatch lab-1 err = %v", err)
