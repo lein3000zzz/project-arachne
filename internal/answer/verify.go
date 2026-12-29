@@ -95,7 +95,7 @@ func (s *Service) Verify(ctx context.Context, res Result, events VerifyEvents) (
 		case ctx.Err() != nil:
 			c.Verdict, c.Note = Unchecked, "out of time"
 		default:
-			c.Verdict, c.Quote, c.Note = s.check(ctx, *c, res.shown)
+			c.Verdict, c.Quote, c.Note = s.check(ctx, *c, res)
 			c.Agree = agreement(*c, res.facts)
 		}
 
@@ -180,13 +180,15 @@ type verdictReply struct {
 	Quote   string `json:"quote"`
 }
 
-func (s *Service) check(ctx context.Context, c Claim, shown []string) (Verdict, string, string) {
+func (s *Service) check(ctx context.Context, c Claim, res Result) (Verdict, string, string) {
 	var b strings.Builder
 
 	b.WriteString("Excerpts:\n\n")
 
 	for _, n := range sortedCites(c.Cites) {
-		fmt.Fprintf(&b, "[%d] %s\n\n", n, shown[n-1])
+		// Under its title, as the answer was written from it: an excerpt may
+		// call what it is about "he" or "the bridge" throughout.
+		fmt.Fprintf(&b, "[%d] %s\n\n", n, strings.TrimSpace(res.title(n)+"\n"+res.shown[n-1]))
 	}
 
 	b.WriteString("Claim: ")
@@ -220,7 +222,7 @@ func (s *Service) check(ctx context.Context, c Claim, shown []string) (Verdict, 
 
 	excerpts := make([]string, len(c.Cites))
 	for i, n := range c.Cites {
-		excerpts[i] = shown[n-1]
+		excerpts[i] = res.shown[n-1]
 	}
 
 	// A quote the excerpts do not contain is the checker's own words: without
@@ -250,9 +252,9 @@ func jsonObject(text string) string {
 const minQuoteWords = 3
 
 // quoted: every part of the quote, between any ellipses, is in one of the
-// excerpts word for word - case, punctuation and spacing aside.
+// excerpts word for word - case, punctuation, spacing and ё aside.
 func quoted(quote string, excerpts []string) bool {
-	quote = strings.ReplaceAll(quote, "...", "…")
+	quote = strings.ReplaceAll(unyo(quote), "...", "…")
 
 	found := false
 
@@ -268,7 +270,7 @@ func quoted(quote string, excerpts []string) bool {
 
 		needle := " " + strings.Join(words, " ") + " "
 		if !slices.ContainsFunc(excerpts, func(e string) bool {
-			return strings.Contains(" "+strings.Join(strings.FieldsFunc(strings.ToLower(e), notWord), " ")+" ", needle)
+			return strings.Contains(" "+strings.Join(strings.FieldsFunc(strings.ToLower(unyo(e)), notWord), " ")+" ", needle)
 		}) {
 			return false
 		}

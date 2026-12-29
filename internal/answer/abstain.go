@@ -29,8 +29,9 @@ type Abstain struct {
 }
 
 // Assess evaluates evidence sufficiency from retrieval, read excerpts, claim
-// verdicts, and conflicts. VerifiedShare is 0 when no claims were checked;
-// TermCoverage is 0 when the question has no non-stopword terms.
+// verdicts, and conflicts. VerifiedShare is 0 when no claims were checked, and
+// counts every claim, those low_verification leaves out too; TermCoverage is 0
+// when the question has no non-stopword terms.
 func Assess(res Result, v Verification) *Abstain {
 	var supported, partly, checked int
 	maxAgree := 0
@@ -62,10 +63,18 @@ func Assess(res Result, v Verification) *Abstain {
 	asked := terms(res.question)
 	termCoverage := 0.0
 	if len(asked) > 0 {
-		termCoverage = float64(hits(strings.Join(res.shown, "\n"), asked)) / float64(len(asked))
+		read := slices.Clone(res.shown)
+		// "He was born in Ajaccio" is about Napoleon by the page's title alone.
+		for _, src := range res.Sources {
+			if answeredFrom(src, v.Claims, asked) {
+				read = append(read, src.Title)
+			}
+		}
+
+		termCoverage = float64(hits(strings.Join(read, "\n"), asked)) / float64(len(asked))
 	}
 
-	unresolved := hasUnresolvedConflict(v.Conflicts, res.facts)
+	unresolved, lost := settle(res, v)
 
 	foreign := readAcrossScripts(res)
 
@@ -88,12 +97,12 @@ func Assess(res Result, v Verification) *Abstain {
 			reasons = append(reasons, "weak_retrieval")
 		}
 
-		if termCoverage < minTermCoverage && maxAgree < 2 {
+		if termCoverage < minTermCoverage && maxAgree < 2 && !vouched(res, v.Claims, asked) {
 			reasons = append(reasons, "low_term_coverage")
 		}
 	}
 
-	if checked >= minCheckedClaims && verifiedShare < minVerifiedShare {
+	if poorlyBorneOut(v.Claims, lost) {
 		reasons = append(reasons, "low_verification")
 	}
 
@@ -130,15 +139,102 @@ func readAcrossScripts(res Result) bool {
 	return false
 }
 
-func hasUnresolvedConflict(conflicts []Conflict, read []readFact) bool {
-	for _, c := range conflicts {
-		a, b := conflictSides(c, read)
-		if !conflictResolved(a, b) {
-			return true
+// answeredFrom: a claim the source bears out speaks of what was asked. A title
+// promises more than an excerpt holds, and "the guide was written by a mechanic"
+// or "no price is given" is borne out by a page that answers nothing.
+func answeredFrom(src Source, claims []Claim, asked []string) bool {
+	return slices.ContainsFunc(claims, func(c Claim) bool {
+		return c.Verdict == Supported && slices.Contains(c.Cites, src.N) && !turned(c.Text) &&
+			float64(hits(c.Text, asked)) >= weakTermCoverage*float64(len(asked))
+	})
+}
+
+// vouched: the question is answered from a source the reranker found relevant.
+// It reads meaning where term coverage reads words, and a paraphrase shares few.
+func vouched(res Result, claims []Claim, asked []string) bool {
+	return !res.Weak && slices.ContainsFunc(res.Sources, func(src Source) bool {
+		return src.Rerank != nil && answeredFrom(src, claims, asked)
+	})
+}
+
+// poorlyBorneOut: less than half of what was checked is borne out, what is
+// partly so, in words of the source, counting half. The answer's weighing of an
+// outvoted source - "[1] gives no evidence for its date" - is left out while
+// anything else holds: no excerpt can bear it out.
+func poorlyBorneOut(claims []Claim, lost []outvoted) bool {
+	tally := func(lost []outvoted) (checked int, borne float64) {
+		for _, c := range claims {
+			if slices.ContainsFunc(lost, func(o outvoted) bool { return o.weighedIn(c) }) {
+				continue
+			}
+
+			switch c.Verdict {
+			case Supported:
+				checked, borne = checked+1, borne+1
+			case Partly:
+				checked++
+				if c.Quote != "" {
+					borne += 0.5
+				}
+			case Unsupported:
+				checked++
+			}
+		}
+
+		return checked, borne
+	}
+
+	checked, borne := tally(lost)
+	if borne == 0 {
+		checked, borne = tally(nil)
+	}
+
+	return checked >= minCheckedClaims && borne < minVerifiedShare*float64(checked)
+}
+
+// outvoted is the side of a settled conflict the answer turned down: its
+// sources, and what they alone say.
+type outvoted struct {
+	sources []int
+	says    []string
+}
+
+// Whole words: "independence" and "указ" weigh nothing.
+var weighing = strings.Fields(`source sources evidence contradict contradicts contradicted contradicting
+	источник источника источнике источником источники источников источниках источниками доказательства доказательств
+	противоречит противоречат противоречие утверждает утверждают утверждение указывает указывают`)
+
+var openSource = strings.NewReplacer("open source", "", "open-source", "", "source code", "")
+
+func (o outvoted) weighedIn(c Claim) bool {
+	return c.Verdict != Supported && slices.ContainsFunc(c.Cites, func(n int) bool { return slices.Contains(o.sources, n) }) &&
+		(hits(c.Text, o.says) > 0 ||
+			holdsAny(openSource.Replace(strings.ToLower(c.Text)), weighing))
+}
+
+// settle says whether any conflict is left open, and which sides lost those that
+// are not. What the ledger settles is settled; what only the sources' words do,
+// for an answer that surely rests on the side they take.
+func settle(res Result, v Verification) (unresolved bool, lost []outvoted) {
+	for _, c := range v.Conflicts {
+		most, least, known := weigh(c, res)
+		if least.texts > most.texts {
+			c, most, least = c.flipped(), least, most
+		}
+
+		d, ok := tellApart(c.QuoteA, c.QuoteB)
+
+		if !known && !(ok && most.texts >= minWordedTexts && conflictResolved(most.texts, least.texts) && d.takenIn(v, most, least)) {
+			unresolved = true
+			continue
+		}
+
+		if ok && d.firstIn(v.Claims) {
+			lost = append(lost, outvoted{least.sources, d.foreign})
 		}
 	}
 
-	return false
+	return unresolved, lost
 }
 
 // conflictResolved requires at least a 2:1 majority of independent texts.
@@ -189,12 +285,12 @@ func conflictSides(c Conflict, read []readFact) (int, int) {
 }
 
 func sameQuote(a, b string) bool {
-	na, nb := facts.Normalize(a), facts.Normalize(b)
+	na, nb := facts.Normalize(unyo(a)), facts.Normalize(unyo(b))
 	return na != "" && nb != "" && (na == nb || strings.Contains(na, nb) || strings.Contains(nb, na))
 }
 
 func quoteAgree(sourceN int, quote string, read []readFact) int {
-	q := facts.Normalize(quote)
+	q := facts.Normalize(unyo(quote))
 	if q == "" {
 		return 0
 	}
@@ -206,7 +302,7 @@ func quoteAgree(sourceN int, quote string, read []readFact) int {
 			continue
 		}
 
-		fq := facts.Normalize(f.Quote)
+		fq := facts.Normalize(unyo(f.Quote))
 		if !strings.Contains(fq, q) && !strings.Contains(q, fq) {
 			continue
 		}

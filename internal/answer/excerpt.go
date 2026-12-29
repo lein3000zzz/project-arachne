@@ -152,7 +152,7 @@ func sentences(text string) []int {
 func terms(query string) []string {
 	var out []string
 
-	for _, w := range words(query) {
+	for _, w := range words(unyo(query)) {
 		if !stopWords[w] && !slices.Contains(out, w) {
 			out = append(out, w)
 		}
@@ -167,24 +167,41 @@ func words(text string) []string {
 	})
 }
 
+// Russian is printed with ё and without: "Пётр" and "Петр" are one word.
+var unyo = strings.NewReplacer("ё", "е", "Ё", "Е").Replace
+
 // hits counts the terms text holds, each once.
 func hits(text string, terms []string) int {
-	in := words(text)
-	n := 0
+	return len(held(text, terms))
+}
+
+// held is the terms text holds.
+func held(text string, terms []string) []string {
+	in := words(unyo(text))
+
+	var out []string
 
 	for _, t := range terms {
 		if slices.ContainsFunc(in, func(w string) bool { return alike(t, w) }) {
-			n++
+			out = append(out, t)
 		}
 	}
 
-	return n
+	return out
 }
 
 // alike: words sharing the first two thirds of the shorter one - "enemy" and
-// "enemies", "враг" and "врагу" - roughly what a stemmer finds, without one.
-// Words of one or two letters are too short to share anything but themselves.
+// "enemies", "враг" and "врагу" - roughly what a stemmer finds, without one,
+// or the same stem where an ending is most of the word: "дня" and "дней".
+// Words of one or two letters are too short to share anything but themselves,
+// and what starts with a number is the same or not: 2016 is not 2019, nor 5G 5,
+// though 1812 is 1812г.
 func alike(a, b string) bool {
+	if digits(a) != "" || digits(b) != "" {
+		bare := a == digits(a) || b == digits(b)
+		return a == b || digits(a) == digits(b) && (counted(a) && counted(b) || bare && len(digits(a)) >= 3)
+	}
+
 	ra, rb := []rune(a), []rune(b)
 
 	shorter := min(len(ra), len(rb))
@@ -199,7 +216,64 @@ func alike(a, b string) bool {
 		common++
 	}
 
-	return common >= need
+	return common >= need || common > 0 && !stopWords[a] && !stopWords[b] && sameStem(stem(a), stem(b))
+}
+
+// digits is the number a word starts with: 1990 of "1990s".
+func digits(word string) string {
+	return word[:len(word)-len(strings.TrimLeft(word, "0123456789"))]
+}
+
+// counted: the word is a number alone, a decade or an ordinal.
+func counted(word string) bool {
+	return slices.Contains([]string{"", "s", "st", "nd", "rd", "th", "е", "й", "я", "х", "го"}, word[len(digits(word)):])
+}
+
+// Longest first: the first that fits is cut.
+var (
+	russianEndings = strings.Fields("ями ами ого его ому ему ыми ими ев ов ей ой ий ый ая яя ое ее ые ие ую юю ам ям ах ях ом ем ью ия ии ию а я о е и ы у ю й ь")
+	englishEndings = strings.Fields("ies ied ing es ed s e y")
+)
+
+// stem cuts a word's ending, leaving two letters at least, and in Russian the
+// soft sign or й before the last consonant, which come and go with it.
+func stem(word string) string {
+	first, _ := utf8.DecodeRuneInString(word)
+	russian := unicode.Is(unicode.Cyrillic, first)
+
+	endings := englishEndings
+	if russian {
+		endings = russianEndings
+	}
+
+	for _, end := range endings {
+		cut, ok := strings.CutSuffix(word, end)
+		if ok && utf8.RuneCountInString(cut) >= 2 && (end != "y" || !strings.ContainsRune("aeiou", rune(cut[len(cut)-1]))) {
+			word = cut
+			break
+		}
+	}
+
+	if r := []rune(word); russian && len(r) >= 3 && strings.ContainsRune("ьй", r[len(r)-2]) {
+		return string(append(r[:len(r)-2], r[len(r)-1]))
+	}
+
+	return word
+}
+
+// sameStem: the same, or but for the vowel Russian drops before an ending:
+// "рынок" and "рынка", "отец" and "отца".
+func sameStem(a, b string) bool {
+	return a == b || dropVowel(a) == b || a == dropVowel(b)
+}
+
+func dropVowel(stem string) string {
+	r := []rune(stem)
+	if n := len(r); n >= 4 && strings.ContainsRune("ео", r[n-2]) && strings.ContainsRune("вгклмнрц", r[n-1]) {
+		return string(append(r[:n-2], r[n-1]))
+	}
+
+	return stem
 }
 
 var stopWords = func() map[string]bool {

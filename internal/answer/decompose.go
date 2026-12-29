@@ -257,7 +257,9 @@ func (s *Service) runHop(ctx context.Context, baseReq Request, index int, subq s
 // a deterministic hop status. Unresolved conflict alone marks a hop contested;
 // missing, weak, or unverified evidence marks it insufficient.
 func classifyHop(res Result, v Verification, verifying bool, verifiedCount, supportedCount int) HopStatus {
-	if len(res.Sources) == 0 || res.Weak {
+	// The reranker's doubt gives way to a claim borne out, as far as Assess
+	// lets it.
+	if len(res.Sources) == 0 || res.Weak && supportedCount == 0 {
 		return HopInsufficient
 	}
 
@@ -273,9 +275,7 @@ func classifyHop(res Result, v Verification, verifying bool, verifiedCount, supp
 	insufficientAbstain := false
 
 	if v.Abstain != nil {
-		if v.Abstain.UnresolvedConflict {
-			contested = true
-		}
+		contested = v.Abstain.UnresolvedConflict
 
 		if v.Abstain.Recommend {
 			if len(v.Abstain.Reasons) == 0 {
@@ -366,7 +366,9 @@ func remapCitations(text string, mapping map[int]int) string {
 		return text
 	}
 
-	return citation.ReplaceAllStringFunc(text, func(m string) string {
+	known := func(n int) bool { _, ok := mapping[n]; return ok }
+
+	return citation.ReplaceAllStringFunc(ungrouped(text, known), func(m string) string {
 		sub := citation.FindStringSubmatch(m)
 		if len(sub) != 2 {
 			return m
