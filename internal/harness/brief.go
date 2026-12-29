@@ -284,7 +284,7 @@ func (s *BriefService) BuildBrief(ctx context.Context, userID string, req BriefR
 		scoped = res.Scoped
 		amongURLs = res.PageURLs
 
-		if brief.Leads, err = s.briefLeads(ctx, userID, query, req, res.PageURLs); err != nil {
+		if brief.Leads, err = s.briefLeads(ctx, userID, query, req, res); err != nil {
 			return Brief{}, err
 		}
 
@@ -307,7 +307,7 @@ func (s *BriefService) BuildBrief(ctx context.Context, userID string, req BriefR
 
 	if s.brain == nil {
 		var err error
-		if brief.Leads, err = s.briefLeads(ctx, userID, query, req, nil); err != nil {
+		if brief.Leads, err = s.briefLeads(ctx, userID, query, req, brain.ScopeResolution{}); err != nil {
 			return Brief{}, err
 		}
 	}
@@ -458,14 +458,14 @@ func (s *BriefService) BuildBrief(ctx context.Context, userID string, req BriefR
 
 // briefLeads is nil without a knowledge graph, or when it cannot be read: the
 // evidence stands without them.
-func (s *BriefService) briefLeads(ctx context.Context, userID, query string, req BriefRequest, pageURLs []string) (*knowledge.Leads, error) {
+func (s *BriefService) briefLeads(ctx context.Context, userID, query string, req BriefRequest, scope brain.ScopeResolution) (*knowledge.Leads, error) {
 	if s.leads == nil {
 		return nil, nil
 	}
 
 	leadsReq := knowledge.LeadsRequest{
 		Query: query, IncludeTags: req.IncludeTags, ExcludeTags: req.ExcludeTags,
-		MatchAll: brain.NormalizeMatch(req.MatchMode) == brain.MatchAll, PageURLs: pageURLs,
+		MatchAll: brain.NormalizeMatch(req.MatchMode) == brain.MatchAll, PageURLs: scope.PageURLs, ExcludedURLs: scope.ExcludedURLs,
 	}
 	if id, err := uuid.Parse(strings.TrimSpace(req.LabID)); err == nil {
 		leadsReq.TopicIDs = []string{id.String()}

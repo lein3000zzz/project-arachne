@@ -72,6 +72,8 @@ func TestLeadsFollowTheScope(t *testing.T) {
 		"both of two topics":           {LeadsRequest{TopicIDs: []string{"lasers", "sleep"}, MatchAll: true}, nil},
 		"a tag of the topic":           {LeadsRequest{IncludeTags: []string{"#Biology"}}, []string{"Laser sleep therapy"}},
 		"without a tag":                {LeadsRequest{ExcludeTags: []string{"biology"}}, []string{"Laser drift", "Laser history"}},
+		"without a page":               {LeadsRequest{ExcludedURLs: []string{"https://h.example/"}}, []string{"Laser drift", "Laser sleep therapy"}},
+		"a topic, without a page":      {LeadsRequest{TopicIDs: []string{"sleep"}, PageURLs: []string{"https://h.example/"}, ExcludedURLs: []string{"https://h.example/"}}, []string{"Laser sleep therapy"}},
 		"the pages in scope":           {LeadsRequest{TopicIDs: []string{"sleep"}, PageURLs: []string{"https://h.example/"}}, []string{"Laser history", "Laser sleep therapy"}},
 	} {
 		tc.req.Query = "how are lasers used"
@@ -83,6 +85,32 @@ func TestLeadsFollowTheScope(t *testing.T) {
 
 	if leads, _ := f.svc.Leads(context.Background(), "o", LeadsRequest{Query: "the and of"}); !leads.Empty() {
 		t.Errorf("nothing to go by: %+v", leads)
+	}
+}
+
+func TestAConceptIsExcludedByThePagesOfItsFacts(t *testing.T) {
+	f := newLedgerFixture(t)
+	f.store.verifyEnabled = true
+	f.store.facts = []FactRecord{{ID: "f1", URL: "https://a.example/"}, {ID: "f2", URL: "https://draft.example/"}}
+	f.store.validURLs["https://a.example/"], f.store.validFacts["f1"], f.store.validFacts["f2"] = true, true, true
+	f.concept(ConceptInput{Title: "Laser drift", FactIDs: []string{"f1"}})
+	f.concept(ConceptInput{Title: "Laser hum", FactIDs: []string{"f2"}})
+	f.concept(ConceptInput{Title: "Laser glow", SourceURLs: []string{"https://a.example/"}, FactIDs: []string{"f2"}})
+
+	leads, err := f.svc.Leads(context.Background(), "o", LeadsRequest{Query: "how are lasers used", ExcludedURLs: []string{"https://draft.example/"}})
+	if err != nil || !slices.Equal(leadTitles(leads), []string{"Laser drift"}) {
+		t.Errorf("leads %q, %v", leadTitles(leads), err)
+	}
+}
+
+func TestWhatAnExcludedConceptAsksIsNoLead(t *testing.T) {
+	f := newLedgerFixture(t)
+	f.concept(ConceptInput{Title: "Laser history", SourceURLs: []string{"https://h.example/"}, OpenQuestions: []string{"Who built the first laser?"}})
+	f.concept(ConceptInput{Title: "Laser drift", SourceURLs: []string{"https://d.example/"}, OpenQuestions: []string{"Does a laser drift when cold?"}})
+
+	leads, err := f.svc.Leads(context.Background(), "o", LeadsRequest{Query: "how are lasers used", ExcludedURLs: []string{"https://h.example/"}})
+	if err != nil || len(leads.OpenQuestions) != 1 || leads.OpenQuestions[0].Question != "Does a laser drift when cold?" {
+		t.Errorf("questions = %+v, %v", leads.OpenQuestions, err)
 	}
 }
 

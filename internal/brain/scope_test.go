@@ -143,6 +143,9 @@ func TestResolveScopeExcludeOnly(t *testing.T) {
 	if !slices.Equal(res.PageURLs, want) {
 		t.Fatalf("PageURLs = %v, want %v", res.PageURLs, want)
 	}
+	if want := []string{"https://only-excluded.example", "https://overlap.example"}; !slices.Equal(res.ExcludedURLs, want) {
+		t.Fatalf("ExcludedURLs = %v, want %v", res.ExcludedURLs, want)
+	}
 	// Both overlap.example and only-excluded.example were in allUserTopics and in Exclude.
 	if res.ExcludedOverlapPages != 2 {
 		t.Fatalf("ExcludedOverlapPages = %d, want 2", res.ExcludedOverlapPages)

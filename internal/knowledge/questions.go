@@ -773,6 +773,45 @@ func (s *Service) settled(ctx context.Context, ownerID string, c Concept) (bool,
 	}), nil
 }
 
+// enforceNotClosed refuses a question that is resolved or dismissed: asked again
+// as a concept, it would be open again.
+func (s *Service) enforceNotClosed(ctx context.Context, ownerID, question string) error {
+	if s.questions == nil {
+		return nil
+	}
+	resolutions, err := s.questions.ListResolutions(ctx, ownerID)
+	if err != nil {
+		return err
+	}
+	key := QuestionKey(question)
+	status := newClosed(resolutions).status(key)
+	if status == QuestionOpen {
+		// Dismissed in its lab, or answered since, it has no resolution.
+		questions, _, err := s.ledger(ctx, ownerID)
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(questions, func(q LedgerQuestion) bool { return q.key == key }); i >= 0 {
+			status = questions[i].Status
+		}
+	}
+	if status != QuestionOpen {
+		return fmt.Errorf("%w: the question %q is %s, and the user's to reopen", ErrConflict, question, status)
+	}
+	return nil
+}
+
+// agreedEdge says whether the server verified e, or the owner accepted it as an
+// answer: no longer an agent's to rewrite.
+func (s *Service) agreedEdge(ctx context.Context, ownerID string, e Edge) (bool, error) {
+	if e.Authorship == AuthorshipVerified || s.questions == nil {
+		return e.Authorship == AuthorshipVerified, nil
+	}
+	resolutions, err := s.questions.ListResolutions(ctx, ownerID)
+	_, accepted := newClosed(resolutions).byEdge[e.ID]
+	return accepted, err
+}
+
 // questionConcept turns the ledger's ID of a question concept into the
 // concept's own, and leaves other IDs alone.
 func questionConcept(id string) (string, error) {

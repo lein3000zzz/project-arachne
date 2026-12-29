@@ -689,15 +689,19 @@ func (s *Service) CrystallizeTurn(ctx context.Context, ownerID, threadID, turnID
 		driverName, authorship = ExternalAgentName(driverName), AuthorshipAgentVerified
 	}
 
-	// The same question crystallized before may be brought up to date; what facts
-	// were compiled into, or someone wrote or edited, is not this turn's to replace.
-	// Nor is an answer the owner accepted, unless to say the same again.
+	// The same question crystallized before may be brought up to date: by the same
+	// driver and from a source they share, as a short title alone may name two
+	// questions. What facts were compiled into, or someone wrote or edited, is not
+	// this turn's to replace. Nor is an answer the owner accepted, unless to say the
+	// same again.
 	accepted, err := s.acceptedAnswers(ctx, ownerID)
 	if err != nil {
 		return Concept{}, err
 	}
 	slug, existing, err := s.slugFor(ctx, ownerID, slug, "-verified", func(c Concept) bool {
-		return (!accepted[c.ID] || c.BodyMarkdown == answerText) && c.Kind == KindConcept && c.Authorship == authorship && c.Title == title && len(c.FactIDs) == 0 && c.Summary == summarizeText(c.BodyMarkdown, 300)
+		return (!accepted[c.ID] || c.BodyMarkdown == answerText) && c.Kind == KindConcept && c.Authorship == authorship && c.Title == title &&
+			c.DriverName == driverName && slices.ContainsFunc(c.SourceURLs, func(u string) bool { return slices.Contains(sourceURLs, u) }) &&
+			len(c.FactIDs) == 0 && c.Summary == summarizeText(c.BodyMarkdown, 300)
 	})
 	if err != nil {
 		return Concept{}, err

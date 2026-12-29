@@ -143,6 +143,112 @@ func TestAnAgentUpdatesOnlyItsOwnConcepts(t *testing.T) {
 	}
 }
 
+func TestAnAgentDoesNotReopenAQuestionByAskingIt(t *testing.T) {
+	ctx := context.Background()
+	f := submitFixture(t)
+	f.gaps.gaps = []LabGap{{LabID: "optics", Question: "Why do lasers drift?", AskedAt: f.at(-9)}, {LabID: "optics", Question: "Are lasers loud?", AskedAt: f.at(-9)}}
+	ids := f.open()
+	f.resolve(ids[0], ResolveRequest{})
+	f.resolve(ids[1], ResolveRequest{Action: ResolveDismiss})
+	f.now = f.at(1)
+
+	for _, title := range []string{"why do lasers  drift", "Are lasers loud?"} {
+		if _, _, err := f.svc.SubmitConcept(ctx, "o", ConceptInput{Title: title, Kind: KindQuestion, DriverName: "ann"}); !errors.Is(err, ErrConflict) {
+			t.Errorf("%q submitted: %v", title, err)
+		}
+		if _, err := f.svc.CreateConcept(ctx, "o", ConceptInput{Title: title, Kind: KindQuestion, ByAgent: true}); !errors.Is(err, ErrConflict) {
+			t.Errorf("%q created by an agent: %v", title, err)
+		}
+	}
+	if open := f.open(); len(open) != 0 {
+		t.Errorf("open again: %v", open)
+	}
+
+	// Nor by another name first, nor as another kind.
+	noise, _, err := f.svc.SubmitConcept(ctx, "o", ConceptInput{Title: "Noise", Kind: KindQuestion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := "Are lasers loud?"
+	if _, err := f.svc.UpdateConcept(ctx, "o", noise.ID, ConceptUpdate{Title: &closed, ByAgent: true}); !errors.Is(err, ErrConflict) {
+		t.Errorf("renamed: %v", err)
+	}
+	loud, _, err := f.svc.SubmitConcept(ctx, "o", ConceptInput{Title: closed, FactIDs: []string{"f1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := KindQuestion
+	if _, err := f.svc.UpdateConcept(ctx, "o", loud.ID, ConceptUpdate{Kind: &asked, ByAgent: true}); !errors.Is(err, ErrConflict) {
+		t.Errorf("made a question: %v", err)
+	}
+	for _, c := range []Concept{noise, loud} {
+		if err := f.svc.DeleteConcept(ctx, "o", c.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Dismissed in its lab, a question is closed too.
+	f.gaps.gaps = append(f.gaps.gaps, LabGap{LabID: "sleep", Question: "Who naps?", AskedAt: f.at(-9), Dismissed: true})
+	if _, _, err := f.svc.SubmitConcept(ctx, "o", ConceptInput{Title: "Who naps?", Kind: KindQuestion}); !errors.Is(err, ErrConflict) {
+		t.Errorf("dismissed in its lab: %v", err)
+	}
+
+	// What is not closed may be asked, and the user may ask anything.
+	if _, _, err := f.svc.SubmitConcept(ctx, "o", ConceptInput{Title: "Do lasers age?", Kind: KindQuestion}); err != nil {
+		t.Error(err)
+	}
+	f.concept(ConceptInput{Title: "Why do lasers drift?", Kind: KindQuestion})
+	if open := f.open(); len(open) != 2 {
+		t.Errorf("open: %v, want the agent's new question and the user's", open)
+	}
+
+	// Reopened by the user, it is an agent's to ask too.
+	if _, err := f.svc.ReopenQuestion(ctx, "o", ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.SubmitConcept(ctx, "o", ConceptInput{Title: "Are lasers loud?", Kind: KindQuestion}); err != nil {
+		t.Errorf("reopened: %v", err)
+	}
+}
+
+func TestAnAgentDoesNotRedrawAnAgreedEdge(t *testing.T) {
+	ctx := context.Background()
+	f := submitFixture(t)
+	a, _, _ := f.svc.SubmitConcept(ctx, "o", ConceptInput{Title: "A", FactIDs: []string{"f1"}})
+	b, _, _ := f.svc.SubmitConcept(ctx, "o", ConceptInput{Title: "B", FactIDs: []string{"f3"}})
+	question := f.concept(ConceptInput{Title: "Why?", Kind: KindQuestion})
+	accepted := f.resolve(question.ID, ResolveRequest{ConceptID: a.ID, Rationale: "agreed"}).Answers[0]
+	verified, _, err := f.store.UpsertEdge(ctx, Edge{OwnerID: "o", FromConceptID: a.ID, ToConceptID: b.ID, Relation: RelRefutes, Rationale: "from facts", Authorship: AuthorshipVerified, Confidence: 0.8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposed, err := f.svc.CreateEdge(ctx, "o", EdgeInput{FromConceptID: b.ID, ToConceptID: question.ID, Relation: RelAnswers, Rationale: "first", ByAgent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	link := func(from, to, relation string, byAgent bool) Edge {
+		t.Helper()
+		e, err := f.svc.CreateEdge(ctx, "o", EdgeInput{FromConceptID: from, ToConceptID: to, Relation: relation, Rationale: "rewritten", Authorship: AuthorshipUserNote, Confidence: 0.1, ByAgent: byAgent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	if e := link(a.ID, b.ID, RelRefutes, true); e != verified {
+		t.Errorf("a verified edge became %+v", e)
+	}
+	if e := link(a.ID, question.ID, RelAnswers, true); e.ID != accepted.EdgeID || e.Rationale != "agreed" || e.Authorship == AuthorshipUserNote && accepted.Authorship != AuthorshipUserNote {
+		t.Errorf("an accepted answer became %+v", e)
+	}
+	if e := link(b.ID, question.ID, RelAnswers, true); e.ID != proposed.ID || e.Rationale != "rewritten" {
+		t.Errorf("a proposal is still an agent's to rewrite: %+v", e)
+	}
+	if e := link(a.ID, b.ID, RelRefutes, false); e.Rationale != "rewritten" {
+		t.Errorf("the user's own word did not count: %+v", e)
+	}
+}
+
 func TestSubmittedEdgesNeedEvidenceAtBothEnds(t *testing.T) {
 	ctx := context.Background()
 	f := submitFixture(t)

@@ -1116,7 +1116,7 @@ func (s *PostgresStore) GetTurn(ctx context.Context, ownerID, threadID, turnID s
 			th.title,
 			th.topic_id::text,
 			coalesce((SELECT array_agg(tt.topic_id::text ORDER BY tt.topic_id) FROM research_thread_topics tt WHERE tt.thread_id = th.id), '{}'),
-			rt.question,
+			coalesce(nullif(btrim(rt.resolved_query), ''), rt.question),
 			rt.answer_text,
 			rt.driver_name,
 			rt.model,

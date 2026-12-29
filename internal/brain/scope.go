@@ -4,6 +4,7 @@ package brain
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -29,7 +30,9 @@ type ScopeFilter struct {
 // ScopeResolution is the deterministic result of evaluating a ScopeFilter
 // against a user's topic memberships and claim counts.
 type ScopeResolution struct {
-	PageURLs             []string `json:"page_urls"`
+	PageURLs []string `json:"page_urls"`
+	// Every page of what is excluded, in scope otherwise or not.
+	ExcludedURLs         []string `json:"-"`
 	Scoped               bool     `json:"scoped"`
 	IncludeCount         int      `json:"include_count"`
 	ExcludeCount         int      `json:"exclude_count"`
@@ -168,6 +171,7 @@ func ResolveScopeWithTags(
 
 	res := ScopeResolution{
 		PageURLs:             urls,
+		ExcludedURLs:         slices.Sorted(maps.Keys(excluded)),
 		Scoped:               scoped,
 		IncludeCount:         incCount,
 		ExcludeCount:         excCount,
