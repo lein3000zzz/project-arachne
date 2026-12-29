@@ -123,12 +123,13 @@ services:
       - ./deployments/milvus/embedEtcd.yaml:/milvus/configs/embedEtcd.yaml:ro
       - ./deployments/milvus/user.yaml:/milvus/configs/user.yaml:ro
     ports:
-      - "${MILVUS_PORT:-19530}:19530"
-      - "${MILVUS_METRICS_PORT:-9091}:9091"
+      - "127.0.0.1:${MILVUS_PORT:-19530}:19530"
+      - "127.0.0.1:${MILVUS_METRICS_PORT:-9091}:9091"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
       interval: 10s
-      start_period: 90s
+      # Covers a restart that waits out the crashed process's session lease (ttl 120s).
+      start_period: 180s
       timeout: 20s
       retries: 5
 
