@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"web-crawler/internal/topicagent"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -322,6 +324,72 @@ func TestASubmittedClaimCannotBeProbedByItsID(t *testing.T) {
 		}
 		if _, err := svc.Provenance(t.Context(), p.bob.id, p.bob.lab, q); !errors.Is(err, diagnostics.ErrNotFound) {
 			t.Errorf("bob traced alice's claim in their topic: %v", err)
+		}
+	}
+}
+
+// A claim that outlived its submitter would have no submitted_by left, which is
+// how a drawn fact that everyone reads looks.
+func TestDeletingAUserTakesTheirSubmittedClaims(t *testing.T) {
+	p := newSharedPages(t)
+	p.seed()
+
+	const mine = "Only bob says chiefs settle disputes."
+	kept := p.fact(sharedURL, mine, "chiefs", drawnQuote, p.bob.id)
+	p.link(kept, p.contested, facts.Contradict)
+
+	// Each remaining fact, with who submitted it.
+	remaining := func() map[string]string {
+		t.Helper()
+
+		rows, err := p.pool.Query(t.Context(), `SELECT id::text, coalesce(submitted_by::text, '') FROM facts`)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := map[string]string{}
+		var id, submitter string
+		if _, err := pgx.ForEachRow(rows, []any{&id, &submitter}, func() error {
+			out[id] = submitter
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		return out
+	}
+
+	want := remaining()
+	for _, id := range p.private {
+		if want[id] != p.alice.id {
+			t.Fatalf("claim %s was submitted by %q, want alice", id, want[id])
+		}
+		delete(want, id)
+	}
+	if len(want) != 4 || want[kept] != p.bob.id {
+		t.Fatalf("seeded %v beside alice's claims; want three drawn facts and bob's claim", want)
+	}
+
+	p.exec(`DELETE FROM users WHERE id = $1`, p.alice.id)
+
+	if got := remaining(); !maps.Equal(got, want) {
+		t.Errorf("facts left by submitter: %v; want %v", got, want)
+	}
+
+	if links := p.id(`SELECT count(*)::text FROM fact_links`); links != "1" {
+		t.Errorf("%s links left, want bob's alone", links)
+	}
+
+	urls := []string{sharedURL, otherURL, thirdURL}
+
+	list, err := p.store.PageFacts(t.Context(), p.bob.id, urls, urls)
+	if err != nil || len(list) != len(want) {
+		t.Fatalf("bob reads %+v, %v; want the three drawn facts and their own claim", list, err)
+	}
+
+	for _, f := range list {
+		if _, ok := want[f.ID]; !ok || strings.Contains(f.Claim, secret) {
+			t.Errorf("bob reads alice's claim: %+v", f)
 		}
 	}
 }
