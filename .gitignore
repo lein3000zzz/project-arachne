@@ -3,6 +3,7 @@ deployments/opt
 # Ultimate Go gitignore
 .env
 main.env
+lite.env
 .DS_Store
 local
 *.exe

@@ -554,6 +554,15 @@ func mergeThemesTx(ctx context.Context, tx mergeTx, ownerID string, targetID, so
 		return MergeResult{}, err
 	}
 
+	// The gaps moved are still to be shown again should their answer be lost.
+	if _, err := tx.Exec(ctx, `
+		UPDATE question_resolutions
+		SET hidden_in = ARRAY(SELECT DISTINCT unnest(array_replace(hidden_in, $2::uuid, $1::uuid)))
+		WHERE owner_id = $3 AND $2::uuid = ANY(hidden_in)`,
+		targetStr, sourceStr, ownerID); err != nil {
+		return MergeResult{}, err
+	}
+
 	// Reset target's relation watermark so merged facts are compared against target's existing facts.
 	if _, err := tx.Exec(ctx, `DELETE FROM fact_lab_state WHERE lab_id = $1`, targetStr); err != nil {
 		return MergeResult{}, err
@@ -651,12 +660,16 @@ func mergeThemesTx(ctx context.Context, tx mergeTx, ownerID string, targetID, so
 		return MergeResult{}, err
 	}
 
+	// Counter-evidence quotes a claim and the pages found on it: the topic is named
+	// in its prompt alone, after the claim.
 	if _, err := tx.Exec(ctx, `
 		UPDATE agent_briefings
 		SET lab_id = $1::uuid,
-		    title = CASE WHEN $4 <> '' AND $5 <> '' THEN replace(title, $4, $5) ELSE title END,
-		    body = CASE WHEN $4 <> '' AND $5 <> '' THEN replace(body, $4, $5) ELSE body END,
-		    action_prompt = CASE WHEN $4 <> '' AND $5 <> '' THEN replace(action_prompt, $4, $5) ELSE action_prompt END,
+		    title = CASE WHEN $4 <> '' AND $5 <> '' AND kind <> 'counter_evidence' THEN replace(title, $4, $5) ELSE title END,
+		    body = CASE WHEN $4 <> '' AND $5 <> '' AND kind <> 'counter_evidence' THEN replace(body, $4, $5) ELSE body END,
+		    action_prompt = CASE WHEN $4 = '' OR $5 = '' THEN action_prompt
+		                         WHEN kind = 'counter_evidence' THEN replace(action_prompt, '" holds in ' || $4 || '.', '" holds in ' || $5 || '.')
+		                         ELSE replace(action_prompt, $4, $5) END,
 		    dedupe_key = CASE WHEN dedupe_key <> '' THEN replace(dedupe_key, ($2::uuid)::text, ($1::uuid)::text) ELSE '' END
 		WHERE owner_id = $3 AND lab_id = $2::uuid`,
 		targetStr, sourceStr, ownerID, sourceName, targetName); err != nil {

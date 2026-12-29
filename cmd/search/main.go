@@ -517,6 +517,27 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Shutdown.Timeout.Std())
 	defer cancel()
 
+	// within says whether do ended before the time to shut down did.
+	within := func(do func()) bool {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			do()
+		}()
+		select {
+		case <-done:
+			return true
+		case <-shutdownCtx.Done():
+			return false
+		}
+	}
+
+	// Before the drain, which may take all the time there is: until then this
+	// server is still handed events it cannot follow to the end.
+	if !within(bus.Close) {
+		logger.Warn("Event handlers did not stop in time")
+	}
+
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		logger.Warnw("Search server did not drain in time", "error", err)
 	}
@@ -533,15 +554,7 @@ func main() {
 		logger.Warnw("Research did not stop in time", "error", err)
 	}
 
-	topicDone := make(chan struct{})
-	go func() {
-		defer close(topicDone)
-		bus.Close()
-		topicAgentService.Wait()
-	}()
-	select {
-	case <-topicDone:
-	case <-shutdownCtx.Done():
+	if !within(topicAgentService.Wait) {
 		logger.Warn("Topic agent missions did not stop in time")
 	}
 
