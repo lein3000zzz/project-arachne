@@ -109,12 +109,21 @@ func TestTerms(t *testing.T) {
 		t.Errorf("terms = %q", got)
 	}
 
+	if got := hits("The harbour was the only way in.", []string{"thing", "way"}); got != 1 {
+		t.Errorf("%d hits: a stop word is no match for a term", got)
+	}
+
 	for _, tc := range []struct {
 		a, b string
 		want bool
 	}{
 		{"enemy", "enemies", true}, {"враг", "врагу", true}, {"lifetimes", "lifetime", true},
 		{"construct", "consider", false}, {"war", "was", false}, {"go", "go", true}, {"go", "good", false}, {"war", "wa", false},
+		{"рынок", "рынка", true}, {"отец", "отца", true}, {"дней", "дня", true}, {"уфа", "уфе", true}, {"наполеон", "наполеоном", true},
+		{"use", "using", true}, {"spy", "spies", true}, {"1990s", "1990", true},
+		{"2016", "2019", false}, {"7438", "7439", false}, {"лес", "лоса", false}, {"дом", "дым", false}, {"use", "us", false},
+		{"5g", "5", false}, {"3d", "3", false}, {"10gb", "10mb", false}, {"дона", "дня", false},
+		{"1812г", "1812", true}, {"401k", "401", true}, {"500mg", "500ml", false}, {"bus", "buy", false}, {"way", "was", false},
 	} {
 		if alike(tc.a, tc.b) != tc.want {
 			t.Errorf("alike(%q, %q) = %v", tc.a, tc.b, !tc.want)

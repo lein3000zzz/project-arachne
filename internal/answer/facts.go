@@ -330,7 +330,8 @@ func dedupe(list []string) []string {
 // At most this many disagreements are listed before the question.
 const maxDisagreements = 3
 
-const disagreeRule = "Answer with the side more independent texts state and name the other, unless one side reports a change with when it happened. " +
+const disagreeRule = "If the question turns on one of these, answer with the side more independent texts state and name the other in one sentence, without discussing which is more reliable. " +
+	"If one side reports a change with when it happened, answer with the change and say what was true before. " +
 	"A page saying the others are out of date or wrong, without saying what changed and when, does not outweigh them."
 
 // disagreements lists, last before the question, the sources the ledger knows
@@ -363,22 +364,29 @@ func disagreements(read []readFact) string {
 
 	var lines []string
 
-	seen := map[[2]string]bool{}
+	same := func(f, g readFact) bool {
+		return f.ID == g.ID || slices.Contains(f.Same, g.ID) || slices.Contains(g.Same, f.ID)
+	}
+
+	var told [][2]readFact
 
 	for _, f := range read {
 		for _, g := range read {
-			k := [2]string{min(f.ID, g.ID), max(f.ID, g.ID)}
-			if f.n == g.n || !slices.Contains(f.Contested, g.ID) || seen[k] {
+			// Three sources against one are one disagreement, not three.
+			if f.n == g.n || !slices.Contains(f.Contested, g.ID) || slices.ContainsFunc(told, func(p [2]readFact) bool {
+				return same(p[0], f) && same(p[1], g) || same(p[0], g) && same(p[1], f)
+			}) {
 				continue
 			}
 
-			seen[k] = true
+			told = append(told, [2]readFact{f, g})
 
+			more, less := f, g
 			if g.Agree > f.Agree {
-				f, g = g, f
+				more, less = g, f
 			}
 
-			lines = append(lines, "- "+side(f)+" / "+side(g))
+			lines = append(lines, "- "+side(more)+" / "+side(less))
 		}
 	}
 
